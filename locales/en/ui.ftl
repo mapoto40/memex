@@ -287,6 +287,10 @@ ui-graph-fit = Fit
 ui-graph-empty = No note to show
 ui-graph-empty-hint = Link notes with [[wiki links]] and they will appear here.
 ui-graph-list = Notes of the graph
+ui-graph-legend = Folders
+ui-graph-root = At the root
+ui-graph-legend-hint = Click to hide or show this folder; double-click to show it alone
+ui-graph-show-all = Show all
 
 # --- Sharing ---
 ui-share-title = Share “{ $folder }”
@@ -416,4 +420,4 @@ ui-ai-revoked = Access revoked.
 ui-theme = Theme
 ui-theme-dark = Dark theme
 ui-theme-light = Light theme
-ui-theme-hint = Until you choose, Memex follows your system.
+ui-theme-hint = Dark is the default. Your choice is remembered on this device.

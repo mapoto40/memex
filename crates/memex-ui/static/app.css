@@ -565,6 +565,14 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding
 .graph-tools .seg button { border: 0; background: none; padding: 4px 10px; min-height: 28px; color: var(--muted); }
 .graph-tools .seg button.on { background: var(--active); color: var(--text); }
 .graph-stats { position: absolute; left: 14px; bottom: 10px; color: var(--faint); font-size: 11.5px; pointer-events: none; }
+.graph-legend { position: absolute; left: 10px; right: 10px; bottom: 30px; display: flex; flex-wrap: wrap; gap: 4px 6px; pointer-events: none; max-height: 56px; overflow: hidden; }
+.legend-item { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--card-2) 88%, transparent); color: var(--text); font-size: 11.5px; white-space: nowrap; }
+.legend-item:hover { border-color: var(--border-strong); }
+.legend-item .swatch { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.legend-item .legend-count { color: var(--faint); }
+.legend-item.off { color: var(--faint); background: transparent; border-style: dashed; }
+.legend-item.off .swatch { opacity: 0.25; }
+.legend-item.reset { color: var(--accent-text); }
 
 /* ---------- mobile (mockups 4 and 5) ---------- */
 
@@ -604,7 +612,13 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding
   .auth { padding-top: 32px; }
   .auth-card { padding: 20px 18px; }
   .toasts { left: 12px; right: 12px; bottom: 76px; max-width: none; }
-  .graph-tools .select { min-height: 30px; font-size: 13px; }
+  .graph-tools { gap: 6px; top: 8px; left: 8px; right: 8px; }
+  .graph-tools .select { min-height: 30px; font-size: 13px; flex: 1 1 90px; min-width: 0; width: auto; }
+  .graph-tools .seg button { padding: 4px 8px; font-size: 13px; }
+  .graph-tools .icon-btn { width: 30px; height: 30px; }
+  .graph-tools .btn.small { min-height: 30px; }
+  .graph-legend { max-height: 52px; bottom: 28px; }
+  .legend-item { height: 22px; font-size: 11px; padding: 0 7px; }
   .consent-row { flex-wrap: wrap; }
   .viewer { padding: 8px 14px 30px; }
   .md { font-size: 16px; }

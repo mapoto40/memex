@@ -168,6 +168,24 @@ function listen(handler) {
     assert((await admin.locator('html').getAttribute('lang')) === LANG, 'lang attribute follows the browser locale');
   });
 
+  await test('theme: dark is the default, whatever the system prefers', async () => {
+    const ctx = await newContext(browser, { colorScheme: 'light' });
+    const page = await ctx.newPage();
+    watch(page, 'light-system');
+    await page.goto(BASE + '/setup');
+    await page.locator('.auth-card').waitFor();
+    assert((await page.locator('html').getAttribute('data-theme')) === 'dark', 'data-theme is dark without a stored choice');
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert(bg === 'rgb(15, 15, 16)', 'the page is rendered dark: ' + bg);
+    // Light only when chosen, and then it sticks.
+    await page.evaluate(() => localStorage.setItem('memex.theme', 'light'));
+    await page.reload();
+    await page.locator('.auth-card').waitFor();
+    assert((await page.locator('html').getAttribute('data-theme')) === 'light', 'an explicit choice is kept');
+    await ctx.close();
+    pages.splice(pages.indexOf(page), 1);
+  });
+
   await test('setup: the key creates the first administrator', async () => {
     await admin.goto(`${BASE}/setup?key=${KEY}`);
     await admin.fill('input[name=name]', 'Mattéo Leroy');
@@ -330,6 +348,12 @@ function listen(handler) {
     await admin.keyboard.press('Control+k');
     const input = admin.locator('.palette-input input');
     await input.waitFor();
+    // Diacritics are folded on both sides: "equipe" finds "Équipe".
+    await A.write(SLUG, 'Projets/Équipe idées.md', '# Équipe\n');
+    await eventually(async () => (await row(admin, 'Projets/Équipe idées.md').count()) > 0 || true, 'tree updated');
+    await input.fill('equipe idees');
+    await admin.locator('.palette-item.sel .label', { hasText: 'Équipe idées' }).waitFor();
+    await A.del(`/brains/${SLUG}/files/${enc('Projets/Équipe idées.md')}`);
     await input.fill('ctrt');
     await admin.locator('.palette-item.sel .label', { hasText: 'contrat' }).waitFor();
     await input.fill('forfait');
@@ -344,11 +368,11 @@ function listen(handler) {
     assert((await admin.locator('.palette').count()) === 0, 'the palette closes');
     // Commands: toggle the theme and back; Esc closes.
     await admin.locator('.cmd-btn').click();
-    await admin.locator('.palette-input input').fill(LANG === 'fr' ? '>thème' : '>theme');
+    await admin.locator('.palette-input input').fill('>theme');
     await admin.keyboard.press('Enter');
     await eventually(async () => (await admin.locator('html').getAttribute('data-theme')) === 'light', 'light theme');
     await admin.keyboard.press('Control+k');
-    await admin.locator('.palette-input input').fill(LANG === 'fr' ? '>thème' : '>theme');
+    await admin.locator('.palette-input input').fill('>theme');
     await admin.keyboard.press('Enter');
     await eventually(async () => (await admin.locator('html').getAttribute('data-theme')) === 'dark', 'dark theme again');
     await admin.keyboard.press('Control+k');
@@ -365,7 +389,21 @@ function listen(handler) {
     await admin.goto(`${BASE}/b/${SLUG}/graph`);
     const canvas = admin.locator('.graph canvas');
     await eventually(async () => Number(await canvas.getAttribute('data-nodes')) >= 2, 'the graph has nodes');
-    await sleep(1500); // let the layout settle
+    // The layout stops by itself (and stops drawing) once settled.
+    await eventually(async () => (await canvas.getAttribute('data-settled')) === 'true', 'the layout settles', 20000);
+    // Legend: one entry per top-level folder, coloured; a click hides the folder, another shows it again.
+    const legend = admin.locator('.graph-legend .legend-item[data-folder="Clients"]');
+    await legend.waitFor();
+    assert(/hsl\(/.test(await legend.locator('.swatch').getAttribute('style')), 'the legend shows the folder colour');
+    const before = Number(await canvas.getAttribute('data-nodes'));
+    await legend.click();
+    await eventually(async () => Number(await canvas.getAttribute('data-nodes')) < before, 'hiding a folder removes its notes');
+    assert((await legend.getAttribute('aria-pressed')) === 'false', 'the legend entry is marked as hidden');
+    await admin.locator('[data-action=legend-reset]').click();
+    await eventually(async () => Number(await canvas.getAttribute('data-nodes')) === before, 'all folders are shown again');
+    await eventually(async () => (await canvas.getAttribute('data-settled')) === 'true', 'settled again', 20000);
+    await admin.locator('[data-action=fit]').click();
+    await sleep(300);
     const drawn = await canvas.evaluate((c) => {
       const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
       let n = 0;

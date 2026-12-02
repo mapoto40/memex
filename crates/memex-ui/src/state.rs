@@ -148,8 +148,7 @@ pub fn app() -> AppState {
 pub fn init() -> AppState {
     let theme = match util::store_get(K_THEME).as_deref() {
         Some("light") => Theme::Light,
-        Some("dark") => Theme::Dark,
-        _ if util::media_matches("(prefers-color-scheme: light)") => Theme::Light,
+        // Dark is the default; light only when the user chose it.
         _ => Theme::Dark,
     };
     let state = AppState {

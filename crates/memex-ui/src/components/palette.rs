@@ -249,12 +249,7 @@ pub fn Palette() -> impl IntoView {
             }
         }
         i18n::locale();
-        let lower = needle.to_lowercase();
-        out.extend(
-            commands(state)
-                .into_iter()
-                .filter(|c| lower.is_empty() || c.label.to_lowercase().contains(&lower)),
-        );
+        out.extend(commands(state).into_iter().filter(|c| fuzzy::contains_folded(&c.label, needle)));
         out
     });
 

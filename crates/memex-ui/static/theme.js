@@ -3,9 +3,8 @@
 (function () {
   try {
     var t = localStorage.getItem("memex.theme");
-    if (t !== "light" && t !== "dark") {
-      t = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-    }
+    // Dark is the default; light only when the user chose it.
+    if (t !== "light") t = "dark";
     document.documentElement.setAttribute("data-theme", t);
     var l = localStorage.getItem("memex.lang");
     if (l) document.documentElement.setAttribute("lang", l);

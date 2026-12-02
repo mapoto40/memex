@@ -36,7 +36,7 @@ web-sys = { version = "0.3", features = [
     "DataTransfer", "File", "FileList", "Blob", "DomRect", "MediaQueryList", "BeforeUnloadEvent",
     "Headers", "Response", "Node", "NodeList", "DomTokenList", "CssStyleDeclaration", "Url",
     "UrlSearchParams", "TouchEvent", "TouchList", "Touch", "TextMetrics", "ScrollIntoViewOptions",
-    "ScrollBehavior", "ScrollLogicalPosition", "HtmlAnchorElement", "FocusEvent", "RequestCache",
+    "ScrollBehavior", "ScrollLogicalPosition", "HtmlAnchorElement", "FocusEvent", "RequestCache", "Performance",
     "MediaQueryListEvent", "HtmlDocument", "ResizeObserver", "ResizeObserverEntry",
 ] }
 

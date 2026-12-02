@@ -284,6 +284,10 @@ ui-graph-fit = Ajuster
 ui-graph-empty = Aucune note à afficher
 ui-graph-empty-hint = Relie des notes avec des [[liens wiki]] et elles apparaîtront ici.
 ui-graph-list = Notes du graphe
+ui-graph-legend = Dossiers
+ui-graph-root = À la racine
+ui-graph-legend-hint = Clique pour masquer ou afficher ce dossier ; double-clique pour l’afficher seul
+ui-graph-show-all = Tout afficher
 
 # --- Sharing ---
 ui-share-title = Partager « { $folder } »
@@ -413,4 +417,4 @@ ui-ai-revoked = Accès révoqué.
 ui-theme = Thème
 ui-theme-dark = Thème sombre
 ui-theme-light = Thème clair
-ui-theme-hint = Tant que tu n’as pas choisi, Memex suit ton système.
+ui-theme-hint = Le thème sombre est celui par défaut. Ton choix est mémorisé sur cet appareil.

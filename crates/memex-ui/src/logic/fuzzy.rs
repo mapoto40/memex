@@ -1,14 +1,54 @@
 //! Fuzzy matching for the command palette ("go to note").
 
+/// Lowercases a character and removes its diacritic (Latin letters), so that
+/// `theme` matches `Thème`. One character in, one character out: match
+/// positions stay valid.
+pub fn fold_char(c: char) -> char {
+    let c = c.to_lowercase().next().unwrap_or(c);
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'æ' => 'a',
+        'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => 'c',
+        'ď' | 'đ' | 'ð' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' | 'œ' => 'o',
+        'ŕ' | 'ř' => 'r',
+        'ś' | 'ş' | 'š' | 'ß' | 'ș' => 's',
+        'ť' | 'ţ' | 'ț' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        '’' => '\'',
+        other => other,
+    }
+}
+
+/// Folds a whole string (see [`fold_char`]).
+pub fn fold(text: &str) -> String {
+    text.chars().map(fold_char).collect()
+}
+
+/// True when `haystack` contains `needle`, ignoring case and diacritics.
+pub fn contains_folded(haystack: &str, needle: &str) -> bool {
+    fold(haystack).contains(&fold(needle))
+}
+
 /// Scores `candidate` against `query` (case-insensitive subsequence match).
 /// Returns the score (higher is better) and the matched character indices.
 pub fn score(query: &str, candidate: &str) -> Option<(i32, Vec<usize>)> {
-    let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect();
+    let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(fold_char).collect();
     if q.is_empty() {
         return Some((0, Vec::new()));
     }
     let chars: Vec<char> = candidate.chars().collect();
-    let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let lower: Vec<char> = chars.iter().map(|c| fold_char(*c)).collect();
     let name_start = chars.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
 
     // Prefer a match that starts in the file name; fall back to the whole path.
@@ -75,6 +115,20 @@ pub fn rank<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diacritics_are_folded_on_both_sides() {
+        assert_eq!(fold("Thème Équipe ÇA œuvre"), "theme equipe ca ouvre");
+        assert!(contains_folded("Basculer entre thème sombre et clair", "theme"));
+        assert!(contains_folded("Switch theme", "THÈME"));
+        assert!(!contains_folded("Thème", "team"));
+        assert!(contains_folded("anything", ""));
+        let (_, pos) = score("equipe", "Équipe/Idées.md").unwrap();
+        assert_eq!(pos, vec![0, 1, 2, 3, 4, 5]);
+        assert!(score("idees", "Équipe/Idées.md").is_some());
+        assert!(score("idées", "Equipe/Idees.md").is_some());
+        assert_eq!(fold("aé").chars().count(), 2, "one character in, one out");
+    }
 
     #[test]
     fn subsequence_only() {
