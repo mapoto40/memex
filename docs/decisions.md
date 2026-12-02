@@ -48,3 +48,58 @@ for the maintainer's confirmation.
 ## Open questions
 
 (see the end of this file — appended as they come up)
+
+## API and sessions
+
+- **CSRF defence is `SameSite=Lax` + an `Origin` check**, not a token.
+  State-changing requests authenticated by cookie must carry no `Origin` or
+  our own. The WebSocket handshake is checked the same way.
+- **Unreadable means missing.** A path the caller cannot read answers 404,
+  never 403, across REST, MCP and sync, so folder names do not leak.
+- **Files are never served as active content.** Notes and attachments come
+  from the same origin as the app, so every file response carries a
+  `sandbox` CSP, `nosniff`, and anything that is not a known-safe type is a
+  download.
+- **Admin key and setup link.** The key is single-use and stored hashed. If
+  the server starts on an empty instance with no key at all (run without the
+  installer), it creates one and logs the setup link.
+- **Members cannot create brains by default** (`allow_member_brains` is off);
+  an admin turns it on in the settings. **OPEN**: flip the default?
+- **Deleting a brain moves it to `trash/`** in the data directory instead of
+  destroying it. Emptying the trash is left to the administrator.
+
+## OAuth and MCP
+
+- **Opaque tokens, hashed at rest**, 1 h access / 30 days refresh with
+  rotation. Reusing a refresh token or an authorization code revokes the
+  whole consent.
+- **Consent is per folder.** The screen lists top-level folders (plus the
+  whole brain); what is ticked becomes a cap stored with the consent. The
+  effective right is always min(user right, cap), evaluated at each request.
+- **Client registration**: Client ID Metadata Documents first (fetched with
+  SSRF guards and cached for an hour), Dynamic Client Registration as the
+  fallback. Only public clients (`token_endpoint_auth_method: none`).
+- **MCP is stateless and answers in plain JSON** (rmcp streamable HTTP with
+  no session manager and `json_response`), because Cloudflare quick tunnels
+  break SSE. Consequence: no server-initiated notifications.
+- **A session cookie is not accepted on `/mcp`**; only OAuth access tokens.
+- **Secret-bearing notifications never go to shared channels.** Invitation
+  and password-reset messages are only sent to personal addresses, never to
+  a team webhook.
+
+## Sync
+
+- **A scope fingerprint replaces "rights changed" bookkeeping.** Instead of
+  logging synthetic events per user, every sync answer carries a hash of the
+  caller's rights; when it changes the client takes a snapshot.
+- **Empty folders are not synced** (they exist on the server's disk only).
+- **Push content is base64 in JSON**, not chunked. Simple and enough for
+  50 MB files; revisit with the desktop app.
+
+## Process
+
+- **Step order.** Search (step 7) was built before the service layer (step 4)
+  because the latter depends on it; OAuth logic (step 8) landed with accounts
+  (step 2) and its endpoints with the REST API. Notifications, backup and
+  self-update were added to the plan after validation and have their own
+  commits.

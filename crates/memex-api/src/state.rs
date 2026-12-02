@@ -1,0 +1,131 @@
+use crate::error::{ApiError, ApiResult};
+use crate::hooks::UpdateController;
+use axum::http::HeaderMap;
+use memex_auth::oauth::FetchPolicy;
+use memex_auth::RateLimiter;
+use memex_core::{Error, Result};
+use memex_service::Service;
+use std::net::IpAddr;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+/// Everything the server needs besides the service itself.
+pub struct ApiOptions {
+    /// Public base URL from the configuration file; empty when unknown.
+    pub public_url: String,
+    /// Trust `X-Forwarded-*` headers (behind a reverse proxy or tunnel).
+    pub trusted_proxy: bool,
+    pub updater: Arc<dyn UpdateController>,
+    pub oauth_fetch_policy: FetchPolicy,
+}
+
+impl Default for ApiOptions {
+    fn default() -> Self {
+        ApiOptions {
+            public_url: String::new(),
+            trusted_proxy: false,
+            updater: Arc::new(crate::hooks::NoUpdates),
+            oauth_fetch_policy: FetchPolicy::default(),
+        }
+    }
+}
+
+pub struct Inner {
+    pub svc: Arc<Service>,
+    public_url: RwLock<String>,
+    pub trusted_proxy: bool,
+    pub updater: Arc<dyn UpdateController>,
+    pub oauth_fetch_policy: FetchPolicy,
+    pub login_limiter: RateLimiter,
+    pub signup_limiter: RateLimiter,
+    pub register_limiter: RateLimiter,
+    pub channels: crate::notifier::ChannelCache,
+}
+
+#[derive(Clone)]
+pub struct AppState(pub Arc<Inner>);
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+impl AppState {
+    pub fn new(svc: Arc<Service>, options: ApiOptions) -> AppState {
+        AppState(Arc::new(Inner {
+            svc,
+            public_url: RwLock::new(options.public_url.trim_end_matches('/').to_string()),
+            trusted_proxy: options.trusted_proxy,
+            updater: options.updater,
+            oauth_fetch_policy: options.oauth_fetch_policy,
+            login_limiter: RateLimiter::new(10, Duration::from_secs(300)),
+            signup_limiter: RateLimiter::new(20, Duration::from_secs(3600)),
+            register_limiter: RateLimiter::new(30, Duration::from_secs(3600)),
+            channels: Default::default(),
+        }))
+    }
+
+    /// The configured public URL, if any (no trailing slash).
+    pub fn public_url(&self) -> String {
+        self.public_url.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Changes the public URL at runtime (quick tunnel) and tells clients.
+    pub fn set_public_url(&self, url: &str) {
+        let url = url.trim_end_matches('/').to_string();
+        *self.public_url.write().unwrap_or_else(|p| p.into_inner()) = url.clone();
+        let _ = self.svc.store.set_setting("public_url", &url);
+        self.svc.emit(memex_service::Event::PublicUrl { url });
+    }
+
+    /// Base URL to use in links and OAuth metadata for this request: the
+    /// configured public URL, else what the request itself was addressed to.
+    pub fn base_url(&self, headers: &HeaderMap) -> String {
+        let configured = self.public_url();
+        if !configured.is_empty() {
+            return configured;
+        }
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (mut scheme, mut host) =
+            ("http".to_string(), header("host").unwrap_or_else(|| "localhost".into()));
+        if self.trusted_proxy {
+            if let Some(p) = header("x-forwarded-proto") {
+                scheme = p.split(',').next().unwrap_or("http").trim().to_string();
+            }
+            if let Some(h) = header("x-forwarded-host") {
+                host = h.split(',').next().unwrap_or("").trim().to_string();
+            }
+        }
+        format!("{scheme}://{host}")
+    }
+
+    /// Best-effort client address, for rate limiting.
+    pub fn client_ip(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> String {
+        if self.trusted_proxy {
+            for name in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
+                if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+                    // The right-most entry is the one added by our own proxy.
+                    if let Some(ip) = v.split(',').next_back().map(str::trim).filter(|s| !s.is_empty()) {
+                        return ip.to_string();
+                    }
+                }
+            }
+        }
+        peer.map(|p| p.to_string()).unwrap_or_else(|| "unknown".into())
+    }
+
+    /// Runs blocking service code off the async executor.
+    pub async fn run<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Service) -> Result<T> + Send + 'static,
+    {
+        let svc = self.svc.clone();
+        tokio::task::spawn_blocking(move || f(&svc))
+            .await
+            .map_err(|e| ApiError(Error::internal(format!("task failed: {e}"))))?
+            .map_err(ApiError)
+    }
+}

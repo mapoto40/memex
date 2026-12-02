@@ -1,29 +1,86 @@
-//! HTTP surface of the Memex server.
+//! HTTP surface of the Memex server: REST API, OAuth endpoints, real-time
+//! events and the embedded web UI.
+//!
+//! Handlers are thin: they authenticate the caller, then call
+//! `memex-service` / `memex-auth`, which enforce the rules.
 
+pub mod error;
+pub mod extract;
 pub mod hooks;
+pub mod notifier;
+mod routes;
+pub mod state;
 
-use axum::{routing::get, Json, Router};
+pub use state::{ApiOptions, AppState};
+
+use axum::http::{header, HeaderValue, Method};
+use axum::routing::get;
+use axum::{Json, Router};
 use serde_json::{json, Value};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::set_header::SetResponseHeaderLayer;
 
 /// Liveness probe. Also reports the running version.
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
 }
 
-pub fn router() -> Router {
-    Router::new().route("/health", get(health))
+/// The MCP endpoint, authenticated with OAuth access tokens.
+fn mcp(state: &AppState) -> Router {
+    let (auth_state, url_state) = (state.clone(), state.clone());
+    let config = memex_mcp::McpConfig {
+        service: state.svc.clone(),
+        authenticate: std::sync::Arc::new(move |token: &str| {
+            memex_auth::oauth::bearer(&auth_state.svc.store, token).ok().flatten().map(|d| d.principal)
+        }),
+        public_url: std::sync::Arc::new(move || url_state.public_url()),
+    };
+    // `nest_service` (not `nest`) so that both `/mcp` and `/mcp/` reach it.
+    Router::new().nest_service("/mcp", memex_mcp::router(config))
+}
+
+/// Builds the whole application.
+pub fn app(state: AppState) -> Router {
+    let extra = mcp(&state);
+    let api = Router::new()
+        .merge(routes::accounts::routes())
+        .merge(routes::brains::routes())
+        .merge(routes::admin::routes())
+        .merge(routes::sync::routes())
+        .merge(routes::oauth::consent_routes())
+        .route("/events", get(routes::events::events))
+        .fallback(|| async { error::ApiError(memex_core::Error::not_found("endpoint")) });
+
+    // OAuth protocol endpoints are called by other origins (browser-based
+    // MCP clients). They never read cookies, so an open CORS policy is safe.
+    let open_cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers(Any)
+        .expose_headers([header::WWW_AUTHENTICATE, header::HeaderName::from_static("mcp-session-id")]);
+
+    let protocol = routes::oauth::protocol_routes().with_state(state.clone()).merge(extra).layer(open_cors);
+
+    Router::new()
+        .route("/health", get(health))
+        .nest("/api/v1", api)
+        .fallback(routes::ui::serve)
+        .with_state(state)
+        .merge(protocol)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        // Setup, invitation and reset links carry a token in the URL.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn health_is_ok() {
-        let res = router().oneshot(Request::get("/health").body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-    }
-}
+mod tests;
