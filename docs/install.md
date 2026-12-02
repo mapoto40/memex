@@ -46,7 +46,8 @@ against corrupted downloads, not against a compromised release page; the
 cryptographic signature of releases is checked by Memex itself for every
 self-update (see [updates](updates.md)). To verify by hand before the first
 install, download the archive and its `.minisig` and run
-`minisign -V -P <public key from docs/release.md> -m <archive>`.
+`minisign -V -P <public key> -m <archive>`; the key is listed in
+[release.md](release.md).
 
 ## The assistant
 

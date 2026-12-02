@@ -102,7 +102,7 @@ Memex is its own OAuth 2.1 authorization server.
 
 Self-updates are verified with a minisign signature against a public key
 compiled into the binary before anything is replaced; the previous binary is
-kept for rollback. See `docs/updates.md`.
+kept for rollback. See [updates.md](updates.md).
 
 ## Notifications
 
@@ -111,7 +111,7 @@ browser. Messages containing a secret link (invitation, password reset) are
 only sent to a personal address, never to a shared destination such as a
 team webhook.
 
-## What Memex does not do
+## Known limitations
 
 - **No encryption at rest and no end-to-end encryption.** The server
   administrator (and anyone with access to the disk or backups) can read
@@ -121,4 +121,15 @@ team webhook.
 - A user who could read a note keeps whatever they copied; revoking access
   removes it from their synced copy at the next sync but cannot erase the
   past.
-- Rate limits are per process and in memory.
+- Rate limits are per process and in memory: a restart resets them.
+- **The owner of a sub-folder can deny it to the brain owner.** The deepest
+  grant wins for everyone; only an instance admin is exempt.
+- **Sequence numbers reveal the volume of hidden activity.** Change feeds
+  are filtered by rights, but the gaps in `seq` show that something changed
+  elsewhere in the brain.
+- **Moving a folder out from under a denied ancestor declassifies it.**
+  Rights follow paths, so the moved folder inherits from its new parent.
+  Only someone who can write both locations can do this.
+- **The installed binary is owned by the service user**, which is what makes
+  self-update possible. [install.md](install.md) describes the trade-off and
+  how to use a root-owned binary instead.

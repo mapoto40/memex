@@ -7,7 +7,6 @@ In short: be respectful, assume good faith, criticize ideas rather than
 people, and do not harass anyone. This applies to issues, pull requests,
 discussions and any other project space.
 
-To report unacceptable behavior, contact the maintainers privately through
-the repository's **Security → Report a vulnerability** form (it reaches the
-maintainers only) and say it is a conduct report. Reports are handled
-confidentially.
+To report unacceptable behavior, use the repository's
+**Security → Report a vulnerability** form, which is private, and say it is
+a conduct report. Reports are handled confidentially.

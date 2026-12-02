@@ -336,6 +336,19 @@ mod tests {
         assert_eq!(v.read_blob(a.blobs[0].as_ref().unwrap()).unwrap(), b"1");
     }
 
+    #[test]
+    fn history_ignores_ambient_git_settings() {
+        // A machine-wide default of SHA-256 (or any other git setting of the
+        // account running the server) must not affect brain histories.
+        std::env::set_var("GIT_DEFAULT_HASH", "sha256");
+        let (_d, v) = vault();
+        let a = v.apply(&[FileOp::Put { path: p("a.md"), bytes: b"1".to_vec() }], &author(), "m");
+        std::env::remove_var("GIT_DEFAULT_HASH");
+        let a = a.unwrap();
+        assert_eq!(a.commit.len(), 40, "history uses SHA-1 object ids");
+        assert_eq!(v.read_blob(a.blobs[0].as_ref().unwrap()).unwrap(), b"1");
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinks_are_refused() {

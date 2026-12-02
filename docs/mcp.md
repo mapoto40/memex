@@ -135,7 +135,7 @@ an address that no longer exists: remove the connector and add it again with the
 (`https://<new-host>/mcp`), then approve the consent screen again. For a stable setup use a
 named tunnel or your own domain, so that the URL never changes.
 
-## For integrators
+## Embedding the endpoint
 
 The endpoint lives in the `memex-mcp` crate:
 

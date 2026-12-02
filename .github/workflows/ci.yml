@@ -7,9 +7,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # This repository uses SHA-256 object ids. `actions/checkout` runs a plain
-  # `git init`, which defaults to SHA-1 and then cannot fetch our commits.
-  GIT_DEFAULT_HASH: sha256
   RUSTFLAGS: -D warnings
 
 jobs:
@@ -17,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

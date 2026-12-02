@@ -21,8 +21,8 @@ of a user, with exactly that user's rights — never more.
 - **English and French** out of the box, built to take more languages.
 
 > Status: V0. The server, installer, web UI, MCP + OAuth, members, rights and
-> invitations are in place. The desktop app with offline sync is next (the
-> sync protocol it will use already ships and is tested).
+> invitations are in place. The desktop app with offline sync is next; the
+> sync protocol it will use already ships.
 
 ![Memex web UI](docs/screenshots/note.png)
 
@@ -141,13 +141,8 @@ cargo build --release -p memex-cli
 ./target/release/memex serve    # reads /etc/memex/config.toml, or --config <file>
 ```
 
-For a throwaway local instance:
-
-```bash
-printf 'data_dir = "./data"\nlisten = "127.0.0.1:8787"\n' > config.toml
-./target/release/memex serve --config config.toml
-# the log prints a first-time setup link
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run a throwaway local
+instance.
 
 Tests:
 
@@ -157,13 +152,6 @@ tests/mcp-interop/run.sh                  # MCP + OAuth against the official MCP
 crates/memex-ui/e2e/run.sh                # browser tests (Playwright)
 ```
 
-## Translations
-
-Strings live in `locales/<lang>/*.ftl` ([Fluent](https://projectfluent.org)).
-To add a language, copy `locales/en` to `locales/<code>`, translate, and add
-the code to `LANGS` in `crates/memex-i18n/src/lib.rs`. A test fails if a key
-is missing.
-
 ## Roadmap
 
 - **V0** — server, installer, web UI, MCP + OAuth, members, rights, invitations ✔
@@ -172,8 +160,9 @@ is missing.
 
 ## Contributing
 
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security
-problems privately, as described in [SECURITY.md](SECURITY.md).
+Contributions are welcome, including translations: see
+[CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as
+described in [SECURITY.md](SECURITY.md).
 
 ## License
 

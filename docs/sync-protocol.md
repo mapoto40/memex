@@ -3,7 +3,7 @@
 Memex clients keep a local copy of the folders they may read and exchange
 changes with the server over HTTPS. There is no git on the client side.
 The protocol is implemented by `memex-sync` (wire types, server engine and
-a headless client used by the tests; the desktop app in V1 builds on it).
+a headless client, used by the tests and as the base of the desktop app).
 
 ## Concepts
 
@@ -73,7 +73,7 @@ Each op succeeds or fails on its own; results come back in order:
 | `kept` | A delete was refused because the file changed since `base`. | Download `server_hash`. |
 | `error` | Refused: no right, invalid path, too large. | Keep the local file, report. |
 
-Files are limited to 50 MB; content is not chunked in V0.
+Files are limited to 50 MB; content is not chunked.
 
 ## Client algorithm
 
@@ -98,7 +98,7 @@ received from the server are validated before touching the disk.
 changed (`changed`, `scope_changed`); the client then runs a pass. Polling
 `/changes` gives the same result without it.
 
-## Not in V0
+## Not supported
 
 Empty folders are not synced (folders exist through their files); large
 files are not chunked or resumed; there is no end-to-end encryption.

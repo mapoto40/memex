@@ -1,4 +1,4 @@
-# Releasing Memex (maintainer guide)
+# Releasing Memex
 
 Releases are built and published by `.github/workflows/release.yml` when a
 tag `vX.Y.Z` is pushed. Each release contains, for `x86_64` and `aarch64`:
@@ -15,60 +15,46 @@ These names are a contract: `install.sh` and the self-updater
 architecture. The archive must contain an executable named `memex`
 (`packaging/package.sh` produces it).
 
-## One-time setup: the signing key
+## Signing key
 
 Installed instances only accept updates signed with the private key matching
-the public key compiled into them. Until this is done, builds embed a
-placeholder and refuse every update.
+the public key compiled into them: the `UPDATE_PUBLIC_KEY` constant in
+`crates/memex-cli/src/update.rs`.
 
-1. Install [minisign](https://jedisct1.github.io/minisign/) on a machine you
-   trust (`apt install minisign`, `brew install minisign`).
-2. Generate the key pair, with a strong password:
+No release key has been published yet. The constant holds a placeholder, and
+a build that embeds it refuses every update.
 
-   ```sh
-   minisign -G -p memex-release.pub -s memex-release.key
-   ```
+The key is a [minisign](https://jedisct1.github.io/minisign/) pair
+(`minisign -G -p memex-release.pub -s memex-release.key`):
 
-3. Put the **public** key in the code. `memex-release.pub` has two lines; the
-   second one (56 characters, starts with `RW`) goes into the constant at the
-   top of `crates/memex-cli/src/update.rs`:
+- **Public key.** The second line of the `.pub` file (56 characters, starting
+  with `RW`) is the value of `UPDATE_PUBLIC_KEY`. The constant must stay on
+  one line: the release workflow reads it with `sed`. Once a key exists it is
+  also listed in this section, so downloads can be verified by hand.
+- **Secret key.** The release workflow reads it from two repository secrets:
 
-   ```rust
-   pub const UPDATE_PUBLIC_KEY: &str = "RWQ…";
-   ```
+  | Secret | Value |
+  | --- | --- |
+  | `MINISIGN_SECRET_KEY` | The whole content of the secret key file (both lines). |
+  | `MINISIGN_PASSWORD` | The key's password. Unset only for a key generated without one (`minisign -G -W`). |
 
-   Commit this. Also paste the key here, so that people can verify downloads
-   by hand:
-
-   ```
-   Memex release public key: (not generated yet)
-   ```
-
-4. Add two repository secrets (Settings → Secrets and variables → Actions):
-
-   | Secret | Value |
-   | --- | --- |
-   | `MINISIGN_SECRET_KEY` | The whole content of `memex-release.key` (both lines). |
-   | `MINISIGN_PASSWORD` | The password chosen at step 2. Leave unset only if the key was generated without one (`minisign -G -W`). |
-
-5. Store `memex-release.key` and its password offline, in two places. Remove
-   the file from the machine it was generated on.
+  The only other copies are kept offline.
 
 The release workflow verifies every signature it makes against the key found
 in `update.rs` and fails if they do not match (wrong secret, or placeholder
 still in place), so a release that instances could not install is never
 published.
 
-### If the key is lost or leaked
+### Key rotation and loss
 
 There is no remote way to change the key trusted by installed instances:
 they trust what is compiled into them.
 
-- **Planned rotation** (you still have the old key): generate a new pair,
-  put the new public key in `update.rs`, and publish that release signed with
-  the **old** key (keep the old secret in place for this one release). Then
-  switch the secrets to the new key. Instances that skip the transition
-  release cannot update by themselves anymore.
+- **Planned rotation** (the old key is still available): generate a new
+  pair, put the new public key in `update.rs`, and publish that release
+  signed with the **old** key (keep the old secret in place for this one
+  release). Then switch the secrets to the new key. Instances that skip the
+  transition release cannot update by themselves anymore.
 - **Lost key, or instances that missed the transition**: users reinstall the
   binary with `install.sh` (which checks the SHA-256, not the signature);
   data and configuration are kept. Announce it in the release notes.
@@ -101,18 +87,18 @@ they trust what is compiled into them.
    anything administrators must do.
 
 Instances in `auto` mode install the release within six hours; instances in
-`notify` mode tell their administrators. There is no staged rollout: test
-before tagging. Pre-release tags (`v0.3.0-rc.1`) are published as normal
-releases by the workflow; mark them as pre-release on GitHub right away (the
-"latest release" feed used by instances ignores pre-releases), or do not
-push such tags.
+`notify` mode tell their administrators. There is no staged rollout: a tag
+reaches every instance. Pre-release tags (`v0.3.0-rc.1`) are published as
+normal releases by the workflow; mark them as pre-release on GitHub right
+away (the "latest release" feed used by instances ignores pre-releases), or
+do not push such tags.
 
 ### Database migrations
 
 Migrations run automatically when the new version starts, and Memex takes a
 backup before every self-update. A release that changes the schema cannot be
-rolled back by swapping the binary alone (see `docs/updates.md`), so say so
-in the notes.
+rolled back by swapping the binary alone (see [updates.md](updates.md)), so
+say so in the notes.
 
 ## Building a release by hand
 

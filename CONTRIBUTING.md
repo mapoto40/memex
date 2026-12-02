@@ -13,7 +13,7 @@ is organized.
   [Functional Source License](LICENSE) (`FSL-1.1-ALv2`). Before a pull
   request can be merged you must sign the
   [Contributor License Agreement](CLA.md): you keep the copyright on your
-  contribution and give the maintainer the right to distribute it under the
+  contribution and grant the project the right to distribute it under the
   project's license and to relicense it, including under commercial terms.
   A bot asks you to sign on your first pull request (see below).
 - Be kind. See the [code of conduct](CODE_OF_CONDUCT.md).
@@ -121,7 +121,7 @@ a link to [CLA.md](CLA.md) and asks you to reply with:
 
 > I have read the CLA Document and I hereby sign the CLA
 
-That is all; it is remembered for later pull requests. If you contribute on
+The signature is remembered for later pull requests. If you contribute on
 behalf of your employer, make sure you are allowed to.
 
 ## Commit messages
@@ -131,4 +131,4 @@ not obvious.
 
 ## Releases
 
-Maintainers only: see [docs/release.md](docs/release.md).
+See [docs/release.md](docs/release.md).

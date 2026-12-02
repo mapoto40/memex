@@ -12,9 +12,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # This repository uses SHA-256 object ids. `actions/checkout` runs a plain
-  # `git init`, which defaults to SHA-1 and then cannot fetch our commits.
-  GIT_DEFAULT_HASH: sha256
 
 jobs:
   build:
@@ -28,6 +25,9 @@ jobs:
           - aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -87,6 +87,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
 
       - uses: actions/download-artifact@v4
         with:

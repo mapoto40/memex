@@ -80,7 +80,7 @@ CLI, the error codes and the notifications; the UI uses them through the shared 
 crate. English is the reference. After editing a `.ftl` file:
 
 ```sh
-touch crates/memex-i18n/src/lib.rs   # catalogues are embedded at compile time
+touch crates/memex-i18n/src/lib.rs   # catalogs are embedded at compile time
 cargo xtask i18n-check
 ```
 

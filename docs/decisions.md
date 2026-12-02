@@ -186,5 +186,5 @@ Add an entry when a change settles a question a future reader would ask.
 - **Changes reach `main` through pull requests**; nothing is pushed to
   `main` directly.
 - **The repository uses SHA-256 object ids.** CI workflows set
-  `init.defaultObjectFormat` accordingly, because `actions/checkout`
-  otherwise initializes a SHA-1 repository.
+  `GIT_DEFAULT_HASH=sha256`, because `actions/checkout` otherwise
+  initializes a SHA-1 repository.

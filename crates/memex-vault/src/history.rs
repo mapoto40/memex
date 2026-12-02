@@ -34,13 +34,20 @@ fn clean(s: &str, fallback: &str) -> String {
 
 impl History {
     pub fn open(git_dir: &Path) -> Result<History> {
+        // Isolated: the history repository must not depend on the git
+        // configuration or environment of whoever runs the server (a global
+        // `init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, hooks, identity…).
+        let options = gix::open::Options::isolated();
         let repo = if git_dir.join("HEAD").exists() {
-            gix::open(git_dir).map_err(git_err)?
+            gix::ThreadSafeRepository::open_opts(git_dir, options).map_err(git_err)?
         } else {
             std::fs::create_dir_all(git_dir)?;
-            gix::init_bare(git_dir).map_err(git_err)?
+            let create =
+                gix::create::Options { object_hash: Some(gix::hash::Kind::Sha1), ..Default::default() };
+            gix::ThreadSafeRepository::init_opts(git_dir, gix::create::Kind::Bare, create, options)
+                .map_err(git_err)?
         };
-        Ok(History { repo: repo.into_sync() })
+        Ok(History { repo })
     }
 
     /// Writes blobs, updates the tree and creates one commit on `HEAD`.

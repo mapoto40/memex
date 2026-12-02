@@ -130,7 +130,7 @@ calls:
 brain; `level` is `read` or `editor`. Protocol endpoints
 (`/.well-known/oauth-authorization-server`,
 `/.well-known/oauth-protected-resource`, `/oauth/register`, `/oauth/token`,
-`/oauth/revoke`) are described in `docs/security.md`.
+`/oauth/revoke`) are described in [security.md](security.md).
 
 ## Real-time events
 
@@ -145,11 +145,11 @@ The server sends JSON text frames:
 
 ## Sync
 
-See `docs/sync-protocol.md`: `GET /sync/{brain}/snapshot`,
+See [sync-protocol.md](sync-protocol.md): `GET /sync/{brain}/snapshot`,
 `GET /sync/{brain}/changes?since=`, `GET /sync/{brain}/blob?path=&hash=`,
 `POST /sync/{brain}/push`.
 
 ## Other
 
 - `GET /health` → `{status: "ok", version}`.
-- `POST /mcp` — the MCP endpoint (see `docs/mcp.md`).
+- `POST /mcp` — the MCP endpoint (see [mcp.md](mcp.md)).
