@@ -110,8 +110,8 @@ pub fn icon(name: &'static str) -> impl IntoView {
     view! { <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" inner_html=paths(name)></svg> }
 }
 
-/// The Memex symbol: two arches forming an "m" — grey for the human, the
-/// accent colour for the AI, ending in a node like a note in a graph.
+/// The Memex symbol: two arches forming an "m" — gray for the human, the
+/// accent color for the AI, ending in a node like a note in a graph.
 #[component]
 pub fn Logo(#[prop(default = 24)] size: u32, #[prop(default = false)] mono: bool) -> impl IntoView {
     let class = if mono { "logo mono" } else { "logo" };

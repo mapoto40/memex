@@ -485,7 +485,7 @@ pub fn NoteView(path: String) -> impl IntoView {
         text.with(|src| render_note(src, &slug.get_value(), &path.get_value(), &resolver.get(), editable))
     });
 
-    // After rendering, honour `[[note#heading]]`.
+    // After rendering, honor `[[note#heading]]`.
     Effect::new(move |_| {
         rendered.track();
         if load.get() == Load::Ready {

@@ -294,7 +294,7 @@ pub fn render(event: Event, lang: &str, params: &HashMap<String, String>) -> Mes
     Message { subject, text, html: Some(html), action_url, action_label, event: Some(event) }
 }
 
-/// Accent colour of the action button.
+/// Accent color of the action button.
 const ACCENT: &str = "#6CB6FF";
 
 /// Content of the HTML e-mail body. Every field is plain text and is escaped

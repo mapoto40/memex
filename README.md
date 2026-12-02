@@ -179,7 +179,7 @@ problems privately, as described in [SECURITY.md](SECURITY.md).
 
 Memex is **source-available** under the
 [Functional Source License, Version 1.1, ALv2 Future License](LICENSE)
-(`FSL-1.1-ALv2`). It is not an open source licence. In short:
+(`FSL-1.1-ALv2`). It is not an open source license. In short:
 
 - **You may** use, modify and self-host Memex freely, including inside a
   company and for commercial work.
@@ -187,4 +187,4 @@ Memex is **source-available** under the
   with Memex.
 - **Each version becomes Apache 2.0** two years after its release.
 
-The [licence text](LICENSE) is what applies; this summary is only a guide.
+The [license text](LICENSE) is what applies; this summary is only a guide.

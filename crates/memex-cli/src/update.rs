@@ -19,12 +19,9 @@ use std::time::Duration;
 
 /// Minisign public key releases are verified against.
 ///
-/// **PLACEHOLDER — replace before the first release.** The maintainer
-/// generates the real key pair once (`minisign -G`, see `docs/release.md`),
-/// keeps the secret key in the release pipeline, and pastes the public key
-/// (the second line of `minisign.pub`, 56 base64 characters starting with
-/// `RW`) here. While the placeholder is in place this build refuses every
-/// update, which is the safe default.
+/// The value below is a placeholder, not a key: a build that embeds it
+/// refuses every update. Release builds carry the project's public key (the
+/// 56-character base64 line of a minisign `.pub` file); see `docs/release.md`.
 pub const UPDATE_PUBLIC_KEY: &str = "REPLACE-WITH-THE-MINISIGN-PUBLIC-KEY-SEE-DOCS-RELEASE-MD";
 
 /// Default release feed: the latest GitHub release.
@@ -167,7 +164,7 @@ pub struct Updater {
     store: Arc<Store>,
     opts: UpdateOptions,
     state: Mutex<FeedState>,
-    /// Serialises installations.
+    /// Serializes installations.
     installing: tokio::sync::Mutex<()>,
     /// A new binary is in place and the restart has been requested.
     installed: AtomicBool,

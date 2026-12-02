@@ -88,7 +88,7 @@ pub fn Toasts() -> impl IntoView {
     }
 }
 
-/// A labelled text input bound to a signal.
+/// A labeled text input bound to a signal.
 #[component]
 pub fn Field(
     /// Translation key of the label.
@@ -140,7 +140,7 @@ pub fn CopyField(#[prop(into)] value: String) -> impl IntoView {
     }
 }
 
-/// Round avatar with initials; AI clients get the accent colour.
+/// Round avatar with initials; AI clients get the accent color.
 #[component]
 pub fn Avatar(#[prop(into)] name: String, #[prop(default = false)] ai: bool) -> impl IntoView {
     view! { <span class="avatar" class:ai=ai aria-hidden="true">{util::initials(&name)}</span> }
@@ -163,7 +163,7 @@ pub fn Empty(
     }
 }
 
-/// Grey placeholder lines shown while something loads.
+/// Gray placeholder lines shown while something loads.
 #[component]
 pub fn Skeleton(#[prop(default = 3)] lines: usize) -> impl IntoView {
     view! {

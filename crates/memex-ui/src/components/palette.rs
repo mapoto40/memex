@@ -31,7 +31,7 @@ struct Item {
     section: &'static str,
     icon: &'static str,
     label: String,
-    /// Character indices of `label` to emphasise.
+    /// Character indices of `label` to emphasize.
     marks: Vec<usize>,
     detail: String,
     /// Search snippet (HTML from the API: escaped, with `<mark>`).

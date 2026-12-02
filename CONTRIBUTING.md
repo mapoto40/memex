@@ -2,19 +2,19 @@
 
 Thanks for wanting to help. This page explains how to get a working
 checkout, what a change needs before it can be merged, and how the project
-is organised.
+is organized.
 
 ## Ground rules
 
 - **English first.** Code, comments, commit messages, issues and
   documentation are in English. The interface is translated (see below).
 - **Security issues are not public issues.** See [SECURITY.md](SECURITY.md).
-- **Licence and CLA.** Memex is source-available under the
+- **License and CLA.** Memex is source-available under the
   [Functional Source License](LICENSE) (`FSL-1.1-ALv2`). Before a pull
   request can be merged you must sign the
   [Contributor License Agreement](CLA.md): you keep the copyright on your
   contribution and give the maintainer the right to distribute it under the
-  project's licence and to relicense it, including under commercial terms.
+  project's license and to relicense it, including under commercial terms.
   A bot asks you to sign on your first pull request (see below).
 - Be kind. See the [code of conduct](CODE_OF_CONDUCT.md).
 

@@ -1,5 +1,5 @@
 ## Web UI strings. Keys are identical in every language (cargo xtask i18n-check).
-## English is the reference catalogue.
+## English is the reference catalog.
 
 # --- General ---
 ui-save = Save

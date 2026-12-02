@@ -8,7 +8,7 @@ and restarts. No package manager is involved.
 The update mode is an instance setting (Administration → Updates in the app,
 or `sudo memex update --mode <mode>`):
 
-| Mode | Behaviour |
+| Mode | Behavior |
 | --- | --- |
 | `notify` (default) | Memex checks for new versions and tells administrators once per version. You decide when to install, from the app or with `memex update`. |
 | `auto` | New versions are installed as soon as they are seen. |

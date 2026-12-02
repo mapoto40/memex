@@ -1,6 +1,6 @@
 [package]
 name = "memex-i18n"
-description = "Shared Fluent catalogues for the Memex UI, CLI and notifications"
+description = "Shared Fluent catalogs for the Memex UI, CLI and notifications"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

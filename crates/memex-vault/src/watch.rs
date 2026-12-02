@@ -1,7 +1,7 @@
 //! Extension point for picking up edits made directly on the server's disk.
 //!
-//! V0 does not watch the brain folders: every change goes through the app,
-//! MCP or sync. The pieces needed to add that later already exist:
+//! Brain folders are not watched: every change goes through the app, MCP or
+//! sync. The pieces a watcher needs already exist:
 //!
 //! - [`ChangeSource`] is what a watcher implements (inotify, polling…);
 //! - the service layer's `reconcile` compares a brain folder with the file
@@ -25,7 +25,7 @@ pub trait ChangeSource: Send {
     fn watch(self: Box<Self>, brains_dir: &std::path::Path) -> std::io::Result<Receiver<ExternalChange>>;
 }
 
-/// The V0 source: reports nothing.
+/// The default source: reports nothing.
 pub struct NoWatcher;
 
 impl ChangeSource for NoWatcher {

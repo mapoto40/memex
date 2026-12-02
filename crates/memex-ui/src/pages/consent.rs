@@ -67,7 +67,7 @@ pub fn Consent() -> impl IntoView {
                         }
                         for f in &b.folders {
                             let max = cap(f.level).max(Level::Read);
-                            // Like the mockup: one small brain comes pre-ticked.
+                            // A single small brain comes pre-ticked: one click approves the common case.
                             let pre = single_small && f.level >= Level::Read && !f.partial;
                             specs.push(RowSpec {
                                 brain_id: b.id.clone(),

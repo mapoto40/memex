@@ -2,7 +2,7 @@
 //!
 //! Drawing is the expensive part on large graphs (software rendering in
 //! particular), so: edges are one hairline path, nodes are one path per
-//! colour, label widths are measured once, and nothing is drawn unless the
+//! color, label widths are measured once, and nothing is drawn unless the
 //! layout moves or the user interacts.
 
 use crate::api;
@@ -25,7 +25,7 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const LABEL_FONT: &str = "11px Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
 const LABEL_HEIGHT: f32 = 13.0;
-/// Colour slot of notes at the root of the brain.
+/// Color slot of notes at the root of the brain.
 const NEUTRAL: usize = usize::MAX;
 
 #[derive(Clone, Default)]
@@ -76,7 +76,7 @@ struct View {
     adj: Vec<Vec<usize>>,
     /// Palette slot of each node (`NEUTRAL` for notes at the root).
     slot: Vec<usize>,
-    /// CSS colour of each palette slot in use.
+    /// CSS color of each palette slot in use.
     palette: HashMap<usize, String>,
     /// Width of each label in CSS pixels, measured once.
     label_w: Vec<f32>,
@@ -114,7 +114,7 @@ impl View {
     /// Fits the whole graph in the canvas, labels included.
     fn fit(&mut self) {
         let n = self.sim.len();
-        // Small graphs are fully labelled: make room for the widest labels.
+        // Small graphs are fully labeled: make room for the widest labels.
         let half: Vec<f32> =
             if n <= 40 { self.label_w.iter().map(|w| w / 2.0 + 3.0).collect() } else { vec![8.0; n] };
         let pad =
@@ -205,7 +205,7 @@ impl View {
             ctx.stroke();
         }
 
-        // Nodes: one path per colour (and per dimmed/normal group).
+        // Nodes: one path per color (and per dimmed/normal group).
         let mut groups: BTreeMap<(bool, usize), Vec<usize>> = BTreeMap::new();
         for i in 0..n {
             if visible(i) && self.current != Some(i) {
@@ -224,7 +224,7 @@ impl View {
             ctx.fill();
         }
         ctx.set_global_alpha(1.0);
-        // The current note: accent colour with a halo.
+        // The current note: accent color with a halo.
         if let Some(c) = self.current {
             let (x, y, r) = (self.sim.x[c] as f64, self.sim.y[c] as f64, self.radius(c).max(4.0) as f64);
             ctx.set_fill_style_str(&self.colors.accent);
@@ -237,7 +237,7 @@ impl View {
             let _ = ctx.arc(x, y, r, 0.0, std::f64::consts::TAU);
             ctx.fill();
         }
-        // The hovered node: a ring in the text colour.
+        // The hovered node: a ring in the text color.
         if let Some(f) = focus {
             ctx.set_stroke_style_str(&self.colors.text);
             ctx.set_line_width((1.6 / self.scale) as f64);
@@ -269,7 +269,7 @@ impl View {
             });
         };
         match focus {
-            // Hovering: the node, then its neighbours by importance.
+            // Hovering: the node, then its neighbors by importance.
             Some(f) => {
                 push(f, 3e6);
                 if let Some(c) = self.current.filter(|c| *c != f && near(*c)) {
@@ -364,7 +364,7 @@ pub fn GraphView() -> impl IntoView {
         });
     });
 
-    // Top-level folders, their sizes and colours (stable: derived from the names).
+    // Top-level folders, their sizes and colors (stable: derived from the names).
     let legend = Memo::new(move |_| {
         let Some(graph) = data.get() else { return Vec::new() };
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -533,7 +533,7 @@ pub fn GraphView() -> impl IntoView {
         let current = nodes.iter().position(|n| n.path == current_path);
         shown.set((nodes.len(), edges.len()));
 
-        // Colours by top-level folder.
+        // Colors by top-level folder.
         let slot_of: HashMap<&str, usize> = entries.iter().map(|e| (e.folder.as_str(), e.slot)).collect();
         let slot: Vec<usize> =
             nodes.iter().map(|n| slot_of.get(top_folder(&n.path)).copied().unwrap_or(NEUTRAL)).collect();

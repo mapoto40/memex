@@ -1,6 +1,6 @@
 //! Translations shared by the web UI, the CLI and notification templates.
 //!
-//! Catalogues live in `locales/<lang>/*.ftl` at the repository root and are
+//! Catalogs live in `locales/<lang>/*.ftl` at the repository root and are
 //! embedded at compile time. English is the reference and the fallback; to add
 //! a language, copy `locales/en` to `locales/<code>`, translate it, and add the
 //! code to [`LANGS`].
@@ -96,7 +96,7 @@ pub fn t_args(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
     LOCALES.try_lookup_with_args(&langid(lang), key, &map).unwrap_or_else(|| key.to_string())
 }
 
-/// True when `key` exists in the reference (English) catalogue.
+/// True when `key` exists in the reference (English) catalog.
 pub fn has(key: &str) -> bool {
     LOCALES.try_lookup(&langid("en"), key).is_some()
 }

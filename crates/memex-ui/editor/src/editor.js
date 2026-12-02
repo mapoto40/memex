@@ -4,7 +4,7 @@
 //   ed.setDoc(text)  ed.getDoc()  ed.setTheme("dark" | "light")  ed.setNotes([...paths])
 //   ed.setReadOnly(bool)  ed.focus()  ed.destroy()
 //
-// Colours come from the CSS variables of the app (see static/app.css), so the
+// Colors come from the CSS variables of the app (see static/app.css), so the
 // same theme definition serves the dark and the light theme.
 
 import { Annotation, Compartment, EditorState } from "@codemirror/state";

@@ -3,7 +3,7 @@
 /// Endpoints that stream (MCP, server-sent events): never buffered.
 const STREAMING: [&str; 2] = ["/mcp", "/api/v1/events"];
 
-/// Checks and normalises a host name before it is written into
+/// Checks and normalizes a host name before it is written into
 /// configuration files and command lines. Returns `None` when invalid.
 pub fn normalize_domain(input: &str) -> Option<String> {
     let mut domain = input.trim().to_ascii_lowercase();

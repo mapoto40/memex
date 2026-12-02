@@ -1,6 +1,6 @@
 /* Memex web UI — one stylesheet, design tokens as CSS variables.
-   Dark by default ("Variante 2": every panel is a rounded card on a darker
-   background); the light theme only overrides the tokens. */
+   Dark by default (every panel is a rounded card on a darker background);
+   the light theme only overrides the tokens. */
 
 :root {
   --bg: #0f0f10;
@@ -574,7 +574,7 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding
 .legend-item.off .swatch { opacity: 0.25; }
 .legend-item.reset { color: var(--accent-text); }
 
-/* ---------- mobile (mockups 4 and 5) ---------- */
+/* ---------- mobile ---------- */
 
 .m-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
 .m-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }

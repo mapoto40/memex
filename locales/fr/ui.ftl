@@ -1,5 +1,5 @@
 ## Web UI strings. Keys are identical in every language (cargo xtask i18n-check).
-## French uses the informal "tu", like the product mockups.
+## French uses the informal "tu".
 
 # --- General ---
 ui-save = Enregistrer

@@ -1,5 +1,5 @@
 //! Relative times ("2 min ago"). Returns a translation key and a count, so
-//! the wording lives in the catalogues.
+//! the wording lives in the catalogs.
 
 /// A relative time: the `ui-time-*` key and its `{ $n }` argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

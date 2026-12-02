@@ -12,7 +12,7 @@ independent of the database:
 - a **provider** knows how to deliver a message through one service;
 - a **channel** is a provider plus its configuration (credentials, sender);
 - an **event** is something worth a message; its text is translated through
-  the shared catalogues (`locales/<lang>/notify.ftl`).
+  the shared catalogs (`locales/<lang>/notify.ftl`).
 
 The rest of the server decides who receives which event on which channel and
 with which address, then calls:

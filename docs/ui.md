@@ -75,7 +75,7 @@ the editor falls back to a plain `<textarea>` behind the same Rust interface.
 
 ## Translations
 
-UI strings live in `locales/<lang>/ui.ftl` (keys prefixed `ui-`), next to the catalogues of the
+UI strings live in `locales/<lang>/ui.ftl` (keys prefixed `ui-`), next to the catalogs of the
 CLI, the error codes and the notifications; the UI uses them through the shared `memex-i18n`
 crate. English is the reference. After editing a `.ftl` file:
 

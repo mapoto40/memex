@@ -1,4 +1,4 @@
-//! The application shell ("Variante 2"): activity bar, explorer, tabbed main
+//! The application shell: activity bar, explorer, tabbed main
 //! card and the right column of small cards — or the mobile layout.
 
 use crate::app::Page;

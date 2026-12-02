@@ -139,7 +139,7 @@ fn Routed() -> impl IntoView {
 
     install_link_handler();
 
-    // The router keeps the path as the browser normalises it (percent-encoded).
+    // The router keeps the path as the browser normalizes it (percent-encoded).
     let location = use_location();
     Effect::new(move |_| {
         let now = (location.pathname.get(), location.search.get().trim_start_matches('?').to_string());

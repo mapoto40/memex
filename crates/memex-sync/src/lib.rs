@@ -6,8 +6,8 @@
 //! - [`protocol`]: the JSON wire types;
 //! - [`server`]: the server side, a thin layer over `memex-service` (so sync
 //!   obeys exactly the same rights as the web UI and MCP);
-//! - [`client`]: a headless replica engine. V0 uses it to test the protocol
-//!   end to end; the desktop app (V1) builds on it.
+//! - [`client`]: a headless replica engine, used to test the protocol end to
+//!   end and as the base of the desktop app.
 //!
 //! See `docs/sync-protocol.md` for the protocol description.
 

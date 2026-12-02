@@ -223,7 +223,7 @@ fn plan_domain_with_apache() {
         proxy::apache_vhost("brain.example.com", 9000)
     );
 
-    // Fedora/RHEL flavour, forced with --proxy apache, without certbot.
+    // Fedora/RHEL flavor, forced with --proxy apache, without certbot.
     det.apache = Some(ApacheFlavor::Rhel);
     det.listeners.clear();
     det.certbot = false;
@@ -1226,7 +1226,7 @@ fn reset_links_and_erase() {
 #[test]
 fn every_message_used_by_the_assistant_is_translated() {
     // Keys referenced in the sources of this crate must exist in the
-    // catalogue (the i18n crate checks English/French parity).
+    // catalog (the i18n crate checks English/French parity).
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut stack = vec![src];
     let mut keys = std::collections::BTreeSet::new();

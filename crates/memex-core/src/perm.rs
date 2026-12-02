@@ -89,7 +89,7 @@ pub enum Via {
     Mcp,
     Sync,
     Cli,
-    /// Reserved for a future on-disk watcher (direct edits on the server).
+    /// Edits made directly on the server's disk, recorded by reconciliation.
     External,
 }
 
@@ -256,7 +256,7 @@ impl Access {
     }
 
     /// Minimal set of folders the principal can read (candidates only; nested
-    /// `none` entries are still honoured by [`Access::level`]).
+    /// `none` entries are still honored by [`Access::level`]).
     pub fn readable_roots(&self) -> Vec<String> {
         let mut candidates: Vec<String> = Vec::new();
         if self.admin {

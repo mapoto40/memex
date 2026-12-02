@@ -119,8 +119,8 @@ impl Store {
         })
     }
 
-    /// True once the user has saved preferences at least once is not tracked;
-    /// callers fall back to defaults when no row exists for an event.
+    /// Channels a user chose for `event`. Whether preferences were ever saved
+    /// is not tracked: callers fall back to defaults when no row exists.
     pub fn channels_for_event(&self, user_id: &str, event: &str) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut st = conn

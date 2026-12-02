@@ -1,5 +1,5 @@
 //! Graph view, pure parts: a force-directed layout (Barnes–Hut repulsion,
-//! degree-aware links, weak centering), folder colours, label placement
+//! degree-aware links, weak centering), folder colors, label placement
 //! without overlaps, and fitting the view.
 //!
 //! The layout follows the usual velocity-Verlet scheme of force simulations:
@@ -222,7 +222,7 @@ impl Sim {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Cell {
-    /// Centre of charge and total charge of everything inside.
+    /// Center of charge and total charge of everything inside.
     cx: f32,
     cy: f32,
     charge: f32,
@@ -264,7 +264,7 @@ impl QuadTree {
             self.insert(i, x[i], y[i], charge[i]);
         }
         // Children are always created after their parent: one backward pass
-        // gives every cell its total charge and centre of charge.
+        // gives every cell its total charge and center of charge.
         for c in (0..self.cells.len()).rev() {
             let first = self.cells[c].children as usize;
             if first == 0 {
@@ -391,7 +391,7 @@ impl QuadTree {
     }
 }
 
-// ----- neighbourhoods ---------------------------------------------------------------
+// ----- neighborhoods ---------------------------------------------------------------
 
 /// Adjacency lists of an undirected graph.
 pub fn adjacency(nodes: usize, edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
@@ -432,10 +432,10 @@ pub fn node_radius(degree: usize) -> f32 {
     2.6 + (degree as f32).sqrt() * 1.15
 }
 
-// ----- folder colours -------------------------------------------------------------
+// ----- folder colors -------------------------------------------------------------
 
 /// Hues of the folder palette. Blue (the accent, reserved for the current
-/// note) is left out; neighbours are far enough apart to be told from each other.
+/// note) is left out; neighbors are far enough apart to be told from each other.
 const HUES: [u16; 8] = [30, 160, 268, 338, 52, 96, 305, 8];
 
 /// Top-level folder of a note path (`""` for notes at the root).
@@ -457,7 +457,7 @@ fn name_hash(name: &str) -> u32 {
 }
 
 /// Assigns a palette slot to every folder: derived from the folder name, so
-/// a folder keeps its colour from one visit to the next; two folders that
+/// a folder keeps its color from one visit to the next; two folders that
 /// hash to the same slot are separated (in alphabetical order) while free
 /// slots remain.
 pub fn folder_slots(folders: &[&str]) -> Vec<usize> {
@@ -479,7 +479,7 @@ pub fn folder_slots(folders: &[&str]) -> Vec<usize> {
     slots
 }
 
-/// CSS colour of a palette slot, readable on the dark or the light theme.
+/// CSS color of a palette slot, readable on the dark or the light theme.
 pub fn slot_color(slot: usize, dark: bool) -> String {
     let hue = HUES[slot % HUES.len()];
     // Yellows and greens look brighter than violets at equal lightness.
@@ -862,7 +862,7 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), folders.len(), "{slots:?}");
-        // Same names, another order: same colours.
+        // Same names, another order: same colors.
         let shuffled = ["Équipe", "Process", "Clients", "Journal", "Ressources", "Projets", "Idées"];
         let again = folder_slots(&shuffled);
         for (i, name) in shuffled.iter().enumerate() {
@@ -872,12 +872,12 @@ mod tests {
         // A folder alone gets the slot of its name, whatever else exists.
         assert_eq!(folder_slots(&["Clients"])[0], name_hash("Clients") as usize % HUES.len());
         assert_eq!(folder_slots(&["clients"]), folder_slots(&["Clients"]));
-        // More folders than colours still works.
+        // More folders than colors still works.
         let many: Vec<String> = (0..25).map(|i| format!("f{i}")).collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
         assert!(folder_slots(&refs).iter().all(|s| *s < HUES.len()));
         assert!(folder_slots(&[]).is_empty());
-        // Colours: valid CSS, different per theme, never the accent hue.
+        // Colors: valid CSS, different per theme, never the accent hue.
         assert!(slot_color(0, true).starts_with("hsl("));
         assert_ne!(slot_color(0, true), slot_color(0, false));
         assert!(HUES.iter().all(|h| !(195..=225).contains(h)));
@@ -895,7 +895,7 @@ mod tests {
                 label(0, 0.0, 0.0, 100.0, 1.0),
                 label(1, 50.0, 5.0, 100.0, 5.0), // overlaps 0: wins by priority
                 label(2, 200.0, 0.0, 80.0, 0.5), // free
-                label(3, 149.0, 18.0, 60.0, 0.4), // touches 1 vertically? no: y 18 > 5+14=19? overlaps by 1px
+                label(3, 149.0, 18.0, 60.0, 0.4), // overlaps 1 by one pixel
                 label(4, 500.0, 500.0, f32::NAN, 9.0),
             ],
             100,

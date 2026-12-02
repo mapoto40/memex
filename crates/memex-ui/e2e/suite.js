@@ -391,7 +391,7 @@ function listen(handler) {
     await eventually(async () => Number(await canvas.getAttribute('data-nodes')) >= 2, 'the graph has nodes');
     // The layout stops by itself (and stops drawing) once settled.
     await eventually(async () => (await canvas.getAttribute('data-settled')) === 'true', 'the layout settles', 20000);
-    // Legend: one entry per top-level folder, coloured; a click hides the folder, another shows it again.
+    // Legend: one entry per top-level folder, colored; a click hides the folder, another shows it again.
     const legend = admin.locator('.graph-legend .legend-item[data-folder="Clients"]');
     await legend.waitFor();
     assert(/hsl\(/.test(await legend.locator('.swatch').getAttribute('style')), 'the legend shows the folder colour');

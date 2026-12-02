@@ -1,4 +1,4 @@
-//! Reactive translations on top of the shared `memex-i18n` catalogues.
+//! Reactive translations on top of the shared `memex-i18n` catalogs.
 
 use crate::util;
 use leptos::prelude::*;

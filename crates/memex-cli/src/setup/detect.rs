@@ -4,7 +4,7 @@ use crate::system::System;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// How nginx organises its site files.
+/// How nginx organizes its site files.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NginxLayout {
     /// Debian and Ubuntu: `sites-available` + `sites-enabled`.

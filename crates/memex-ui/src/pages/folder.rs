@@ -1,5 +1,5 @@
-//! Folder screens: the brain home, a folder, and the activity list.
-//! On phones these are the layouts of mockups 4 and 5.
+//! Folder screens: the brain home, a folder, and the activity list, each
+//! with a desktop and a phone layout.
 
 use crate::api;
 use crate::components::icons::{icon, Logo};

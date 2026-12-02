@@ -34,8 +34,8 @@ impl Service {
     /// or removed outside of Memex are recorded as changes made via
     /// `external`, so history, search and sync all see them.
     ///
-    /// This is what a future on-disk watcher will call; in V0 it runs on
-    /// `memex reindex` and after a restore.
+    /// Runs on `memex reindex` and after a restore; an on-disk watcher would
+    /// call the same function.
     pub fn reconcile(&self, brain_id: &str) -> Result<ReconcileReport> {
         let brain = self.store.get_brain(brain_id)?.ok_or_else(|| Error::not_found("brain"))?;
         let vault = self.vault(&brain)?;
