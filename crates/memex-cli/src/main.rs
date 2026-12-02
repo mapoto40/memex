@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use config::Config;
 use memex_cli::commands::{self, Context};
-use memex_cli::setup::wizard::{self, Cancelled};
+use memex_cli::setup::wizard::{self, Canceled};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -61,7 +61,7 @@ fn main() -> ExitCode {
     let ui = ui::Ui::new(cli.lang.as_deref());
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.is::<Cancelled>() => ExitCode::from(130),
+        Err(e) if e.is::<Canceled>() => ExitCode::from(130),
         Err(e) => {
             eprintln!("{} {e:#}", ui.t("cli-error"));
             ExitCode::FAILURE

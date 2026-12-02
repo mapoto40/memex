@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::setup::apply::{self, AssumeYes, Outcome};
 use crate::setup::plan::{self, Answers, HttpsChoice, Mode, Plan, PlanError, ProxyChoice};
-use crate::setup::wizard::{self, Cancelled, Prompting};
+use crate::setup::wizard::{self, Canceled, Prompting};
 use crate::setup::{detect, reset, systemd, uninstall as removal};
 use crate::system::{RealSystem, System};
 use crate::ui::Ui;
@@ -280,7 +280,7 @@ pub fn install(ctx: &Context, args: &InstallArgs) -> Result<()> {
         println!("- {}", note.render(ui));
     }
     if !confirmed(ui, args.yes, &ui.t("cli-install-ask-proceed"), true)? {
-        println!("{}", ui.t("cli-cancelled"));
+        println!("{}", ui.t("cli-canceled"));
         return Ok(());
     }
     println!("{}", ui.t("cli-install-applying"));
@@ -341,7 +341,7 @@ pub fn restore(ctx: &Context, args: &RestoreArgs) -> Result<()> {
     );
     let question = ui.ta("cli-restore-ask", &[("path", &config.data_dir.to_string_lossy())]);
     if !confirmed(ui, args.yes, &question, false)? {
-        println!("{}", ui.t("cli-cancelled"));
+        println!("{}", ui.t("cli-canceled"));
         return Ok(());
     }
     let report = crate::backup::restore(&args.file, &config.data_dir, Some(&ctx.config_path), &ctx.sys)?;
@@ -409,7 +409,7 @@ pub fn reset(ctx: &Context, args: &ResetArgs) -> Result<()> {
         if !confirmed(ui, args.yes, &ui.t("cli-erase-ask"), false)?
             || !confirmed_erase(ui, args.confirm.as_deref(), &url)?
         {
-            println!("{}", ui.t("cli-cancelled"));
+            println!("{}", ui.t("cli-canceled"));
             return Ok(());
         }
         let erased = reset::erase(&ctx.sys, &config, &ctx.config_path, !args.no_backup)?;
@@ -464,7 +464,7 @@ pub fn uninstall(ctx: &Context, args: &UninstallArgs) -> Result<()> {
     let config = ctx.config()?;
     let mut purge = args.purge;
     if !confirmed(ui, args.yes, &ui.t("cli-uninstall-ask"), false)? {
-        println!("{}", ui.t("cli-cancelled"));
+        println!("{}", ui.t("cli-canceled"));
         return Ok(());
     }
     if !purge && !args.yes && wizard::interactive() {
@@ -472,7 +472,7 @@ pub fn uninstall(ctx: &Context, args: &UninstallArgs) -> Result<()> {
         purge = wizard::confirm(ui, &question, false)?;
     }
     if purge && !confirmed_erase(ui, args.confirm.as_deref(), "")? {
-        println!("{}", ui.t("cli-cancelled"));
+        println!("{}", ui.t("cli-canceled"));
         return Ok(());
     }
     let report = removal::uninstall(&ctx.sys, &config.data_dir, &ctx.config_path, purge)?;
@@ -557,7 +557,7 @@ pub fn update(ctx: &Context, args: &UpdateArgs) -> Result<()> {
     }
     if args.rollback {
         if !confirmed(ui, args.yes, &ui.t("cli-update-ask-rollback"), false)? {
-            println!("{}", ui.t("cli-cancelled"));
+            println!("{}", ui.t("cli-canceled"));
             return Ok(());
         }
         update::rollback(&binary)?;
@@ -597,7 +597,7 @@ pub fn update(ctx: &Context, args: &UpdateArgs) -> Result<()> {
         bail!(obstacle);
     }
     if !confirmed(ui, args.yes, &ui.ta("cli-update-ask", &[("version", &latest)]), true)? {
-        println!("{}", ui.t("cli-cancelled"));
+        println!("{}", ui.t("cli-canceled"));
         return Ok(());
     }
     ui.say("cli-update-installing");
@@ -634,7 +634,7 @@ pub fn setup(ctx: &mut Context, ask_language: bool) -> Result<()> {
         let options = keys.iter().map(|k| ui.t(k)).collect();
         let choice = match wizard::select(ui, &ui.t("cli-menu-title"), options) {
             Ok(choice) => choice,
-            Err(e) if e.is::<Cancelled>() => return Ok(()),
+            Err(e) if e.is::<Canceled>() => return Ok(()),
             Err(e) => return Err(e),
         };
         let result = match choice {
@@ -657,7 +657,7 @@ pub fn setup(ctx: &mut Context, ask_language: bool) -> Result<()> {
         };
         match result {
             Ok(()) => {}
-            Err(e) if e.is::<Cancelled>() => println!("{}", ui.t("cli-cancelled")),
+            Err(e) if e.is::<Canceled>() => println!("{}", ui.t("cli-canceled")),
             Err(e) => eprintln!("{} {e:#}", ui.t("cli-error")),
         }
         println!();

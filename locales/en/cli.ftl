@@ -2,7 +2,7 @@
 
 cli-error = Error:
 cli-warning = Warning:
-cli-cancelled = Cancelled. Nothing was changed.
+cli-canceled = Canceled. Nothing was changed.
 
 ## Prompts
 

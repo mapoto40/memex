@@ -22,7 +22,7 @@ use std::sync::Arc;
 const MAX_READ_BYTES: usize = 1024 * 1024;
 
 const INSTRUCTIONS: &str = "\
-Memex is a shared Markdown knowledge base. It is organised in \"brains\": each brain is a tree of \
+Memex is a shared Markdown knowledge base. It is organized in \"brains\": each brain is a tree of \
 folders containing Markdown notes (Obsidian-compatible). You act on behalf of one user and only see \
 the brains and folders that user allowed for you; anything else looks as if it did not exist, and \
 some folders may be read-only.

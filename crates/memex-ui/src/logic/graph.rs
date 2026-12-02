@@ -406,7 +406,7 @@ pub fn adjacency(nodes: usize, edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
 }
 
 /// Nodes within `depth` links of `start` (the local graph).
-pub fn neighbourhood(adj: &[Vec<usize>], start: usize, depth: usize) -> Vec<bool> {
+pub fn neighborhood(adj: &[Vec<usize>], start: usize, depth: usize) -> Vec<bool> {
     let mut seen = vec![false; adj.len()];
     if start >= adj.len() {
         return seen;
@@ -670,7 +670,7 @@ mod tests {
         }
         let mut sim = Sim::new(17, edges);
         run(&mut sim);
-        let centre = |g: usize| {
+        let center = |g: usize| {
             let (mut cx, mut cy) = (0.0, 0.0);
             for i in 0..8 {
                 cx += sim.x[g * 8 + i] / 8.0;
@@ -678,7 +678,7 @@ mod tests {
             }
             (cx, cy)
         };
-        let (a, b) = (centre(0), centre(1));
+        let (a, b) = (center(0), center(1));
         let between = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
         let mut within = 0.0f32;
         for i in 0..8 {
@@ -704,7 +704,7 @@ mod tests {
         }
         groups.extend([9, 9]);
         let measure = |sim: &Sim| {
-            let centre = |g: usize| {
+            let center = |g: usize| {
                 let (mut cx, mut cy) = (0.0, 0.0);
                 for i in 0..13 {
                     cx += sim.x[g * 13 + i] / 13.0;
@@ -715,12 +715,12 @@ mod tests {
             let mut radius = 0.0f32;
             let mut gap = f32::MAX;
             for g in 0..3 {
-                let c = centre(g);
+                let c = center(g);
                 for i in 0..13 {
                     radius = radius
                         .max(((sim.x[g * 13 + i] - c.0).powi(2) + (sim.y[g * 13 + i] - c.1).powi(2)).sqrt());
                 }
-                let d = centre((g + 1) % 3);
+                let d = center((g + 1) % 3);
                 gap = gap.min(((c.0 - d.0).powi(2) + (c.1 - d.1).powi(2)).sqrt());
             }
             gap / radius
@@ -835,10 +835,10 @@ mod tests {
     fn local_graph() {
         // 0 - 1 - 2 - 3, and 4 alone.
         let adj = adjacency(5, &[(0, 1), (1, 2), (2, 3)]);
-        assert_eq!(neighbourhood(&adj, 0, 1), [true, true, false, false, false]);
-        assert_eq!(neighbourhood(&adj, 0, 2), [true, true, true, false, false]);
-        assert_eq!(neighbourhood(&adj, 4, 2), [false, false, false, false, true]);
-        assert_eq!(neighbourhood(&adj, 9, 2), [false; 5]);
+        assert_eq!(neighborhood(&adj, 0, 1), [true, true, false, false, false]);
+        assert_eq!(neighborhood(&adj, 0, 2), [true, true, true, false, false]);
+        assert_eq!(neighborhood(&adj, 4, 2), [false, false, false, false, true]);
+        assert_eq!(neighborhood(&adj, 9, 2), [false; 5]);
     }
 
     #[test]
@@ -938,7 +938,7 @@ mod tests {
         let count = |scale: f32| (0..100).filter(|d| label_visible(*d, scale, 1000)).count();
         assert!(count(0.2) < count(0.6) && count(0.6) < count(1.2));
         assert_eq!(count(2.0), 100);
-        assert!(label_visible(0, 0.1, 12), "small graphs are fully labelled");
+        assert!(label_visible(0, 0.1, 12), "small graphs are fully labeled");
         assert!(!label_visible(2, 0.3, 1000) && label_visible(90, 0.3, 1000));
     }
 
@@ -984,6 +984,6 @@ mod tests {
             &[30.0],
             Viewport { width: w, height: h, pad, label_below: 16.0, max_scale: 1.8 },
         );
-        assert!(s1 <= 1.8 && (5.0 * s1 + tx1 - w / 2.0).abs() < 1.0, "a single node is centred");
+        assert!(s1 <= 1.8 && (5.0 * s1 + tx1 - w / 2.0).abs() < 1.0, "a single node is centered");
     }
 }

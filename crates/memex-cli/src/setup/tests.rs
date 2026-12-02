@@ -1250,11 +1250,11 @@ fn every_message_used_by_the_assistant_is_translated() {
         }
     }
     assert!(keys.len() > 80, "found only {} keys", keys.len());
-    let catalogue =
+    let catalog =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales/en/cli.ftl"))
             .unwrap();
     let defined: std::collections::BTreeSet<&str> =
-        catalogue.lines().filter_map(|l| l.split_once(" = ")).map(|(key, _)| key).collect();
+        catalog.lines().filter_map(|l| l.split_once(" = ")).map(|(key, _)| key).collect();
     let missing: Vec<_> = keys.iter().filter(|k| !defined.contains(k.as_str())).collect();
     assert!(missing.is_empty(), "missing from locales/en/cli.ftl: {missing:?}");
     let unused: Vec<_> = defined.iter().filter(|k| !keys.contains(**k)).collect();

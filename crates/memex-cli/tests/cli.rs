@@ -207,7 +207,7 @@ fn maintenance_commands_round_trip() {
     // Erase: both confirmations are required; a backup is taken first.
     assert!(i.fails(&["reset", "--erase"]).contains("--yes"));
     assert!(i.fails(&["reset", "--erase", "--yes"]).contains("--confirm ERASE"));
-    assert!(i.ok(&["reset", "--erase", "--yes", "--confirm", "nope"]).contains("Cancelled"));
+    assert!(i.ok(&["reset", "--erase", "--yes", "--confirm", "nope"]).contains("Canceled"));
     assert!(i.ok(&["status"]).contains("Users: 1,"));
     let out = i.ok(&["reset", "--erase", "--yes", "--confirm", "ERASE"]);
     assert!(out.contains("pre-erase-") && out.contains("/setup?key="), "{out}");

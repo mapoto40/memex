@@ -65,7 +65,7 @@ fn cargo() -> Command {
 
 fn i18n_check() -> Result<()> {
     run(cargo().current_dir(root()).args(["test", "--quiet", "-p", "memex-i18n"]))?;
-    println!("i18n: catalogues are in sync");
+    println!("i18n: catalogs are in sync");
     Ok(())
 }
 

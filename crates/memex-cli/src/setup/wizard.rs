@@ -13,20 +13,20 @@ use std::path::Path;
 
 /// The person pressed Esc or Ctrl-C at a prompt.
 #[derive(Debug)]
-pub struct Cancelled;
+pub struct Canceled;
 
-impl std::fmt::Display for Cancelled {
+impl std::fmt::Display for Canceled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("cancelled")
+        f.write_str("canceled")
     }
 }
 
-impl std::error::Error for Cancelled {}
+impl std::error::Error for Canceled {}
 
 fn lift<T>(result: Result<T, InquireError>) -> Result<T> {
     match result {
         Ok(value) => Ok(value),
-        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Err(Cancelled.into()),
+        Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => Err(Canceled.into()),
         Err(e) => Err(e.into()),
     }
 }

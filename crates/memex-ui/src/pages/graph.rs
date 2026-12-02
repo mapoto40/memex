@@ -9,7 +9,7 @@ use crate::api;
 use crate::components::icons::icon;
 use crate::i18n::{t, ta, tr};
 use crate::logic::graph::{
-    adjacency, fit_view, folder_slots, label_visible, neighbourhood, node_radius, place_labels, slot_color,
+    adjacency, fit_view, folder_slots, label_visible, neighborhood, node_radius, place_labels, slot_color,
     top_folder, LabelBox, Padding, Sim, Viewport,
 };
 use crate::logic::paths;
@@ -506,7 +506,7 @@ pub fn GraphView() -> impl IntoView {
         if depth > 0 {
             if let Some(&start) = index.get(current_path.as_str()) {
                 let adj = adjacency(graph.nodes.len(), &all_edges);
-                let around = neighbourhood(&adj, start, depth);
+                let around = neighborhood(&adj, start, depth);
                 for (k, a) in keep.iter_mut().zip(around) {
                     *k = *k && a;
                 }

@@ -2,7 +2,7 @@
 
 cli-error = Erreur :
 cli-warning = Attention :
-cli-cancelled = Annulé. Rien n'a été modifié.
+cli-canceled = Annulé. Rien n'a été modifié.
 
 ## Questions
 

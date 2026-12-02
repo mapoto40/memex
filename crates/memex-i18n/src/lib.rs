@@ -129,7 +129,7 @@ mod tests {
 
     /// Every language must define exactly the same keys as English.
     #[test]
-    fn catalogues_are_in_sync() {
+    fn catalogs_are_in_sync() {
         let en = keys("en");
         for (lang, _) in LANGS.iter().skip(1) {
             let other = keys(lang);

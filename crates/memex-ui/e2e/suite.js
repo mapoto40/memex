@@ -394,7 +394,7 @@ function listen(handler) {
     // Legend: one entry per top-level folder, colored; a click hides the folder, another shows it again.
     const legend = admin.locator('.graph-legend .legend-item[data-folder="Clients"]');
     await legend.waitFor();
-    assert(/hsl\(/.test(await legend.locator('.swatch').getAttribute('style')), 'the legend shows the folder colour');
+    assert(/hsl\(/.test(await legend.locator('.swatch').getAttribute('style')), 'the legend shows the folder color');
     const before = Number(await canvas.getAttribute('data-nodes'));
     await legend.click();
     await eventually(async () => Number(await canvas.getAttribute('data-nodes')) < before, 'hiding a folder removes its notes');

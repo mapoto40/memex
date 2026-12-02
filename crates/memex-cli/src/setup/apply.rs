@@ -141,7 +141,7 @@ fn init_data(plan: &Plan, sys: &dyn System) -> Result<Option<String>> {
     let data_dir = &plan.config.data_dir;
     let key = {
         let service = memex_service::Service::open(data_dir)
-            .with_context(|| format!("cannot initialise the data directory {}", data_dir.display()))?;
+            .with_context(|| format!("cannot initialize the data directory {}", data_dir.display()))?;
         if plan.quick_tunnel {
             // A URL left by a previous run would be shown as the current one.
             service.store.delete_setting("public_url")?;
