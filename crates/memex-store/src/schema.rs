@@ -1,0 +1,206 @@
+//! Ordered list of migrations. Never edit a published entry: append a new one.
+
+pub const MIGRATIONS: &[&str] = &[
+    // 1 — initial schema
+    r#"
+    CREATE TABLE users (
+        id            TEXT PRIMARY KEY,
+        email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        name          TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        role          TEXT NOT NULL CHECK (role IN ('admin','member','guest')),
+        locale        TEXT NOT NULL DEFAULT 'en',
+        disabled      INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL
+    );
+
+    CREATE TABLE sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX sessions_user ON sessions(user_id);
+
+    CREATE TABLE brains (
+        id         TEXT PRIMARY KEY,
+        slug       TEXT NOT NULL UNIQUE,
+        name       TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        seq        INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE grants (
+        brain_id TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        path     TEXT NOT NULL,
+        user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        level    TEXT NOT NULL CHECK (level IN ('none','read','editor','owner')),
+        PRIMARY KEY (brain_id, path, user_id)
+    );
+    CREATE INDEX grants_user ON grants(user_id, brain_id);
+
+    CREATE TABLE invitations (
+        id         TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        role       TEXT NOT NULL,
+        grants     TEXT NOT NULL DEFAULT '[]',
+        email      TEXT,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        max_uses   INTEGER NOT NULL DEFAULT 1,
+        uses       INTEGER NOT NULL DEFAULT 0,
+        revoked    INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE password_resets (
+        token_hash TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        used       INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE files (
+        brain_id   TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        path       TEXT NOT NULL,
+        hash       TEXT NOT NULL,
+        size       INTEGER NOT NULL,
+        seq        INTEGER NOT NULL,
+        deleted    INTEGER NOT NULL DEFAULT 0,
+        updated_by TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (brain_id, path)
+    );
+
+    CREATE TABLE changes (
+        brain_id    TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        seq         INTEGER NOT NULL,
+        path        TEXT NOT NULL,
+        op          TEXT NOT NULL CHECK (op IN ('put','delete')),
+        hash        TEXT,
+        prev_hash   TEXT,
+        size        INTEGER NOT NULL DEFAULT 0,
+        blob_oid    TEXT,
+        author_id   TEXT,
+        author_name TEXT NOT NULL DEFAULT '',
+        via         TEXT NOT NULL,
+        client      TEXT,
+        commit_oid  TEXT,
+        at          INTEGER NOT NULL,
+        PRIMARY KEY (brain_id, seq)
+    );
+    CREATE INDEX changes_path ON changes(brain_id, path, seq);
+    CREATE INDEX changes_hash ON changes(brain_id, hash);
+
+    CREATE TABLE links (
+        brain_id TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        src_path TEXT NOT NULL,
+        target   TEXT NOT NULL,
+        PRIMARY KEY (brain_id, src_path, target)
+    );
+
+    CREATE TABLE devices (
+        id         TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_seen  INTEGER NOT NULL
+    );
+
+    CREATE TABLE oauth_clients (
+        client_id     TEXT PRIMARY KEY,
+        kind          TEXT NOT NULL CHECK (kind IN ('dcr','cimd')),
+        name          TEXT NOT NULL,
+        redirect_uris TEXT NOT NULL,
+        metadata      TEXT NOT NULL DEFAULT '{}',
+        created_at    INTEGER NOT NULL,
+        fetched_at    INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE oauth_authorizations (
+        id         TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        client_id  TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        scope      TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_used  INTEGER NOT NULL DEFAULT 0,
+        revoked    INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX oauth_authorizations_user ON oauth_authorizations(user_id);
+
+    CREATE TABLE oauth_authorization_scopes (
+        authorization_id TEXT NOT NULL REFERENCES oauth_authorizations(id) ON DELETE CASCADE,
+        brain_id         TEXT NOT NULL,
+        path             TEXT NOT NULL,
+        level            TEXT NOT NULL,
+        PRIMARY KEY (authorization_id, brain_id, path)
+    );
+
+    CREATE TABLE oauth_codes (
+        code_hash        TEXT PRIMARY KEY,
+        authorization_id TEXT NOT NULL REFERENCES oauth_authorizations(id) ON DELETE CASCADE,
+        client_id        TEXT NOT NULL,
+        redirect_uri     TEXT NOT NULL,
+        challenge        TEXT NOT NULL,
+        resource         TEXT,
+        expires_at       INTEGER NOT NULL,
+        used             INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE oauth_tokens (
+        id               TEXT PRIMARY KEY,
+        authorization_id TEXT NOT NULL REFERENCES oauth_authorizations(id) ON DELETE CASCADE,
+        access_hash      TEXT NOT NULL UNIQUE,
+        refresh_hash     TEXT NOT NULL UNIQUE,
+        access_expires   INTEGER NOT NULL,
+        refresh_expires  INTEGER NOT NULL,
+        refresh_used     INTEGER NOT NULL DEFAULT 0,
+        created_at       INTEGER NOT NULL
+    );
+
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+
+    CREATE TABLE audit_log (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        at      INTEGER NOT NULL,
+        user_id TEXT,
+        actor   TEXT NOT NULL DEFAULT '',
+        client  TEXT,
+        action  TEXT NOT NULL,
+        target  TEXT NOT NULL DEFAULT '',
+        detail  TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE notify_channels (
+        id         TEXT PRIMARY KEY,
+        kind       TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        config     TEXT NOT NULL DEFAULT '{}',
+        enabled    INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+    );
+
+    -- Where a user can be reached on a given kind of channel
+    -- (e-mail address, phone number, Telegram chat id, webhook URL).
+    CREATE TABLE user_contacts (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind    TEXT NOT NULL,
+        address TEXT NOT NULL,
+        PRIMARY KEY (user_id, kind)
+    );
+
+    -- Which channels a user wants for each type of notification.
+    CREATE TABLE notify_prefs (
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        event      TEXT NOT NULL,
+        channel_id TEXT NOT NULL REFERENCES notify_channels(id) ON DELETE CASCADE,
+        PRIMARY KEY (user_id, event, channel_id)
+    );
+    "#,
+];

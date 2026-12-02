@@ -1,0 +1,24 @@
+[package]
+name = "memex-auth"
+description = "Accounts, sessions, invitations and the OAuth 2.1 authorization server of Memex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memex-core.workspace = true
+memex-store.workspace = true
+argon2 = "0.5"
+sha2.workspace = true
+rand.workspace = true
+base64.workspace = true
+hex.workspace = true
+url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }
