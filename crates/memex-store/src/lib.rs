@@ -28,6 +28,26 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+/// The database holds password hashes, token hashes and channel
+/// credentials: only the service user may read it. The file is created
+/// with mode 0600 (SQLite gives its `-wal` and `-shm` companions the same
+/// mode), and files from older versions are tightened.
+fn restrict_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let _ = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path);
+        for suffix in ["", "-wal", "-shm"] {
+            let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            if file.exists() {
+                let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
     if let rusqlite::Error::SqliteFailure(f, _) = &e {
         if f.code == rusqlite::ErrorCode::ConstraintViolation {
@@ -40,8 +60,11 @@ pub(crate) fn db_err(e: rusqlite::Error) -> Error {
 impl Store {
     /// Opens (and migrates) the database at `path`.
     pub fn open(path: &Path) -> Result<Store> {
+        restrict_permissions(path);
         let conn = Connection::open(path).map_err(db_err)?;
-        Self::init(conn)
+        let store = Self::init(conn)?;
+        restrict_permissions(path);
+        Ok(store)
     }
 
     /// In-memory database, for tests.

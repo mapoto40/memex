@@ -21,8 +21,8 @@ notify-password-reset-action = Choisir un nouveau mot de passe
 
 # --- Accès accordé ---
 notify-access-granted-subject = Tu as maintenant accès à « { $brain } » sur { $instance }
-notify-access-granted-body = { $actor } t'a donné accès au cerveau « { $brain } ».
-notify-access-granted-body-anon = Tu as maintenant accès au cerveau « { $brain } ».
+notify-access-granted-body = { $actor } t'a donné accès au brain « { $brain } ».
+notify-access-granted-body-anon = Tu as maintenant accès au brain « { $brain } ».
 notify-access-granted-path = Élément partagé : { $path }
 notify-access-granted-level = Niveau d'accès : { $level }
 notify-access-granted-action = Ouvrir dans Memex
@@ -45,7 +45,7 @@ notify-test-body = Ceci est un message de test. Si tu peux le lire, ce canal de 
 ## Événements, tels que listés dans les préférences de notification.
 notify-event-invitation = Invitation à rejoindre l'instance
 notify-event-password-reset = Réinitialisation du mot de passe
-notify-event-access-granted = Accès à un cerveau, un dossier ou une note
+notify-event-access-granted = Accès à un brain, un dossier ou une note
 notify-event-ai-connected = Application IA connectée au compte
 notify-event-update-available = Nouvelle version de Memex disponible
 notify-event-test = Message de test

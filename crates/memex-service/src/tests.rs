@@ -441,3 +441,15 @@ fn conflict_copy_needs_a_writable_folder() {
     assert_eq!(out.unwrap_err().code, "error-conflict");
     assert_eq!(paths(&e, &e.admin), vec!["A", "A/note.md"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn database_is_private_to_the_service_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    put(&e, &e.admin, "a.md", "a");
+    for name in ["memex.db", "memex.db-wal"] {
+        let mode = std::fs::metadata(e.svc.data_dir().join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{name}");
+    }
+}
