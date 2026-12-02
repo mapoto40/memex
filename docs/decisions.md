@@ -1,0 +1,190 @@
+# Design decisions
+
+Decisions that are not obvious from the code, and the reason for each.
+Add an entry when a change settles a question a future reader would ask.
+
+## Architecture
+
+- **One service layer (`memex-service`).** Every operation on a brain
+  (authorize → vault → store → index → events) lives in one synchronous
+  crate. REST, MCP and sync are thin adapters over it, which is what
+  guarantees that the three interfaces enforce the same rights.
+- **Synchronous core, async edges.** Store, vault, search and service are
+  plain blocking Rust; HTTP handlers call them through `spawn_blocking`.
+  SQLite and the filesystem are blocking anyway, and tests need no runtime.
+- **Git history lives outside the brain folder.** A brain is a plain folder
+  (`brains/<slug>/`, Obsidian-compatible) and its history is a bare
+  repository in `history/<id>.git`. Trees are built directly with `gix` (no
+  index, no working tree), one commit per change. The folder stays clean and
+  nothing in it can be mistaken for a repository by other tools.
+- **Content hashes are BLAKE3; git object ids are an internal pointer.** The
+  `changes` table maps `(path, hash)` to the git blob, which is how the base
+  version of a three-way merge is read back.
+- **A brain's slug is immutable** and is the folder name on disk; the display
+  name can change freely.
+- **Deleting a brain moves it to `trash/`** in the data directory instead of
+  destroying it. Emptying the trash is left to the administrator.
+- **The web UI is built without Trunk.** `cargo xtask ui` runs
+  `cargo build --target wasm32-unknown-unknown` and then `wasm-bindgen`, so
+  the only extra tool is `wasm-bindgen-cli`.
+- **One i18n mechanism everywhere.** `memex-i18n` embeds the Fluent catalogs
+  and serves the UI (WASM), the CLI and the notification templates, rather
+  than one library per target. A unit test fails when a key is missing in a
+  translation.
+
+## Permissions
+
+- **Grants are keyed by path.** Moving or renaming a folder rewrites its
+  grants and OAuth caps in the same SQLite transaction.
+- **Prefix matching is case-sensitive.** Paths are case-sensitive, so the
+  database runs with `PRAGMA case_sensitive_like = ON`: an operation on
+  `clients` must never touch grants under `Clients`.
+- **Denials survive folder moves and deletes.** `none` grants are copied to
+  the destination and kept at the source, and a deleted folder keeps its
+  denials. Otherwise the history of the old path would become readable by
+  the people it was hidden from.
+- **A move never overwrites a grant** already present at the destination.
+- **The past of a vacated path is owner-only.** History is served to the
+  current readers of a path only while a file still lives there. Rights are
+  attached to paths, so the history of a path that was moved away or deleted
+  must not go to whoever can read that location today.
+- **Folder moves and deletes need write access everywhere below.** They are
+  refused when the caller holds a narrower right anywhere under the folder,
+  whether or not that sub-folder contains files, so the answer reveals
+  nothing about hidden content.
+- **A parent of a readable folder is listed but not readable.** A guest with
+  access to `Clients/Martin` sees `Clients` as a folder containing only
+  `Martin`.
+- **Unreadable means missing.** A path the caller cannot read answers 404,
+  never 403, across REST, MCP and sync, so folder names do not leak.
+- **A link to an unreadable note looks like a broken link**, so links cannot
+  be used to probe which hidden notes exist.
+- **Instance admins can read every brain.** They administer the server and
+  could read the files on disk anyway; a "private from admins" mode would be
+  misleading without encryption.
+- **Members cannot create brains by default** (`allow_member_brains` is
+  off); an admin enables it in the settings.
+- **OAuth clients are capped at `editor`.** A delegated client can never
+  change grants or delete a brain, even for an owner or an admin.
+
+## API and sessions
+
+- **CSRF defense is `SameSite=Lax` plus an `Origin` check**, not a token.
+  A state-changing request authenticated by cookie must carry no `Origin` or
+  the instance's own, scheme included. The WebSocket handshake is checked
+  the same way.
+- **Files are never served as active content.** Notes and attachments come
+  from the same origin as the app, so every file response carries a
+  `sandbox` CSP and `nosniff`, and anything that is not a known-safe type is
+  a download.
+- **The admin key is single-use and stored hashed.** If the server starts on
+  an empty instance with no key at all (run without the installer), it
+  creates one and logs the setup link.
+- **Invitations are validated again when accepted.** The author must still
+  exist, be enabled and still own each folder; disabling or deleting a user
+  revokes their invitations.
+- **Sensitive account changes need the password.** Changing the account
+  e-mail requires the current password, and a password reset revokes the
+  account's AI connections.
+- **The event stream authenticates every event.** Credentials presented at
+  the handshake are checked again for each event, and the stream closes when
+  the session ends.
+- **Rate-limit keys come from the right-most `X-Forwarded-For` entry**
+  (behind a trusted proxy) or from the socket address. Headers a client can
+  set freely would let it choose its own bucket. Per-account login limits
+  count failures only, so successful logins never lock an account.
+
+## OAuth and MCP
+
+- **Tokens are opaque and hashed at rest**: 1 hour for access tokens,
+  30 days for refresh tokens, with rotation. Reusing a refresh token or an
+  authorization code revokes the whole consent.
+- **Consent is per folder.** The screen lists top-level folders (plus the
+  whole brain); what is ticked becomes a cap stored with the consent. The
+  effective right is always min(user right, cap), evaluated at each request.
+- **Client registration**: Client ID Metadata Documents first (fetched with
+  SSRF guards and cached for an hour), Dynamic Client Registration as the
+  fallback. Public clients only (`token_endpoint_auth_method: none`).
+- **Consent errors never redirect automatically.** Anyone can register a
+  client, so an automatic error redirect would be an open redirector. The
+  page shows the error and offers an explicit "return to the application"
+  link.
+- **MCP is stateless and answers in plain JSON** (rmcp streamable HTTP with
+  no session manager and `json_response`), because Cloudflare quick tunnels
+  break SSE. The cost is that the server cannot send notifications to
+  clients.
+- **A session cookie is not accepted on `/mcp`**; only OAuth access tokens.
+- **Secret-bearing notifications never go to shared channels.** Invitation
+  and password-reset messages are only sent to personal addresses, never to
+  a team webhook.
+
+## Sync
+
+- **A scope fingerprint replaces "rights changed" bookkeeping.** Instead of
+  logging synthetic events per user, every sync answer carries a hash of the
+  caller's rights; when it changes, the client takes a snapshot.
+- **Empty folders are not synced**; they exist on the server's disk only.
+- **Pushed content is base64 in JSON**, not chunked: simple, and enough for
+  the 50 MB file limit.
+
+## Web UI
+
+- **The app matches routes itself** rather than through `leptos_router`'s
+  `<Routes>`: note paths contain arbitrary file names, and the consent
+  screen must keep its query string intact across the login step.
+- **The CodeMirror bundle is committed**
+  (`crates/memex-ui/static/editor.js`), so building Memex needs no Node
+  toolchain. [ui.md](ui.md) explains how to rebuild it.
+- **The reading view never injects note HTML.** Raw HTML in Markdown is
+  escaped; only `http(s)`, `mailto` and in-brain links are allowed.
+- **PDFs open in a new tab** instead of inline: file responses are sandboxed
+  and cannot be framed, which is what keeps uploaded files from running
+  script on the app's origin.
+- **Presence is inferred from real changes.** "Claude is writing…" appears
+  when another author changed the note in the last minute; there is no
+  separate presence protocol.
+
+## Installer and updates
+
+- **The installer is a pure plan plus an executor.** `plan::build` turns the
+  answers and the detected machine into a list of steps; `apply` runs them
+  through the `System` trait. The plan is shown before anything is done, and
+  tests assert exactly which files and commands a scenario produces without
+  root, systemd or a web server.
+- **Memex only adds its own reverse-proxy site.** It never installs or
+  reconfigures nginx, Apache or certbot. The web server's configuration is
+  validated before anything is written and again with the site in place; a
+  rejected site is removed and what it replaced is restored.
+- **The binary lives in `<data_dir>/bin`**, owned by the service user, so
+  the service can replace it when updating itself. The trade-off (a
+  compromised service could replace the program that `sudo memex …` runs)
+  and the root-owned alternative are described in [install.md](install.md).
+- **Updates trust a compiled-in key, nothing else.** An update is installed
+  only if its archive carries a valid minisign signature for the public key
+  embedded in the running binary; the release feed and the download servers
+  are not trusted. A build without a real key refuses every update.
+- **`install.sh` checks the published SHA-256 only.** It protects a first
+  install against corrupted downloads; signatures are verified by the binary
+  for every later update.
+- **An update is confirmed by booting.** A full backup is taken first, the
+  previous binary is kept, and a marker file makes the service fall back to
+  it when the new version fails to start twice.
+- **Quick tunnels are the default tunnel mode** because they need no
+  account, although their address changes at every restart and MCP clients
+  must then be reconnected. Named tunnels are the stable option.
+
+## License and contributions
+
+- **License: Functional Source License, `FSL-1.1-ALv2`.** Memex is
+  source-available: free to use, modify and self-host, not to be offered as
+  a competing product or service. Each version becomes Apache 2.0 two years
+  after its release.
+- **Contributions require a CLA** ([CLA.md](../CLA.md)) that allows the
+  project to relicense them, including under commercial terms. Signatures
+  are collected by the CLA Assistant GitHub Action on the `cla-signatures`
+  branch.
+- **Changes reach `main` through pull requests**; nothing is pushed to
+  `main` directly.
+- **The repository uses SHA-256 object ids.** CI workflows set
+  `GIT_DEFAULT_HASH=sha256`, because `actions/checkout` otherwise
+  initializes a SHA-1 repository.

@@ -1,0 +1,114 @@
+//! Full-text search view.
+
+use crate::api;
+use crate::components::icons::icon;
+use crate::components::ui::Empty;
+use crate::i18n::{t, ta, tr};
+use crate::logic::paths;
+use crate::logic::types::*;
+use crate::state::{self, app, url_for};
+use crate::util;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+
+#[component]
+pub fn SearchView() -> impl IntoView {
+    let state = app();
+    let initial = util::query_param(&state.route.get_untracked().1, "q").unwrap_or_default();
+    let query = RwSignal::new(initial);
+    let hits = RwSignal::new(None::<Vec<SearchHit>>);
+    let busy = RwSignal::new(false);
+    let timer = StoredValue::new(0i32);
+
+    Effect::new(move |_| {
+        let q = query.get().trim().to_string();
+        let slug = state.slug.get();
+        util::clear_timeout(timer.get_value());
+        if q.is_empty() || slug.is_empty() {
+            hits.set(None);
+            busy.set(false);
+            return;
+        }
+        busy.set(true);
+        let id = util::set_timeout(
+            move || {
+                state::nav_replace(&format!("/search?q={}", util::encode_query(&q)));
+                spawn_local(async move {
+                    let url = format!(
+                        "/brains/{}/search?q={}&limit=50",
+                        paths::encode_segment(&slug),
+                        util::encode_query(&q)
+                    );
+                    let res = api::get::<SearchHits>(&url).await;
+                    if query.try_get_untracked().map(|now| now.trim() == q).unwrap_or(false) {
+                        match res {
+                            Ok(h) => hits.set(Some(h.hits)),
+                            Err(e) => {
+                                state.error(&e);
+                                hits.set(Some(Vec::new()));
+                            }
+                        }
+                        busy.set(false);
+                    }
+                });
+            },
+            220,
+        );
+        timer.set_value(id);
+    });
+
+    util::set_timeout(|| util::focus_selector(".search-page input"), 30);
+
+    view! {
+        <section class="page search-page">
+            <Show when=move || state.mobile.get()>
+                <div class="m-top" style="padding-left:0;padding-right:0">
+                    <a class="back grow" href=move || url_for(&state.slug.get(), "")>
+                        {icon("chevron-left")}
+                        <span>{move || state.brain().map(|b| b.name).unwrap_or_default()}</span>
+                    </a>
+                </div>
+            </Show>
+            <div class="page-head"><h1>{tr("ui-search")}</h1></div>
+            <div class="searchbox" role="search">
+                {icon("search")}
+                <input type="search" placeholder=tr("ui-search-placeholder") aria-label=tr("ui-search") bind:value=query />
+            </div>
+            <p class="muted" role="status" style="min-height:1.5em">
+                {move || {
+                    if busy.get() {
+                        t("ui-searching")
+                    } else {
+                        match hits.get() {
+                            Some(h) => ta("ui-search-count", &[("n", &h.len().to_string())]),
+                            None => ta("ui-search-in", &[("brain", &state.brain().map(|b| b.name).unwrap_or_default())]),
+                        }
+                    }
+                }}
+            </p>
+            {move || match hits.get() {
+                None => ().into_any(),
+                Some(list) if list.is_empty() => view! {
+                    <Empty icon_name="search" title=Signal::derive(|| t("ui-search-none")) hint=Signal::derive(|| t("ui-search-none-hint")) />
+                }
+                    .into_any(),
+                Some(list) => view! {
+                    <div class="list" data-list="hits">
+                        {list.into_iter().map(|h| {
+                            let title = if h.title.is_empty() { paths::title_of(&h.path).to_string() } else { h.title.clone() };
+                            view! {
+                                <a class="hit" href=url_for(&state.slug.get_untracked(), &h.path)>
+                                    <span class="title">{title}</span>
+                                    <span class="path">{h.path.clone()}</span>
+                                    // The API returns an escaped snippet with <mark> around matches.
+                                    <span class="snippet" inner_html=h.snippet.clone()></span>
+                                </a>
+                            }
+                        }).collect_view()}
+                    </div>
+                }
+                    .into_any(),
+            }}
+        </section>
+    }
+}

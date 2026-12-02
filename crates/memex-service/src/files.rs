@@ -1,0 +1,650 @@
+use crate::{Event, Service};
+use memex_core::perm::Access;
+use memex_core::{
+    content_hash, Action, Brain, Change, ChangeOp, Error, FileMeta, Level, NotePath, Principal, Result,
+};
+use memex_search::links::extract_links;
+use memex_store::NewChange;
+use memex_vault::{merge3, Author, FileOp, MergeOutcome};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// One row of a brain's tree, as seen by one principal.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TreeEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub size: i64,
+    /// Content hash (files only).
+    pub hash: Option<String>,
+    pub updated_at: i64,
+    pub updated_by: Option<String>,
+    /// Effective level of the caller on this entry.
+    pub level: Level,
+    /// The folder has rights of its own (it does not simply inherit).
+    pub restricted: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileContent {
+    pub meta: FileMeta,
+    pub bytes: Vec<u8>,
+}
+
+/// How a write treats a version it did not expect on the server.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WriteMode {
+    /// Replace whatever is there.
+    Overwrite,
+    /// Fail if the file already exists.
+    Create,
+    /// Fail with a conflict unless the current hash is this one.
+    IfMatch(String),
+    /// The caller edited the version `base` (`None`: it believed the file did
+    /// not exist). If the server moved on, merge; if that fails, keep both.
+    Merge { base: Option<String> },
+}
+
+#[derive(Debug, Clone)]
+pub enum WriteOutcome {
+    /// The content was stored as given.
+    Written { meta: FileMeta },
+    /// The server already had exactly this content.
+    Unchanged { meta: FileMeta },
+    /// Concurrent edits were merged; `content` is what the file now holds.
+    Merged { meta: FileMeta, content: Vec<u8> },
+    /// Edits overlap. The server version was kept at `meta.path`; the
+    /// caller's version was saved next to it as `conflict_path`.
+    Conflict { meta: FileMeta, conflict_path: String, conflict_meta: FileMeta },
+}
+
+impl WriteOutcome {
+    /// Metadata of the file at the path that was written to.
+    pub fn meta(&self) -> &FileMeta {
+        match self {
+            WriteOutcome::Written { meta }
+            | WriteOutcome::Unchanged { meta }
+            | WriteOutcome::Merged { meta, .. }
+            | WriteOutcome::Conflict { meta, .. } => meta,
+        }
+    }
+}
+
+pub(crate) fn is_text_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".md", ".markdown", ".txt", ".canvas"].iter().any(|ext| lower.ends_with(ext))
+}
+
+fn forbidden_or_missing(access: &Access, path: &NotePath) -> Error {
+    // Do not reveal whether an unreadable path exists.
+    if access.can_read(path.as_str()) {
+        Error::forbidden()
+    } else {
+        Error::not_found("file")
+    }
+}
+
+impl Service {
+    fn author(&self, p: &Principal) -> Author {
+        let name = match &p.client {
+            Some(client) => format!("{} (via {})", p.user_name, client),
+            None => p.user_name.clone(),
+        };
+        Author { name, email: format!("{}@users.memex.invalid", p.user_id) }
+    }
+
+    /// Applies ops to disk + history, records them, updates the search index
+    /// and broadcasts the changes. The caller has already authorized them.
+    pub(crate) fn commit(
+        &self,
+        p: &Principal,
+        brain: &Brain,
+        ops: Vec<FileOp>,
+        message: &str,
+    ) -> Result<Vec<Change>> {
+        if ops.is_empty() {
+            return Ok(Vec::new());
+        }
+        let vault = self.vault(brain)?;
+        let message = match &p.client {
+            Some(client) => format!("{message}\n\nVia: {} ({client})", p.via.as_str()),
+            None => format!("{message}\n\nVia: {}", p.via.as_str()),
+        };
+        let applied = vault.apply(&ops, &self.author(p), &message)?;
+        let new: Vec<NewChange> = ops
+            .iter()
+            .zip(&applied.blobs)
+            .map(|(op, blob)| {
+                let (op_kind, hash, size) = match op {
+                    FileOp::Put { bytes, .. } => {
+                        (ChangeOp::Put, Some(content_hash(bytes)), bytes.len() as i64)
+                    }
+                    FileOp::Delete { .. } => (ChangeOp::Delete, None, 0),
+                };
+                NewChange {
+                    path: op.path().as_str().to_string(),
+                    op: op_kind,
+                    hash,
+                    size,
+                    blob_oid: blob.clone(),
+                    author_id: Some(p.user_id.clone()),
+                    author_name: p.user_name.clone(),
+                    via: p.via.as_str().to_string(),
+                    client: p.client.clone(),
+                    commit_oid: Some(applied.commit.clone()),
+                }
+            })
+            .collect();
+        let changes = self.store.record_changes(&brain.id, &new)?;
+        self.index_ops(brain, &ops);
+        for change in &changes {
+            self.emit(Event::Changed { brain_id: brain.id.clone(), change: change.clone() });
+        }
+        Ok(changes)
+    }
+
+    /// Keeps the search index and the link graph in step with a write.
+    /// Indexing problems are logged, never fatal: the file itself is safe.
+    pub(crate) fn index_ops(&self, brain: &Brain, ops: &[FileOp]) {
+        let index = match self.index(brain) {
+            Ok(i) => i,
+            Err(e) => {
+                tracing::warn!("search index unavailable for {}: {e}", brain.slug);
+                return;
+            }
+        };
+        for op in ops {
+            let path = op.path().as_str();
+            let result = match op {
+                FileOp::Put { bytes, .. } if is_text_path(path) => match std::str::from_utf8(bytes) {
+                    Ok(text) => {
+                        let links = if op.path().is_markdown() { extract_links(text) } else { Vec::new() };
+                        self.store.set_links(&brain.id, path, &links).and_then(|_| index.upsert(path, text))
+                    }
+                    Err(_) => index.remove(path),
+                },
+                FileOp::Put { .. } => Ok(()),
+                FileOp::Delete { .. } => index.remove(path),
+            };
+            if let Err(e) = result {
+                tracing::warn!("cannot index {}:{path}: {e}", brain.slug);
+            }
+        }
+    }
+
+    // ----- reading ----------------------------------------------------
+
+    /// The whole tree the principal can see, sorted by path.
+    pub fn tree(&self, p: &Principal, brain_id: &str) -> Result<Vec<TreeEntry>> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let vault = self.vault(&brain)?;
+        let granted: std::collections::HashSet<String> = self
+            .store
+            .list_grants(&brain.id)?
+            .into_iter()
+            .map(|g| g.path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        let mut out: BTreeMap<String, TreeEntry> = BTreeMap::new();
+        let dir_entry = |path: &str| TreeEntry {
+            path: path.to_string(),
+            is_dir: true,
+            size: 0,
+            hash: None,
+            updated_at: 0,
+            updated_by: None,
+            level: access.level(path),
+            restricted: granted.contains(path) && access.can_read(path),
+        };
+        for d in vault.scan()?.into_iter().filter(|e| e.is_dir) {
+            if access.can_see_dir(&d.path) {
+                out.insert(d.path.clone(), dir_entry(&d.path));
+            }
+        }
+        for f in self.store.list_files(&brain.id)? {
+            if !access.can_read(&f.path) {
+                continue;
+            }
+            // Make sure every ancestor is listed even if the folder is gone from disk.
+            let mut parent = NotePath::parse(&f.path)?.parent();
+            while let Some(dir) = parent.filter(|d| !d.is_root()) {
+                out.entry(dir.as_str().to_string()).or_insert_with(|| dir_entry(dir.as_str()));
+                parent = dir.parent();
+            }
+            out.insert(
+                f.path.clone(),
+                TreeEntry {
+                    level: access.level(&f.path),
+                    path: f.path,
+                    is_dir: false,
+                    size: f.size,
+                    hash: Some(f.hash),
+                    updated_at: f.updated_at,
+                    updated_by: f.updated_by,
+                    restricted: false,
+                },
+            );
+        }
+        Ok(out.into_values().collect())
+    }
+
+    pub fn read(&self, p: &Principal, brain_id: &str, path: &str) -> Result<FileContent> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if !access.can(&path, Action::Read) {
+            return Err(Error::not_found("file"));
+        }
+        let meta = self.store.get_file(&brain.id, path.as_str())?.ok_or_else(|| Error::not_found("file"))?;
+        let bytes = self.vault(&brain)?.read(&path)?;
+        Ok(FileContent { meta, bytes })
+    }
+
+    /// Metadata only (no content read).
+    pub fn stat(&self, p: &Principal, brain_id: &str, path: &str) -> Result<FileMeta> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if !access.can(&path, Action::Read) {
+            return Err(Error::not_found("file"));
+        }
+        self.store.get_file(&brain.id, path.as_str())?.ok_or_else(|| Error::not_found("file"))
+    }
+
+    /// Past versions are only served for a path that still holds a file, or
+    /// to an owner of the path. Rights are attached to paths, so the history
+    /// of a path that was moved away or deleted could otherwise be read by
+    /// whoever can read that (now empty) location today.
+    fn can_read_past(&self, brain: &Brain, access: &Access, path: &NotePath) -> Result<bool> {
+        if !access.can(path, Action::Read) {
+            return Ok(false);
+        }
+        Ok(access.level(path.as_str()) >= Level::Owner
+            || self.store.get_file(&brain.id, path.as_str())?.is_some())
+    }
+
+    /// Changes of one file, most recent first.
+    pub fn history(&self, p: &Principal, brain_id: &str, path: &str, limit: i64) -> Result<Vec<Change>> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if !self.can_read_past(&brain, &access, &path)? {
+            return Err(Error::not_found("file"));
+        }
+        self.store.path_history(&brain.id, path.as_str(), limit.clamp(1, 500))
+    }
+
+    /// Content of `path` as it was at change `seq`.
+    pub fn read_version(&self, p: &Principal, brain_id: &str, path: &str, seq: i64) -> Result<Vec<u8>> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if !self.can_read_past(&brain, &access, &path)? {
+            return Err(Error::not_found("file"));
+        }
+        let oid = self
+            .store
+            .blob_for_seq(&brain.id, path.as_str(), seq)?
+            .ok_or_else(|| Error::not_found("version"))?;
+        self.vault(&brain)?.read_blob(&oid)
+    }
+
+    /// Content of a past version identified by its content hash (sync).
+    pub fn read_by_hash(&self, p: &Principal, brain_id: &str, path: &str, hash: &str) -> Result<Vec<u8>> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if !access.can(&path, Action::Read) {
+            return Err(Error::not_found("file"));
+        }
+        if let Some(meta) = self.store.get_file(&brain.id, path.as_str())? {
+            if meta.hash == hash {
+                return self.vault(&brain)?.read(&path);
+            }
+        }
+        if !self.can_read_past(&brain, &access, &path)? {
+            return Err(Error::not_found("version"));
+        }
+        let oid = self
+            .store
+            .blob_for_hash(&brain.id, path.as_str(), hash)?
+            .ok_or_else(|| Error::not_found("version"))?;
+        self.vault(&brain)?.read_blob(&oid)
+    }
+
+    /// Latest changes the principal can see, most recent first.
+    pub fn recent_changes(&self, p: &Principal, brain_id: &str, limit: usize) -> Result<Vec<Change>> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let limit = limit.clamp(1, 500);
+        let raw = self.store.recent_changes(&brain.id, (limit * 5) as i64)?;
+        Ok(raw.into_iter().filter(|c| access.can_read(&c.path)).take(limit).collect())
+    }
+
+    /// Changes after `since` the principal can see, oldest first, plus the
+    /// sequence number the caller is now up to date with.
+    pub fn changes_since(
+        &self,
+        p: &Principal,
+        brain_id: &str,
+        since: i64,
+        limit: i64,
+    ) -> Result<(Vec<Change>, i64)> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let limit = limit.clamp(1, 5000);
+        let raw = self.store.changes_since(&brain.id, since, limit)?;
+        let cursor =
+            if (raw.len() as i64) < limit { brain.seq } else { raw.last().map(|c| c.seq).unwrap_or(since) };
+        Ok((raw.into_iter().filter(|c| access.can_read(&c.path)).collect(), cursor.max(since)))
+    }
+
+    // ----- writing ----------------------------------------------------
+
+    pub fn write(
+        &self,
+        p: &Principal,
+        brain_id: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        mode: WriteMode,
+    ) -> Result<WriteOutcome> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if !access.can(&path, Action::Write) {
+            return Err(forbidden_or_missing(&access, &path));
+        }
+        if bytes.len() as u64 > memex_core::MAX_FILE_SIZE {
+            return Err(Error::new(
+                memex_core::ErrorKind::TooLarge,
+                "error-too-large",
+                "file exceeds the 50 MB limit",
+            ));
+        }
+        let current = self.store.get_file(&brain.id, path.as_str())?;
+        let new_hash = content_hash(&bytes);
+        let verb = if current.is_some() { "Update" } else { "Create" };
+
+        let store_as_given = |bytes: Vec<u8>| -> Result<WriteOutcome> {
+            self.commit(
+                p,
+                &brain,
+                vec![FileOp::Put { path: path.clone(), bytes }],
+                &format!("{verb} {path}"),
+            )?;
+            Ok(WriteOutcome::Written { meta: self.must_stat(&brain, &path)? })
+        };
+
+        match (&mode, current) {
+            (_, Some(cur)) if cur.hash == new_hash => Ok(WriteOutcome::Unchanged { meta: cur }),
+            (WriteMode::Create, Some(_)) => {
+                Err(Error::conflict("error-exists", "a file with this name already exists"))
+            }
+            (WriteMode::IfMatch(expected), Some(cur)) if &cur.hash != expected => {
+                Err(Error::conflict("error-conflict", "the file was changed by someone else in the meantime"))
+            }
+            (WriteMode::IfMatch(_), None) => {
+                Err(Error::conflict("error-conflict", "the file no longer exists"))
+            }
+            (WriteMode::Merge { base }, Some(cur)) if base.as_deref() != Some(cur.hash.as_str()) => {
+                self.merge_write(p, &brain, &path, bytes, base.as_deref(), cur)
+            }
+            _ => store_as_given(bytes),
+        }
+    }
+
+    fn must_stat(&self, brain: &Brain, path: &NotePath) -> Result<FileMeta> {
+        self.store
+            .get_file(&brain.id, path.as_str())?
+            .ok_or_else(|| Error::internal("file vanished after write"))
+    }
+
+    /// The server version differs from the one the caller started from.
+    fn merge_write(
+        &self,
+        p: &Principal,
+        brain: &Brain,
+        path: &NotePath,
+        ours: Vec<u8>,
+        base: Option<&str>,
+        current: FileMeta,
+    ) -> Result<WriteOutcome> {
+        let vault = self.vault(brain)?;
+        let theirs = vault.read(path)?;
+        if path.is_markdown() {
+            if let (Ok(ours_text), Ok(theirs_text)) =
+                (std::str::from_utf8(&ours), std::str::from_utf8(&theirs))
+            {
+                // Without a known base, merge against an empty document: only
+                // identical or purely additive edits will go through.
+                let base_bytes = match base {
+                    Some(hash) => match self.store.blob_for_hash(&brain.id, path.as_str(), hash)? {
+                        Some(oid) => vault.read_blob(&oid).unwrap_or_default(),
+                        None => Vec::new(),
+                    },
+                    None => Vec::new(),
+                };
+                let base_text = String::from_utf8(base_bytes).unwrap_or_default();
+                if let MergeOutcome::Clean(merged) = merge3(&base_text, ours_text, theirs_text) {
+                    let merged = merged.into_bytes();
+                    if content_hash(&merged) == current.hash {
+                        return Ok(WriteOutcome::Merged { meta: current, content: merged });
+                    }
+                    self.commit(
+                        p,
+                        brain,
+                        vec![FileOp::Put { path: path.clone(), bytes: merged.clone() }],
+                        &format!("Merge {path}"),
+                    )?;
+                    return Ok(WriteOutcome::Merged { meta: self.must_stat(brain, path)?, content: merged });
+                }
+            }
+        }
+        // Keep both: the caller's version goes to a conflict file.
+        let conflict = self.conflict_path(brain, path, &p.user_name)?;
+        if !self.access(p, brain)?.can(&conflict, Action::Write) {
+            // The caller may write this one file but not its folder: there is
+            // nowhere to keep its version, so nothing is written.
+            return Err(Error::conflict(
+                "error-conflict",
+                "the file was changed by someone else in the meantime",
+            ));
+        }
+        self.commit(
+            p,
+            brain,
+            vec![FileOp::Put { path: conflict.clone(), bytes: ours }],
+            &format!("Conflict copy of {path}"),
+        )?;
+        Ok(WriteOutcome::Conflict {
+            meta: current,
+            conflict_path: conflict.as_str().to_string(),
+            conflict_meta: self.must_stat(brain, &conflict)?,
+        })
+    }
+
+    /// `note (conflict Ada 2026-12-02 1432).md`, made unique if needed.
+    fn conflict_path(&self, brain: &Brain, path: &NotePath, user: &str) -> Result<NotePath> {
+        let name = path.name();
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name, ""),
+        };
+        let who: String = user
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
+            .take(40)
+            .collect();
+        let fmt = time::macros::format_description!("[year]-[month]-[day] [hour][minute]");
+        let stamp = time::OffsetDateTime::now_utc().format(&fmt).unwrap_or_default();
+        let parent = path.parent().unwrap_or_else(NotePath::root);
+        let vault = self.vault(brain)?;
+        for n in 1..1000 {
+            let suffix = if n == 1 { String::new() } else { format!(" {n}") };
+            let candidate = parent.join(&format!("{stem} (conflict {} {stamp}{suffix}){ext}", who.trim()))?;
+            if self.store.get_file(&brain.id, candidate.as_str())?.is_none() && !vault.is_dir(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(Error::internal("cannot find a free conflict file name"))
+    }
+
+    /// Creates an empty folder.
+    pub fn mkdir(&self, p: &Principal, brain_id: &str, path: &str) -> Result<()> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if path.is_root() {
+            return Err(Error::invalid("error-path-invalid", "invalid path"));
+        }
+        if !access.can(&path, Action::Write) {
+            return Err(forbidden_or_missing(&access, &path));
+        }
+        if self.store.get_file(&brain.id, path.as_str())?.is_some() {
+            return Err(Error::conflict("error-exists", "a file with this name already exists"));
+        }
+        self.vault(&brain)?.create_dir(&path)?;
+        self.emit(Event::ScopeChanged { brain_id: brain.id, user_id: None });
+        Ok(())
+    }
+
+    /// Files at or below `path` — all of which the caller must be able to
+    /// write, otherwise the whole operation is refused.
+    ///
+    /// A narrower right anywhere below `path` refuses it too, whether or not
+    /// that sub-folder holds files, so the answer says nothing about what a
+    /// hidden folder contains.
+    fn writable_subtree(
+        &self,
+        p: &Principal,
+        brain: &Brain,
+        access: &Access,
+        path: &NotePath,
+    ) -> Result<Vec<FileMeta>> {
+        if !p.is_admin() {
+            for (granted, _) in self.store.user_grants(&brain.id, &p.user_id)? {
+                if memex_core::path::is_prefix(path.as_str(), &granted)
+                    && access.level(&granted) < Level::Editor
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+        }
+        let files = self.store.list_files_under(&brain.id, path.as_str())?;
+        for f in &files {
+            if access.level(&f.path) < Level::Editor {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(files)
+    }
+
+    /// Deletes a file, or a folder and everything in it. With `if_match`, a
+    /// file is only deleted if it still has that hash. Returns the number of
+    /// files deleted.
+    pub fn delete(&self, p: &Principal, brain_id: &str, path: &str, if_match: Option<&str>) -> Result<usize> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if path.is_root() {
+            return Err(Error::invalid("error-path-invalid", "the root cannot be deleted"));
+        }
+        if !access.can(&path, Action::Write) {
+            return Err(forbidden_or_missing(&access, &path));
+        }
+        let vault = self.vault(&brain)?;
+        if let Some(meta) = self.store.get_file(&brain.id, path.as_str())? {
+            if let Some(expected) = if_match {
+                if meta.hash != expected {
+                    return Err(Error::conflict(
+                        "error-conflict",
+                        "the file was changed by someone else in the meantime",
+                    ));
+                }
+            }
+            self.commit(p, &brain, vec![FileOp::Delete { path: path.clone() }], &format!("Delete {path}"))?;
+            return Ok(1);
+        }
+        if !vault.is_dir(&path) {
+            return Err(Error::not_found("file"));
+        }
+        let files = self.writable_subtree(p, &brain, &access, &path)?;
+        let ops = files
+            .iter()
+            .map(|f| Ok(FileOp::Delete { path: NotePath::parse(&f.path)? }))
+            .collect::<Result<Vec<_>>>()?;
+        self.commit(p, &brain, ops, &format!("Delete folder {path}"))?;
+        vault.remove_empty_dir(&path)?;
+        self.store.delete_grants_under(&brain.id, path.as_str())?;
+        self.emit(Event::ScopeChanged { brain_id: brain.id.clone(), user_id: None });
+        Ok(files.len())
+    }
+
+    /// Moves or renames a file or a folder. Rights attached to a moved folder
+    /// follow it.
+    pub fn rename(&self, p: &Principal, brain_id: &str, from: &str, to: &str) -> Result<()> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let from = NotePath::parse(from)?;
+        let to = NotePath::parse(to)?;
+        if from.is_root() || to.is_root() || to.starts_with(&from) {
+            return Err(Error::invalid("error-path-invalid", "invalid move"));
+        }
+        if !access.can(&from, Action::Write) {
+            return Err(forbidden_or_missing(&access, &from));
+        }
+        if !access.can(&to, Action::Write) {
+            return Err(Error::forbidden());
+        }
+        let vault = self.vault(&brain)?;
+        if self.store.get_file(&brain.id, to.as_str())?.is_some() || vault.is_dir(&to) {
+            return Err(Error::conflict("error-exists", "something with this name already exists"));
+        }
+        if self.store.get_file(&brain.id, from.as_str())?.is_some() {
+            let bytes = vault.read(&from)?;
+            self.commit(
+                p,
+                &brain,
+                vec![FileOp::Delete { path: from.clone() }, FileOp::Put { path: to.clone(), bytes }],
+                &format!("Move {from} to {to}"),
+            )?;
+            return Ok(());
+        }
+        if !vault.is_dir(&from) {
+            return Err(Error::not_found("file"));
+        }
+        let files = self.writable_subtree(p, &brain, &access, &from)?;
+        let mut ops = Vec::with_capacity(files.len() * 2);
+        for f in &files {
+            let src = NotePath::parse(&f.path)?;
+            let dst = src.rebase(&from, &to).ok_or_else(|| Error::internal("path outside moved folder"))?;
+            if access.level(dst.as_str()) < Level::Editor {
+                return Err(Error::forbidden());
+            }
+            let bytes = vault.read(&src)?;
+            ops.push(FileOp::Delete { path: src });
+            ops.push(FileOp::Put { path: dst, bytes });
+        }
+        // Recreate the folder structure (including empty folders) at the destination.
+        let sub_dirs: Vec<NotePath> = vault
+            .scan()?
+            .into_iter()
+            .filter(|e| e.is_dir)
+            .filter_map(|e| NotePath::parse(&e.path).ok())
+            .filter(|d| d.starts_with(&from))
+            .collect();
+        self.commit(p, &brain, ops, &format!("Move folder {from} to {to}"))?;
+        vault.create_dir(&to)?;
+        for d in sub_dirs {
+            if let Some(dst) = d.rebase(&from, &to) {
+                vault.create_dir(&dst)?;
+            }
+        }
+        vault.remove_empty_dir(&from)?;
+        self.store.rebase_grants(&brain.id, from.as_str(), to.as_str())?;
+        self.emit(Event::ScopeChanged { brain_id: brain.id.clone(), user_id: None });
+        Ok(())
+    }
+
+    /// Full-text search restricted to what the principal can read.
+    pub fn search(
+        &self,
+        p: &Principal,
+        brain_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<memex_search::Hit>> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        self.index(&brain)?.search(query, limit.clamp(1, 100), &|path| access.can_read(path))
+    }
+}

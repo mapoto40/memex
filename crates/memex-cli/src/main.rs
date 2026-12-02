@@ -1,0 +1,117 @@
+//! `memex` — a self-hosted shared brain for humans and their AIs.
+
+mod serve;
+
+// Modules of the library, re-exported at the crate root so that `serve.rs`
+// can use them as `crate::config`, `crate::tunnel`, `crate::update`, …
+#[allow(unused_imports)]
+pub(crate) use memex_cli::{backup, config, setup, status, system, tunnel, ui, update, util};
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use config::Config;
+use memex_cli::commands::{self, Context};
+use memex_cli::setup::wizard::{self, Canceled};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "memex", version, about = "A self-hosted shared brain for humans and their AIs")]
+struct Cli {
+    /// Path to the configuration file.
+    #[arg(long, global = true, env = "MEMEX_CONFIG", default_value = config::DEFAULT_CONFIG_PATH)]
+    config: PathBuf,
+    /// Language of the messages (en, fr). Default: from the environment.
+    #[arg(long, global = true, env = "MEMEX_LANG")]
+    lang: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server.
+    Serve,
+    /// Interactive assistant: install, update, back up, restore, reset, uninstall.
+    Setup,
+    /// Install Memex on this machine (asks questions unless --mode is given).
+    Install(commands::InstallArgs),
+    /// Check for a new version and install it.
+    Update(commands::UpdateArgs),
+    /// Show the state of this instance.
+    Status,
+    /// Write a backup archive (works while the server runs).
+    Backup(commands::BackupArgs),
+    /// Replace the data with the content of a backup archive.
+    Restore(commands::RestoreArgs),
+    /// Create a password-reset link for an administrator, or erase everything.
+    Reset(commands::ResetArgs),
+    /// Remove Memex from this machine (keeps the data unless --purge).
+    Uninstall(commands::UninstallArgs),
+    /// Rebuild the search indexes and record files changed on disk.
+    Reindex,
+    /// Print a fresh setup key (only while no account exists).
+    AdminKey,
+    /// Print the version.
+    Version,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let ui = ui::Ui::new(cli.lang.as_deref());
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.is::<Canceled>() => ExitCode::from(130),
+        Err(e) => {
+            eprintln!("{} {e:#}", ui.t("cli-error"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let command = match cli.command {
+        Some(command) => command,
+        // `memex` alone opens the assistant when someone is at the terminal.
+        None if wizard::interactive() => Command::Setup,
+        None => {
+            use clap::CommandFactory;
+            Cli::command().print_help()?;
+            return Ok(());
+        }
+    };
+    if let Command::Serve = command {
+        let config = if cli.config.exists() { Config::load(&cli.config)? } else { Config::default() };
+        config::set_active_path(&cli.config);
+        init_logging();
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(serve::run(config));
+    }
+    let ask_language = cli.lang.is_none();
+    let mut ctx = Context::new(cli.lang.as_deref(), cli.config)?;
+    match command {
+        Command::Serve => Ok(()),
+        Command::Setup => commands::setup(&mut ctx, ask_language),
+        Command::Install(args) => commands::install(&ctx, &args),
+        Command::Update(args) => commands::update(&ctx, &args),
+        Command::Status => commands::status(&ctx),
+        Command::Backup(args) => commands::backup(&ctx, &args),
+        Command::Restore(args) => commands::restore(&ctx, &args),
+        Command::Reset(args) => commands::reset(&ctx, &args),
+        Command::Uninstall(args) => commands::uninstall(&ctx, &args),
+        Command::Reindex => commands::reindex(&ctx),
+        Command::AdminKey => commands::admin_key(&ctx),
+        Command::Version => {
+            println!("memex {}", memex_cli::VERSION);
+            Ok(())
+        }
+    }
+}
+
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_env("MEMEX_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
+}

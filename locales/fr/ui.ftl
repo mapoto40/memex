@@ -1,0 +1,420 @@
+## Web UI strings. Keys are identical in every language (cargo xtask i18n-check).
+## French uses the informal "tu".
+
+# --- General ---
+ui-save = Enregistrer
+ui-saved = Enregistré.
+ui-cancel = Annuler
+ui-close = Fermer
+ui-create = Créer
+ui-delete = Supprimer
+ui-rename = Renommer
+ui-remove = Retirer
+ui-edit = Modifier
+ui-open = Ouvrir
+ui-done = Terminé
+ui-manage = Gérer
+ui-copy = Copier
+ui-copied = Copié.
+ui-copy-link = Copier le lien
+ui-link = Lien
+ui-download = Télécharger
+ui-open-new-tab = Ouvrir dans un nouvel onglet
+ui-loading = Chargement…
+ui-load-more = Afficher la suite
+ui-optional = (facultatif)
+ui-name = Nom
+ui-email = E-mail
+ui-email-optional = E-mail (facultatif)
+ui-password = Mot de passe
+ui-new-password = Nouveau mot de passe
+ui-current-password = Mot de passe actuel
+ui-password-hint = Au moins 10 caractères.
+ui-language = Langue
+ui-status = Statut
+ui-status-active = Actif
+ui-status-disabled = Désactivé
+ui-role = Rôle
+ui-level = Niveau d’accès
+ui-folder = Dossier
+ui-brain = Brain
+ui-you = (toi)
+ui-more = Plus
+ui-more-actions = Autres actions
+ui-new = Nouveau…
+ui-details = Détails
+ui-resize = Redimensionner l’explorateur
+ui-secure-connection = connexion sécurisée
+ui-days = { $n ->
+        [one] { $n } jour
+       *[other] { $n } jours
+    }
+
+# --- Relative times ---
+ui-time-now = à l’instant
+ui-time-minutes = il y a { $n } min
+ui-time-hours = il y a { $n } h
+ui-time-yesterday = hier
+ui-time-days = il y a { $n } jours
+ui-time-months = il y a { $n } mois
+ui-time-years = { $n ->
+        [one] il y a { $n } an
+       *[other] il y a { $n } ans
+    }
+
+# --- Roles and access levels ---
+ui-role-admin = Administrateur
+ui-role-member = Membre
+ui-role-guest = Invité
+ui-role-admin-hint = Gère les membres, les brains et l’instance.
+ui-role-member-hint = Peut recevoir des dossiers, partager ce qui lui appartient et inviter.
+ui-role-guest-hint = Ne voit que ce qu’on partage avec lui ; ne peut pas inviter.
+ui-role-of = Rôle de { $name }
+ui-level-none = Aucun accès
+ui-level-read = Lecture
+ui-level-editor = Lecture et écriture
+ui-level-owner = Propriétaire
+ui-level-for = Niveau d’accès pour { $name }
+ui-whole-brain = Tout le brain
+
+# --- Sign-in, setup, invitation, password reset ---
+ui-login-title = Connexion à { $instance }
+ui-login-submit = Se connecter
+ui-forgot-link = Mot de passe oublié ?
+ui-forgot-title = Réinitialiser ton mot de passe
+ui-forgot-hint = Indique ton adresse e-mail. Si un compte existe et que l’instance peut envoyer des messages, tu recevras un lien pour choisir un nouveau mot de passe.
+ui-forgot-send = Envoyer le lien
+ui-forgot-sent = Si cette adresse a un compte, un lien est en route. Rien reçu ? Demande un lien de réinitialisation à un administrateur.
+ui-back-to-login = Retour à la connexion
+ui-setup-title = Bienvenue sur Memex
+ui-setup-hint = Crée le premier compte administrateur de cette instance.
+ui-setup-no-key = Cette instance n’est pas encore configurée. Ouvre le lien de configuration affiché par l’installeur (ou dans le journal du serveur) : il contient la clé à usage unique qui prouve que tu gères ce serveur.
+ui-setup-submit = Créer le compte administrateur
+ui-invite-title = Rejoindre { $instance }
+ui-invite-hint = { $inviter } t’invite.
+ui-invite-hint-anon = Tu as reçu une invitation.
+ui-invite-role = Ton rôle : { $role }.
+ui-invite-submit = Créer mon compte
+ui-invite-invalid-title = Invitation indisponible
+ui-reset-title = Choisir un nouveau mot de passe
+ui-reset-hint = Pour le compte { $email }.
+ui-reset-submit = Changer mon mot de passe
+
+# --- OAuth consent screen ---
+ui-consent-title = { $client } veut accéder à ton brain « { $brain } »
+ui-consent-title-many = { $client } veut accéder à tes brains
+ui-consent-signed-in = Connecté en tant que { $name }
+ui-consent-change = changer
+ui-consent-read-write = Lecture et écriture
+ui-consent-read = Lecture
+ui-consent-not-shared = non partagé
+ui-consent-explain = { $client } agira en ton nom et ne verra jamais plus que tes propres droits. Tu peux révoquer cet accès à tout moment dans IA connectées.
+ui-consent-read-only-scope = Cette application n’a demandé que la lecture.
+ui-consent-redirect = Après ta réponse, tu seras renvoyé vers { $host }.
+ui-consent-authorize = Autoriser
+ui-consent-nothing = Tu n’as encore aucun brain à partager.
+ui-consent-unknown-client = Une application
+ui-consent-error-title = Cette demande de connexion ne peut pas aboutir
+ui-consent-error-hint = Rien n’a été partagé. Tu peux fermer cette page et recommencer depuis l’application.
+ui-consent-return = Retourner sur { $host }
+
+# --- Shell ---
+ui-main-navigation = Navigation principale
+ui-explorer = Explorateur
+ui-files = Fichiers
+ui-search = Recherche
+ui-graph = Graphe
+ui-activity = Activité
+ui-history = Historique
+ui-members-sharing = Membres et partage
+ui-settings = Réglages
+ui-administration = Administration
+ui-account = Compte
+ui-sign-out = Se déconnecter
+ui-home = Accueil
+ui-commands = Commandes
+ui-open-notes = Notes ouvertes
+ui-close-tab = Fermer { $name }
+ui-unsaved = Modifications non enregistrées
+ui-unsaved-confirm = Cette note a des modifications non enregistrées. La fermer quand même ?
+ui-saving = Enregistrement…
+ui-toggle-details = Afficher ou masquer la colonne de détails
+ui-toggle-explorer = Afficher ou masquer l’explorateur
+ui-toggle-theme = Basculer entre thème sombre et clair
+ui-toggle-edit = Basculer entre lecture et édition
+ui-synced = Synchronisé
+ui-offline = Hors ligne
+ui-synced-lower = synchronisé
+ui-offline-lower = hors ligne
+ui-brains = Brains
+ui-switch-brain = Changer de brain
+ui-no-brain = Aucun brain
+ui-new-brain = Nouveau brain
+ui-new-brain-hint = Un brain est un espace séparé de dossiers et de notes, avec son propre partage.
+ui-brain-name = Nom du brain
+ui-no-brains = Pas encore de brain
+ui-no-brains-hint = Crée ton premier brain pour commencer à écrire des notes.
+ui-no-brains-guest = Rien n’a encore été partagé avec toi. Demande à la personne qui t’a invité.
+ui-brain-missing = Ce brain n’existe pas, ou tu n’y as pas accès
+ui-brain-missing-hint = Il a peut-être été supprimé, ou ton accès a été retiré.
+ui-go-home = Retour à l’accueil
+ui-toast-public-url = L’adresse de cette instance a changé : { $url }
+
+# --- Explorer and file operations ---
+ui-new-note = Nouvelle note
+ui-new-folder = Nouveau dossier
+ui-upload-files = Importer des fichiers
+ui-move-to = Déplacer vers…
+ui-share = Partager…
+ui-restricted = Ce dossier a ses propres règles d’accès
+ui-tree-empty = Ce brain est vide.
+ui-actions-for = Actions pour { $name }
+ui-create-in = Dans { $folder }
+ui-move-title = Déplacer « { $name } »
+ui-move-here = Déplacer ici
+ui-filter-folders = Filtrer les dossiers
+ui-move-none = Aucun dossier de destination.
+ui-delete-title = Supprimer « { $name } » ?
+ui-delete-file-confirm = Ce fichier sera supprimé pour tout le monde.
+ui-delete-folder-confirm = { $n ->
+        [one] Ce dossier et le { $n } fichier qu’il contient seront supprimés pour tout le monde.
+       *[other] Ce dossier et les { $n } fichiers qu’il contient seront supprimés pour tout le monde.
+    }
+ui-delete-history-hint = Les versions précédentes restent dans l’historique du brain.
+ui-toast-uploaded = { $n ->
+        [one] { $n } fichier importé.
+       *[other] { $n } fichiers importés.
+    }
+
+# --- Notes ---
+ui-breadcrumb = Emplacement
+ui-properties = Propriétés
+ui-mode-edit = Modifier
+ui-mode-read = Mode lecture
+ui-read-only = Lecture seule
+ui-read-only-hint = Tu peux lire cette note mais pas la modifier.
+ui-note-empty = Cette note est vide. Passe en édition pour commencer à écrire.
+ui-note-empty-ro = Cette note est vide.
+ui-note-missing = Cette note n’existe pas
+ui-create-note = Créer cette note
+ui-create-missing = « { $name } » n’existe pas encore. La créer ?
+ui-link-unresolved = « { $name } » n’existe pas encore.
+ui-presence-editing = { $name } écrit…
+ui-toast-merged = Quelqu’un d’autre a modifié cette note : les deux modifications ont été fusionnées.
+ui-toast-conflict = Ta modification chevauche celle de quelqu’un d’autre. Ta version a été enregistrée dans une copie.
+ui-toast-conflict-open = Ouvrir la copie
+ui-version-banner = Version du { $when } par { $who } ({ $ago })
+ui-version-banner-plain = Tu regardes une version antérieure.
+ui-version-restore = Restaurer cette version
+ui-version-back = Revenir à la version actuelle
+ui-version-restored = Version restaurée.
+ui-viewer-pdf = Document PDF
+ui-viewer-unknown = Pas d’aperçu pour ce type de fichier
+
+# --- Right column ---
+ui-backlinks = Liens entrants
+ui-backlinks-none = Aucune note ne pointe ici pour l’instant.
+ui-outgoing = Liens sortants
+ui-unresolved = Liens non résolus
+ui-unresolved-hint = Cette note n’existe pas encore
+ui-history-none = Pas encore d’historique.
+ui-show-all = Tout afficher ({ $n })
+ui-deleted = supprimé
+ui-via = { $author } via { $client }
+ui-connected-ais = IA connectées
+ui-ais-none = Aucune IA n’est connectée à ton compte.
+ui-ais-how = Connecter une IA
+ui-ai-active = actif
+ui-ai-never = jamais utilisé
+ui-activity-none = Rien n’a encore changé.
+ui-activity-all = Toute l’activité
+
+# --- Folder and home screens ---
+ui-notes = Notes
+ui-folders = Dossiers
+ui-recently-changed = Récemment modifiées
+ui-notes-count = { $n ->
+        [one] { $n } note
+       *[other] { $n } notes
+    }
+ui-resume = Reprendre
+ui-changed-ago = modifiée { $ago }
+ui-ai-changed-today = { $n ->
+        [one] { $name } a modifié { $n } note aujourd’hui
+       *[other] { $name } a modifié { $n } notes aujourd’hui
+    }
+ui-private = privé
+ui-search-placeholder = Rechercher dans tes notes
+ui-folder-empty = Ce dossier est vide
+ui-folder-empty-hint = Crée une note, ou dépose des fichiers dans l’explorateur.
+ui-folder-empty-ro = Rien n’a encore été ajouté ici.
+
+# --- Command palette and search ---
+ui-palette = Palette de commandes
+ui-palette-placeholder = Aller à une note, chercher, ou taper > pour les commandes
+ui-palette-results = Résultats
+ui-palette-notes = Notes
+ui-palette-search = Dans le texte
+ui-palette-commands = Commandes
+ui-palette-empty = Aucun résultat.
+ui-palette-navigate = naviguer
+ui-palette-open = ouvrir
+ui-open-graph = Ouvrir le graphe
+ui-open-search = Chercher dans les notes
+ui-switch-language = Passer en { $language }
+ui-switch-to-brain = Passer au brain « { $brain } »
+ui-searching = Recherche…
+ui-search-in = Recherche plein texte dans « { $brain } ».
+ui-search-count = { $n ->
+        [one] { $n } résultat
+       *[other] { $n } résultats
+    }
+ui-search-none = Aucun résultat
+ui-search-none-hint = Essaie d’autres mots, ou moins de mots.
+
+# --- Graph ---
+ui-graph-label = { $nodes } notes, { $links } liens
+ui-graph-scope = Étendue du graphe
+ui-graph-all = Tout le brain
+ui-graph-local = Local · { $n }
+ui-graph-local-hint = Seulement les notes à ce nombre de liens de la note courante
+ui-graph-folder = Filtrer par dossier
+ui-graph-all-folders = Tous les dossiers
+ui-graph-fit = Ajuster
+ui-graph-empty = Aucune note à afficher
+ui-graph-empty-hint = Relie des notes avec des [[liens wiki]] et elles apparaîtront ici.
+ui-graph-list = Notes du graphe
+ui-graph-legend = Dossiers
+ui-graph-root = À la racine
+ui-graph-legend-hint = Clique pour masquer ou afficher ce dossier ; double-clique pour l’afficher seul
+ui-graph-show-all = Tout afficher
+
+# --- Sharing ---
+ui-share-title = Partager « { $folder } »
+ui-share-explain = Choisis qui peut ouvrir ce dossier et ce qu’il peut y faire. Tout son contenu suit, sauf si un sous-dossier a ses propres règles.
+ui-share-direct = Personnes ayant accès à ce dossier
+ui-share-direct-none = Personne n’a été ajouté sur ce dossier lui-même.
+ui-share-inherited = Hérité des dossiers parents
+ui-share-deeper = Règles sur des sous-dossiers
+ui-share-from = depuis { $folder }
+ui-share-person = Personne
+ui-share-pick = Choisir une personne…
+ui-share-add = Ajouter
+ui-share-updated = Partage mis à jour.
+ui-share-rules = La règle la plus proche d’une note l’emporte : un droit donné sur un sous-dossier remplace celui hérité d’au-dessus. « Aucun accès » masque un sous-dossier à quelqu’un qui voit le reste. Un dossier qui a ses propres règles affiche un cadenas.
+ui-share-invite-new = Inviter une nouvelle personne dans ce dossier
+ui-share-invite-hint = Crée une invitation pour un invité qui ne verra que ce dossier.
+ui-share-brain = Partager tout le brain…
+ui-sharing-in = Partage dans « { $brain } »
+ui-sharing-hint = Droits donnés sur les dossiers dont tu es propriétaire dans ce brain.
+ui-sharing-none = Rien n’est encore partagé. Fais un clic droit sur un dossier et choisis « Partager… ».
+
+# --- Members and invitations ---
+ui-admin-members = Membres
+ui-admin-invitations = Invitations
+ui-member-since = Arrivée
+ui-member-disable = Désactiver
+ui-member-enable = Activer
+ui-member-reset-link = Lien de réinitialisation
+ui-member-reset-explain = Envoie ce lien à { $name } : il lui permet de choisir un nouveau mot de passe. Il ne fonctionne qu’une fois.
+ui-member-delete-confirm = Le compte sera supprimé. Ses notes restent dans les brains.
+ui-member-deleted = Membre supprimé.
+ui-invite-someone = Inviter quelqu’un
+ui-invitation-hint = Une invitation est un lien. La personne qui l’ouvre crée elle-même son compte.
+ui-invitation-expiry = Valable
+ui-invitation-uses = Utilisations
+ui-invitation-grants = Accès donnés
+ui-invitation-grants-hint = Dossiers que le nouveau compte pourra ouvrir tout de suite. Tu pourras en ajouter depuis « Partager… ».
+ui-invitation-add-grant = Ajouter un dossier
+ui-invitation-send = Envoyer l’invitation par e-mail
+ui-invitation-send-unavailable = aucun canal e-mail n’est configuré
+ui-invitation-create = Créer l’invitation
+ui-invitation-created = Invitation créée
+ui-invitation-once = Copie ce lien maintenant : il n’est affiché qu’une seule fois.
+ui-invite-sent = L’invitation a été envoyée par e-mail.
+ui-invitation-none = Aucune invitation pour l’instant.
+ui-invitation-revoked = Révoquée
+ui-invitation-used = Utilisée
+ui-invitation-expired = Expirée
+ui-revoke = Révoquer
+
+# --- Administration ---
+ui-admin-instance = Instance
+ui-instance-name = Nom de l’instance
+ui-allow-member-brains = Les membres peuvent créer des brains
+ui-public-url = Adresse publique
+ui-public-url-configured = Définie dans la configuration du serveur.
+ui-public-url-detected = Détectée d’après cette requête (non définie dans la configuration).
+ui-brain-id = Identifiant
+ui-brain-rename = Renommer le brain
+ui-brain-rename-hint = Les liens continuent de fonctionner : l’identifiant dans les adresses ne change pas.
+ui-brain-delete = Supprimer ce brain
+ui-brain-deleted = Brain supprimé.
+ui-brain-delete-warning = { $n ->
+        [one] Ce brain et son { $n } fichier seront supprimés pour tout le monde. Impossible d’annuler depuis ici.
+       *[other] Ce brain et ses { $n } fichiers seront supprimés pour tout le monde. Impossible d’annuler depuis ici.
+    }
+ui-brain-delete-type = Tape « { $name } » pour confirmer
+ui-admin-channels = Canaux de notification
+ui-channels-hint = Comment cette instance envoie les invitations, les réinitialisations de mot de passe et les alertes.
+ui-channels-none = Aucun canal pour l’instant. Sans canal, les liens se transmettent à la main.
+ui-channel-add = Ajouter un canal…
+ui-channel-name = Nom du canal
+ui-channel-secret-kept = •••••• (inchangé)
+ui-channel-test = Envoyer un test
+ui-channel-test-to = Destinataire du test
+ui-channel-test-ok = Test envoyé : le canal fonctionne.
+ui-channel-test-failed = Le test a échoué :
+ui-channel-delete-confirm = Supprimer le canal « { $name } » ?
+ui-admin-updates = Mises à jour
+ui-update-current = Version installée
+ui-update-latest = Dernière version
+ui-update-available = mise à jour disponible
+ui-update-uptodate = à jour
+ui-update-notes = Notes de version
+ui-update-checked = Dernière vérification
+ui-update-never = jamais
+ui-update-mode = Mode de mise à jour
+ui-update-mode-auto = Automatique : installer les nouvelles versions
+ui-update-mode-notify = Notifier : prévenir les administrateurs
+ui-update-mode-manual = Manuel : ne rien faire
+ui-update-check = Vérifier maintenant
+ui-update-install = Installer la mise à jour
+ui-update-confirm = Installer la mise à jour maintenant ? Le serveur redémarre et sera indisponible un instant.
+ui-update-restarting = Le serveur redémarre. Cette page se recharge toute seule à son retour.
+ui-update-timeout = Le serveur n’est pas revenu à temps. Regarde ses journaux.
+ui-update-manual-hint = Cette installation ne peut pas se mettre à jour seule (elle n’a pas été installée par l’installeur, ou son emplacement est en lecture seule). Mets-la à jour comme tu l’as installée.
+ui-admin-audit = Journal d’audit
+ui-audit-hint = Qui a fait quoi sur cette instance : connexions, partages, administration.
+ui-audit-none = Rien d’enregistré pour l’instant.
+ui-audit-when = Quand
+ui-audit-who = Qui
+ui-audit-action = Action
+ui-audit-target = Cible
+ui-audit-detail = Détail
+
+# --- User settings ---
+ui-settings-profile = Profil
+ui-settings-notifications = Notifications
+ui-settings-appearance = Apparence
+ui-email-change-hint = Changer d’adresse e-mail demande ton mot de passe.
+ui-password-change = Changer le mot de passe
+ui-password-change-hint = Tes autres sessions seront déconnectées.
+ui-password-changed = Mot de passe changé.
+ui-notif-contacts = Où te joindre
+ui-notif-contacts-hint = Chaque canal a besoin de son type d’adresse.
+ui-notif-matrix = Quoi recevoir, et où
+ui-notif-defaults = Si rien n’est coché, les réglages par défaut s’appliquent : les messages importants t’arrivent par le premier canal possible.
+ui-notif-event = Évènement
+ui-notif-no-channel = Aucun canal de notification
+ui-notif-no-channel-hint = Un administrateur doit d’abord configurer un canal (e-mail, Telegram…).
+ui-ais-explain = Les applications qui agissent en ton nom. Chacune ne voit que les dossiers cochés lors de sa connexion, jamais plus que tes propres droits.
+ui-ais-how-text = Dans ton application d’IA (Claude, Claude Code, Cursor…), ajoute un connecteur personnalisé ou un serveur MCP avec cette adresse. Un écran de consentement s’ouvre ici, où tu choisis les dossiers.
+ui-ai-connected-on = connectée { $when }
+ui-ai-last-used = dernière utilisation { $when }
+ui-ai-revoke-confirm = Révoquer l’accès de { $name } ? Il devra redemander.
+ui-ai-revoked = Accès révoqué.
+ui-theme = Thème
+ui-theme-dark = Thème sombre
+ui-theme-light = Thème clair
+ui-theme-hint = Le thème sombre est celui par défaut. Ton choix est mémorisé sur cet appareil.

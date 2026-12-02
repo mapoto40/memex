@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# End-to-end tests of the web UI against a real server.
+#
+#   ./run.sh            build the UI, then run the suite in English and in French
+#   LANGS=fr ./run.sh   one language only
+#   SKIP_BUILD=1 ./run.sh   reuse the existing dist/ and server binary
+#   PROFILE=debug ./run.sh  build the UI without --release (faster to build)
+#
+# Each language gets a fresh server on a free port with a temporary data
+# directory; the setup key is read from the server log.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../../.." && pwd)"
+LANGS="${LANGS:-en fr}"
+BIN="$ROOT/target/debug/memex"
+
+if [ -z "${SKIP_BUILD:-}" ]; then
+  if [ "${PROFILE:-release}" = "release" ]; then
+    (cd "$ROOT" && cargo xtask ui --release)
+  else
+    (cd "$ROOT" && cargo xtask ui)
+  fi
+  (cd "$ROOT" && cargo build -p memex-cli)
+fi
+[ -x "$BIN" ] || { echo "missing $BIN: run cargo build -p memex-cli" >&2; exit 1; }
+
+status=0
+for lang in $LANGS; do
+  work="$(mktemp -d "${TMPDIR:-/tmp}/memex-e2e-XXXXXX")"
+  port="$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
+  printf 'data_dir = "%s/data"\nlisten = "127.0.0.1:%s"\n' "$work" "$port" > "$work/config.toml"
+  "$BIN" serve --config "$work/config.toml" > "$work/server.log" 2>&1 &
+  pid=$!
+  key=""
+  for _ in $(seq 1 100); do
+    key="$(grep -o 'setup?key=[A-Za-z0-9_-]*' "$work/server.log" 2>/dev/null | head -1 | cut -d= -f2 || true)"
+    [ -n "$key" ] && break
+    sleep 0.1
+  done
+  if [ -z "$key" ]; then
+    echo "the server did not print a setup key:" >&2
+    cat "$work/server.log" >&2
+    kill "$pid" 2>/dev/null || true
+    exit 1
+  fi
+  echo "== e2e ($lang) on http://127.0.0.1:$port =="
+  if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/suite.js"; then
+    status=1
+    echo "-- server log (tail) --" >&2
+    tail -n 30 "$work/server.log" >&2
+  fi
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  rm -rf "$work"
+done
+exit $status

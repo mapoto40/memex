@@ -1,0 +1,155 @@
+# REST API
+
+Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
+
+## Conventions
+
+- **Authentication**: the `memex_session` cookie (web UI), or
+  `Authorization: Bearer <token>` — an OAuth access token (MCP clients) or an
+  app token `mxs_…` (first-party clients, obtained by logging in with
+  `device_name`).
+- **CSRF**: a cookie-authenticated request that changes state and carries an
+  `Origin` header must come from the instance's own origin.
+- **Errors**: `{"error": {"kind": "not_found", "code": "error-not-found", "message": "…"}}`.
+  `code` is a translation key (see `locales/*/errors.ftl`); `message` is an
+  English fallback. Kinds map to HTTP statuses: `invalid` 400, `unauthorized`
+  401, `forbidden` 403, `not_found` 404, `conflict` 409, `too_large` 413,
+  `rate_limited` 429, `internal` 500.
+- **Not found vs forbidden**: a path the caller cannot *read* is reported as
+  missing. `forbidden` is only returned for things the caller can see but not
+  change.
+- **Brain ids**: every `{brain}` accepts the id or the slug.
+- **Paths**: relative to the brain root, `/`-separated, URL-encoded per segment.
+- **Delegated callers** (OAuth tokens) can only use the `brains` and `sync`
+  endpoints, within the folders ticked on the consent screen.
+- Times are UNIX seconds. Levels: `none` < `read` < `editor` < `owner`.
+  Roles: `admin`, `member`, `guest`.
+
+## Instance and session
+
+| Method | Path | Body → Result |
+|---|---|---|
+| GET | `/status` | → `{version, setup_required, instance_name, public_url, languages: [{code, name}]}` (public) |
+| POST | `/auth/bootstrap` | `{key, email, name, password, locale?}` → `{user}` + cookie. First admin only. |
+| POST | `/auth/login` | `{email, password, device_name?}` → `{user}` + cookie, or `{user, token}` when `device_name` is set |
+| POST | `/auth/logout` | → 204 |
+| GET | `/me` | → `{user, can_create_brain, delegated}` |
+| PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user}`. Changing `email` requires `current_password`. |
+| POST | `/me/password` | `{current, new}` → `{user}` (other sessions are closed) |
+| GET | `/me/authorizations` | → `{authorizations: [{id, client_id, client_name, scope, created_at, last_used, restrictions: [{brain_id, path, level}]}]}` — the "Connected AIs" |
+| DELETE | `/me/authorizations/{id}` | → 204, revokes every token of that client |
+| GET | `/me/notifications` | → `{events: [{event, label_key}], channels: [{id, name, kind, address_kind}], contacts: {email?, phone?, telegram?}, prefs: [{event, channel_id}], customized}` |
+| PUT | `/me/notifications` | `{contacts: {kind: address}, prefs: [{event, channel_id}]}` → 204 |
+
+`user` is `{id, email, name, role, locale, disabled, created_at}`.
+
+## Invitations and password resets
+
+| Method | Path | Body → Result |
+|---|---|---|
+| GET | `/invite/{token}` | → `{role, email, inviter, instance_name}` (public) |
+| POST | `/invite/{token}` | `{email, name, password, locale?}` → `{user}` + cookie |
+| GET | `/invitations` | → `{invitations: [{id, role, grants, email, created_by, created_at, expires_at, max_uses, uses, revoked}], now}` (own ones; all for admins) |
+| POST | `/invitations` | `{role, grants: [{brain_id, path, level}], email?, ttl_hours?, max_uses?, send?}` → `{invitation, url, sent}`. The URL is only returned here. |
+| DELETE | `/invitations/{id}` | → 204 |
+| POST | `/password-reset` | `{email}` → 204 always |
+| GET | `/password-reset/{token}` | → `{email, name}` |
+| POST | `/password-reset/{token}` | `{password}` → `{user}` + cookie |
+
+A member may only attach grants on folders it owns; only admins can invite admins; guests cannot invite.
+
+## Users
+
+| Method | Path | Body → Result |
+|---|---|---|
+| GET | `/users` | → `{users}`. Admins: full records. Members: `{id, name, email, role}`. Guests: themselves. |
+| PATCH | `/users/{id}` | admin. `{role?, disabled?}` → `{user}` |
+| DELETE | `/users/{id}` | admin → 204 |
+| POST | `/users/{id}/reset-link` | admin → `{url}` (to pass on by hand when no channel is configured) |
+
+## Brains and files
+
+| Method | Path | Body → Result |
+|---|---|---|
+| GET | `/brains` | → `{brains: [{id, slug, name, created_by, created_at, seq, level, file_count}]}` |
+| POST | `/brains` | `{name}` → `{brain}` |
+| GET / PATCH / DELETE | `/brains/{brain}` | PATCH `{name}`. Owner of the root only. |
+| GET | `/brains/{brain}/tree` | → `{entries: [{path, is_dir, size, hash, updated_at, updated_by, level, restricted}], seq}` — the whole visible tree, sorted by path |
+| GET | `/brains/{brain}/files/{path}` | raw content. Headers: `X-Memex-Hash`, `X-Memex-Seq`, `X-Memex-Updated-At`. `?seq=N` reads an old version, `?download=1` forces a download. |
+| PUT | `/brains/{brain}/files/{path}` | raw body (≤ 50 MB). Query: `mode=overwrite\|create\|merge`, `base=<hash>` (merge), `if_match=<hash>`. → `{outcome, meta, content?, conflict_path?, conflict_meta?}` |
+| DELETE | `/brains/{brain}/files/{path}` | file or folder (recursive). `?if_match=`. → `{deleted}` |
+| POST | `/brains/{brain}/move` | `{from, to}` → 204 (file or folder; grants follow) |
+| POST | `/brains/{brain}/folders` | `{path}` → 204 |
+| GET | `/brains/{brain}/history/{path}` | → `{changes: [{seq, path, op, hash, prev_hash, size, author_id, author_name, via, client, commit_oid, at}]}` newest first |
+| GET | `/brains/{brain}/links/{path}` | → `{outgoing, incoming, unresolved}` |
+| GET | `/brains/{brain}/search?q=&limit=` | → `{hits: [{path, title, snippet, score}]}`. `snippet` is HTML-escaped with `<mark>` around matches. |
+| GET | `/brains/{brain}/graph` | → `{nodes: [{path, title, degree}], edges: [{source, target}]}` |
+| GET | `/brains/{brain}/changes?limit=` | → `{changes, now}` recent activity |
+| GET | `/brains/{brain}/grants` | → `{grants: [{path, user_id, user_name, user_email, level}]}` on folders the caller owns |
+| PUT | `/brains/{brain}/grants` | `{path, user_id, level}` → 204 |
+| DELETE | `/brains/{brain}/grants?path=&user_id=` | → 204 |
+
+### Write outcomes
+
+`outcome` is one of:
+
+- `written` — stored as sent;
+- `unchanged` — the server already had this exact content;
+- `merged` — (mode `merge`) the server version had changed; both edits were
+  combined. `content` is the merged text now stored: the editor must show it;
+- `conflict` — (mode `merge`) edits overlap. The server version stays at the
+  path; what was sent is saved as `conflict_path`.
+
+The web editor saves with `mode=merge&base=<hash it loaded>`.
+
+## Administration (admins only)
+
+| Method | Path | Body → Result |
+|---|---|---|
+| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, public_url, public_url_is_configured}`; PATCH the first three |
+| GET | `/admin/audit?before=&limit=` | → `{entries: [{id, at, user_id, actor, client, action, target, detail}]}` |
+| GET | `/admin/notify/providers` | → `{providers: [{kind, label_key, address, fields: [{name, label_key, secret, required, placeholder, kind, options}]}]}` |
+| GET / POST | `/admin/notify/channels` | POST `{kind, name, config, enabled?}` → `{channel}` |
+| PATCH / DELETE | `/admin/notify/channels/{id}` | PATCH `{name?, config?, enabled?}`. Secret fields come back blank with `<field>_set: true`; send them blank to keep the stored value. |
+| POST | `/admin/notify/channels/{id}/test` | `{to?}` → `{ok, error?}` |
+| GET | `/admin/update` | → `{current, latest, available, mode, last_checked, notes_url, can_self_update, error}` |
+| POST | `/admin/update/check` | → same |
+| POST | `/admin/update/apply` | → `{ok, error?}`; the server restarts shortly after |
+
+## OAuth consent screen
+
+The authorization endpoint `/oauth/authorize?…` is a page of the web UI. It
+calls:
+
+| Method | Path | Body → Result |
+|---|---|---|
+| GET | `/oauth/consent?<the authorize query string>` | 401 when signed out. Otherwise either `{client: {id, name, kind, redirect_host}, scope, can_write, user, brains: [{id, name, slug, root_level, folders: [{path, level, partial}]}]}`, or `{error: {code, message}, return_url?}`: show the message and never navigate automatically; `return_url`, when present, is offered as an explicit "return to the application" button. |
+| POST | `/oauth/consent` | `{params: {…authorize query…}, approve, restrictions: [{brain_id, path, level}]}` → `{redirect}` |
+
+`restrictions` lists what the client may touch: `path: ""` shares a whole
+brain; `level` is `read` or `editor`. Protocol endpoints
+(`/.well-known/oauth-authorization-server`,
+`/.well-known/oauth-protected-resource`, `/oauth/register`, `/oauth/token`,
+`/oauth/revoke`) are described in [security.md](security.md).
+
+## Real-time events
+
+`GET /api/v1/events` upgrades to a WebSocket (cookie auth, same origin).
+The server sends JSON text frames:
+
+- `{"type": "changed", "brain_id", "change": {…}}` — only for paths the listener can read;
+- `{"type": "scope_changed", "brain_id", "user_id"}` — rights or folders changed: refetch the tree;
+- `{"type": "brains_changed"}` — refetch the brain list;
+- `{"type": "public_url", "url"}` — the instance's public URL changed (quick tunnel);
+- `{"type": "resync"}` — events were dropped: refetch everything.
+
+## Sync
+
+See [sync-protocol.md](sync-protocol.md): `GET /sync/{brain}/snapshot`,
+`GET /sync/{brain}/changes?since=`, `GET /sync/{brain}/blob?path=&hash=`,
+`POST /sync/{brain}/push`.
+
+## Other
+
+- `GET /health` → `{status: "ok", version}`.
+- `POST /mcp` — the MCP endpoint (see [mcp.md](mcp.md)).

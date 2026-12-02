@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/memex-ui
+      - name: Install wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Format
+        run: |
+          cargo fmt --all --check
+          cd crates/memex-ui && cargo fmt --check
+      - name: Build the web UI
+        run: cargo xtask ui --release
+      - name: Clippy
+        run: |
+          cargo clippy --workspace --all-targets
+          cd crates/memex-ui && cargo clippy --target wasm32-unknown-unknown
+      - name: Test
+        run: |
+          cargo test --workspace
+          cd crates/memex-ui && cargo test
+      - name: Build the server
+        run: cargo build -p memex-cli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: MCP interoperability (official SDK)
+        run: tests/mcp-interop/run.sh
+      - name: Browser tests
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          SKIP_BUILD=1 PROFILE=debug crates/memex-ui/e2e/run.sh
