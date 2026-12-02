@@ -14,7 +14,7 @@ members = [
     "crates/memex-mcp",
     "crates/memex-api",
     "crates/memex-cli",
-    # "xtask",
+    "xtask",
 ]
 # The web UI targets wasm32 and is built separately (see `cargo xtask ui`).
 exclude = ["crates/memex-ui"]
