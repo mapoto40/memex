@@ -1,0 +1,32 @@
+[package]
+name = "memex-notify"
+description = "Notification channels (e-mail, Telegram, SMS, WhatsApp, webhooks) for Memex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memex-i18n.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+url.workspace = true
+sha2.workspace = true
+hex.workspace = true
+hmac = "0.12"
+# rustls only: no native-tls / OpenSSL anywhere in the dependency tree.
+lettre = { version = "0.11", default-features = false, features = [
+    "builder",
+    "smtp-transport",
+    "hostname",
+    "tokio1-rustls",
+    "ring",
+    "webpki-roots",
+] }
+
+[dev-dependencies]
+tokio.workspace = true
+base64.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

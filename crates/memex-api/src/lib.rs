@@ -1,5 +1,7 @@
 //! HTTP surface of the Memex server.
 
+pub mod hooks;
+
 use axum::{routing::get, Json, Router};
 use serde_json::{json, Value};
 
