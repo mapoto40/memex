@@ -11,7 +11,7 @@ members = [
     "crates/memex-sync",
     "crates/memex-auth",
     "crates/memex-notify",
-    # "crates/memex-mcp",
+    "crates/memex-mcp",
     "crates/memex-api",
     "crates/memex-cli",
     # "xtask",
