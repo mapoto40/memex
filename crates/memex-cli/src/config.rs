@@ -70,6 +70,20 @@ pub enum TunnelMode {
     Named,
 }
 
+static ACTIVE_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Records which configuration file this process was started with
+/// (`memex serve --config …`). Only the first call has an effect.
+pub fn set_active_path(path: &Path) {
+    let _ = ACTIVE_PATH.set(path.to_path_buf());
+}
+
+/// The configuration file this process was started with, when it exists.
+/// Used to include it in automatic backups.
+pub fn active_path() -> Option<PathBuf> {
+    ACTIVE_PATH.get().filter(|p| p.exists()).cloned()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
