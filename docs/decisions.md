@@ -189,3 +189,19 @@ environment (no systemd, no Docker, no public DNS, proxied network):
    is safer against a compromised service; which default do you prefer?
 5. Quick tunnels change URL at every restart, which disconnects MCP clients.
    Is that acceptable for the default tunnel mode, given it needs no account?
+
+## Licence and contributions (decided by the maintainer)
+
+- **Licence: Functional Source License, `FSL-1.1-ALv2`**, replacing the
+  AGPL-3.0 of the first plan. Memex is source-available: free to use,
+  modify and self-host, not to be offered as a competing product or
+  service; each version becomes Apache 2.0 two years after its release.
+- **Contributions require a CLA** (`CLA.md`) that lets the maintainer
+  relicense them, including under commercial terms. Signatures are collected
+  by the CLA Assistant GitHub Action on the `cla-signatures` branch. The
+  agreement text was drafted for this project and has not been reviewed by a
+  lawyer.
+- **Workflow**: work happens on a branch and reaches `main` through a pull
+  request; nothing is pushed to `main` directly.
+- **Repository object format is SHA-256**, as required by the hosting
+  remote.
