@@ -45,6 +45,14 @@ pub struct Detected {
     pub service_active: bool,
     /// Address other machines most likely reach this one at.
     pub primary_ip: Option<String>,
+    /// The kernel has IPv6 enabled (web servers can listen on `[::]`).
+    pub ipv6: bool,
+}
+
+/// True when IPv6 is usable: the kernel lists at least one IPv6 address
+/// (the loopback `::1` is always there when the protocol is enabled).
+pub fn has_ipv6(sys: &dyn System) -> bool {
+    sys.read(Path::new("/proc/net/if_inet6")).map(|b| !b.iter().all(u8::is_ascii_whitespace)).unwrap_or(false)
 }
 
 /// Parses `ss -ltnpH` output into `port -> program` for the given ports.
@@ -118,5 +126,6 @@ pub fn detect(sys: &dyn System) -> Detected {
         user_exists: sys.run(&["id", "-u", crate::SERVICE_USER]).ok(),
         service_active: super::systemd::is_active(sys),
         primary_ip: primary_ip(),
+        ipv6: has_ipv6(sys),
     }
 }

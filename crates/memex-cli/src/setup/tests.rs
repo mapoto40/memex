@@ -27,6 +27,7 @@ fn machine() -> Detected {
         user_exists: false,
         service_active: false,
         primary_ip: Some("203.0.113.7".into()),
+        ipv6: true,
     }
 }
 
@@ -66,6 +67,11 @@ const SUFFIX: [&str; 7] = [
 
 fn framed(middle: &[&str]) -> Vec<String> {
     PREFIX.iter().chain(middle).chain(SUFFIX.iter()).map(|s| s.to_string()).collect()
+}
+
+/// Same, behind a web server whose configuration is checked first.
+fn framed_behind(precheck: &str, middle: &[&str]) -> Vec<String> {
+    std::iter::once(precheck.to_string()).chain(framed(middle)).collect()
 }
 
 #[test]
@@ -128,10 +134,10 @@ fn plan_domain_with_nginx_and_certbot() {
     let plan = build(&a, &det);
     assert_eq!(
         plan.lines(),
-        framed(&[
+        framed_behind("precheck nginx -t", &[
             "write /etc/nginx/sites-available/memex.conf 0644",
             "link /etc/nginx/sites-enabled/memex.conf -> /etc/nginx/sites-available/memex.conf",
-            "run nginx -t",
+            "run(validate) nginx -t",
             "run systemctl reload-or-restart nginx",
             "run(https) certbot --nginx -d brain.example.com --non-interactive --agree-tos --redirect -m ops@example.com",
         ])
@@ -151,7 +157,7 @@ fn plan_domain_with_nginx_and_certbot() {
     );
     assert_eq!(
         plan.file("/etc/nginx/sites-available/memex.conf").unwrap(),
-        proxy::nginx_site("brain.example.com", 8787)
+        proxy::nginx_site("brain.example.com", 8787, true)
     );
 
     // Without certbot: HTTP only, with instructions. conf.d layout, no e-mail.
@@ -160,11 +166,14 @@ fn plan_domain_with_nginx_and_certbot() {
     let plan = build(&a, &det);
     assert_eq!(
         plan.lines(),
-        framed(&[
-            "write /etc/nginx/conf.d/memex.conf 0644",
-            "run nginx -t",
-            "run systemctl reload-or-restart nginx"
-        ])
+        framed_behind(
+            "precheck nginx -t",
+            &[
+                "write /etc/nginx/conf.d/memex.conf 0644",
+                "run(validate) nginx -t",
+                "run systemctl reload-or-restart nginx"
+            ]
+        )
     );
     assert_eq!(plan.config.public_url, "http://brain.example.com");
     assert_eq!(note_keys(&plan), ["cli-note-https-manual"]);
@@ -196,11 +205,11 @@ fn plan_domain_with_apache() {
     let plan = build(&a, &det);
     assert_eq!(
         plan.lines(),
-        framed(&[
+        framed_behind("precheck apache2ctl configtest", &[
             "write /etc/apache2/sites-available/memex.conf 0644",
             "run a2enmod proxy proxy_http proxy_wstunnel headers rewrite",
             "run a2ensite memex",
-            "run apache2ctl configtest",
+            "run(validate) apache2ctl configtest",
             "run systemctl reload-or-restart apache2",
             "run(https) certbot --apache -d brain.example.com --non-interactive --agree-tos --redirect --register-unsafely-without-email",
         ])
@@ -222,11 +231,14 @@ fn plan_domain_with_apache() {
     let plan = build(&a, &det);
     assert_eq!(
         plan.lines(),
-        framed(&[
-            "write /etc/httpd/conf.d/memex.conf 0644",
-            "run apachectl configtest",
-            "run systemctl reload-or-restart httpd",
-        ])
+        framed_behind(
+            "precheck apachectl configtest",
+            &[
+                "write /etc/httpd/conf.d/memex.conf 0644",
+                "run(validate) apachectl configtest",
+                "run systemctl reload-or-restart httpd",
+            ]
+        )
     );
     assert_eq!(note_keys(&plan), ["cli-note-selinux", "cli-note-https-manual"]);
     assert_eq!(plan.manifest.proxy.as_deref(), Some("httpd"));
@@ -505,7 +517,13 @@ server {
     }
 }
 "#;
-    assert_eq!(proxy::nginx_site("brain.example.com", 8787), expected);
+    assert_eq!(proxy::nginx_site("brain.example.com", 8787, true), expected);
+    // Hosts without IPv6: nginx refuses `listen [::]:80`, so the line is left out.
+    let v4_only = proxy::nginx_site("brain.example.com", 8787, false);
+    assert_eq!(v4_only, expected.replace("    listen [::]:80;\n", ""));
+    assert!(
+        v4_only.contains("    listen 80;\n    server_name brain.example.com;") && !v4_only.contains("[::]")
+    );
 }
 
 #[test]
@@ -625,6 +643,11 @@ LISTEN 0      4096       127.0.0.1:8080       0.0.0.0:*    users:(("java",pid=9,
     assert_eq!(det.apache, Some(ApacheFlavor::Debian));
     assert_eq!(det.listeners.get(&80).map(String::as_str), Some("nginx"));
     assert!(!det.user_exists && !det.service_active && det.cloudflared.is_none());
+    assert!(!det.ipv6, "no /proc/net/if_inet6");
+    sys.put_file("/proc/net/if_inet6", "00000000000000000000000000000001 01 80 10 80       lo\n");
+    assert!(detect::detect(&sys).ipv6);
+    sys.put_file("/proc/net/if_inet6", "");
+    assert!(!detect::detect(&sys).ipv6, "IPv6 disabled: the file is empty");
 
     // A container: nothing at all.
     let det = detect::detect(&FakeSystem::new(false));
@@ -679,8 +702,10 @@ fn apply_domain_nginx_end_to_end() {
 
     let d = &data_str;
     let expected: Vec<String> = [
+        "run nginx -t".into(),
         format!("run useradd --system --user-group --home-dir {d} --no-create-home --shell /usr/sbin/nologin memex"),
         format!("mkdir {d} 0750"),
+        format!("run chmod 0750 {d}"),
         format!("run chown memex:memex {d}"),
         format!("mkdir {d}/bin 0755"),
         format!("run chown memex:memex {d}/bin"),
@@ -760,7 +785,7 @@ fn apply_keeps_or_backs_up_existing_files_and_survives_certbot_failure() {
     sys.put_file(site, "# my own config\n");
     sys.respond("certbot", 1, "Saving debug log\nSome challenges have failed.\n");
     let outcome = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap();
-    assert_eq!(sys.file(site).unwrap(), proxy::nginx_site("brain.example.com", 8787));
+    assert_eq!(sys.file(site).unwrap(), proxy::nginx_site("brain.example.com", 8787, true));
     assert_eq!(sys.file("/etc/nginx/conf.d/memex.conf.memex.bak").unwrap(), "# my own config\n");
     // certbot failed: the instance is announced over HTTP, and says so.
     assert_eq!(outcome.url.as_deref(), Some("http://brain.example.com"));
@@ -779,13 +804,161 @@ fn apply_keeps_or_backs_up_existing_files_and_survives_certbot_failure() {
     assert_eq!(writes(&sys), 2, "unchanged file is not rewritten nor asked about");
     assert_eq!(sys.file("/etc/nginx/conf.d/memex.conf.memex.bak").unwrap(), "# my own config\n");
 
-    // A failing mandatory command stops everything before the service is touched.
+    // The web server configuration is already broken before we touch it:
+    // say so, show the validator's output, and write nothing at all.
     let sys = FakeSystem::new(true);
-    sys.respond("nginx -t", 1, "nginx: [emerg] unknown directive");
+    sys.put_file(site, "# my own config\n");
+    sys.respond(
+        "nginx -t",
+        1,
+        "nginx: [emerg] socket() [::]:80 failed (97: Address family not supported by protocol)",
+    );
     let err = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap_err().to_string();
-    assert!(err.contains("nginx -t") && err.contains("unknown directive"), "{err}");
-    assert!(!sys.commands().iter().any(|c| c.starts_with("systemctl enable")));
+    assert!(err.contains("existing nginx configuration is already invalid"), "{err}");
+    assert!(err.contains("socket() [::]:80 failed"), "{err}");
+    assert_eq!(sys.log(), ["run nginx -t"], "nothing but the check happened");
+    assert_eq!(sys.file(site).unwrap(), "# my own config\n");
+    let french = apply::apply(&plan, &sys, &AssumeYes, Ui { lang: "fr" }).unwrap_err().to_string();
+    assert!(french.contains("déjà invalide") && french.contains("socket() [::]:80 failed"), "{french}");
+}
+
+#[test]
+fn apply_rolls_back_the_site_when_the_web_server_rejects_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mut det = machine();
+    det.nginx = Some(NginxLayout::Sites);
+    let mut a = in_temp(answers(Mode::Domain), dir.path());
+    a.domain = "brain.example.com".into();
+    let plan = build(&a, &det);
+    let site = "/etc/nginx/sites-available/memex.conf";
+    let link = "/etc/nginx/sites-enabled/memex.conf";
+
+    // Fresh machine: the configuration is valid before, invalid with our site.
+    let sys = FakeSystem::new(true);
+    sys.respond_after("nginx -t", 1, 1, "nginx: [emerg] something in memex.conf:12");
+    let err = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap_err().to_string();
+    assert!(err.contains("rejected the Memex site") && err.contains("memex.conf:12"), "{err}");
+    assert!(sys.file(site).is_none(), "the site file was removed");
+    assert!(!sys.exists(Path::new(link)), "the enabled link was removed");
+    assert!(sys.file("/etc/nginx/sites-available/memex.conf.memex.bak").is_none());
+    // Stopped there: no reload, no certbot, no configuration, no service, no manifest.
+    let commands = sys.commands();
+    assert!(
+        !commands.iter().any(|c| c.contains("reload") || c.contains("certbot") || c.contains("enable")),
+        "{commands:?}"
+    );
     assert!(sys.file("/etc/memex/config.toml").is_none());
+    assert!(Manifest::load(&sys, &data).is_none(), "nothing is recorded as installed");
+
+    // A hand-written site was replaced: it comes back, and the backup made by this run goes away.
+    let sys = FakeSystem::new(true);
+    sys.put_file(site, "# my own config\n");
+    sys.links.lock().unwrap().insert(link.into(), site.into());
+    sys.respond_after("nginx -t", 1, 1, "nginx: [emerg] nope");
+    apply::apply(&plan, &sys, &AssumeYes, EN).unwrap_err();
+    assert_eq!(sys.file(site).unwrap(), "# my own config\n");
+    assert!(sys.file("/etc/nginx/sites-available/memex.conf.memex.bak").is_none());
+    assert!(sys.exists(Path::new(link)), "a link that was there before stays");
+
+    // Apache on Debian: the site enabled by a2ensite is disabled again.
+    let mut det = machine();
+    det.apache = Some(ApacheFlavor::Debian);
+    let plan = build(&a, &det);
+    let sys = FakeSystem::new(true);
+    sys.respond_after("apache2ctl configtest", 1, 1, "AH00526: Syntax error");
+    let err = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap_err().to_string();
+    assert!(err.contains("AH00526"), "{err}");
+    assert!(sys.file("/etc/apache2/sites-available/memex.conf").is_none());
+    let commands = sys.commands();
+    assert_eq!(commands.last().unwrap(), "a2dissite memex", "{commands:?}");
+    // Already broken before us.
+    let sys = FakeSystem::new(true);
+    sys.respond("apache2ctl configtest", 1, "AH00526: Syntax error on line 3");
+    let err = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap_err().to_string();
+    assert!(err.contains("existing Apache configuration is already invalid"), "{err}");
+    assert_eq!(sys.log(), ["run apache2ctl configtest"]);
+}
+
+#[test]
+fn domain_behind_nginx_without_systemd_rewrites_an_ip_mode_configuration() {
+    // `memex install --mode domain --domain memex.test --proxy nginx --https off --no-systemd --yes`
+    // as root in a container, over a previous `--mode ip` installation.
+    let dir = tempfile::tempdir().unwrap();
+    let mut det = machine();
+    det.systemd = false;
+    det.ipv6 = false;
+    det.nginx = Some(NginxLayout::Sites);
+    det.certbot = true;
+    let mut a = in_temp(answers(Mode::Ip), dir.path());
+    a.systemd = false;
+    let sys = FakeSystem::new(true);
+    let ip_plan = build(&a, &det);
+    apply::apply(&ip_plan, &sys, &AssumeYes, EN).unwrap();
+    let before: Config = toml::from_str(&sys.file("/etc/memex/config.toml").unwrap()).unwrap();
+    assert_eq!(before.listen.to_string(), "0.0.0.0:8787");
+    assert!(!before.trusted_proxy);
+    assert_eq!(before.public_url, "http://203.0.113.7:8787");
+
+    a.mode = Mode::Domain;
+    a.domain = "memex.test".into();
+    a.proxy = ProxyChoice::Nginx;
+    a.https = HttpsChoice::Off;
+    let plan = build(&a, &det);
+    assert!(
+        !plan.lines().iter().any(|l| l.contains("certbot") || l.contains("systemctl")),
+        "{:?}",
+        plan.lines()
+    );
+    assert!(plan.lines().contains(&"run? nginx -s reload".to_string()));
+    assert!(!plan.file("/etc/nginx/sites-available/memex.conf").unwrap().contains("[::]"));
+    let outcome = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap();
+    let after: Config = toml::from_str(&sys.file("/etc/memex/config.toml").unwrap()).unwrap();
+    assert_eq!(after.listen.to_string(), "127.0.0.1:8787");
+    assert!(after.trusted_proxy);
+    assert_eq!(after.public_url, "http://memex.test");
+    assert_eq!(outcome.url.as_deref(), Some("http://memex.test"));
+    // The previous configuration is kept next to it.
+    assert!(sys.file("/etc/memex/config.toml.memex.bak").unwrap().contains("0.0.0.0:8787"));
+    // No service, no dedicated user: said in the summary, with the command on the PATH.
+    let text = crate::commands::summary(EN, &plan, &outcome);
+    assert!(text.contains("/usr/local/bin/memex serve --config /etc/memex/config.toml"), "{text}");
+    assert!(text.contains("no dedicated system user"), "{text}");
+    assert!(
+        !sys.commands().iter().any(|c| c.starts_with("chown") || c.starts_with("useradd")),
+        "{:?}",
+        sys.commands()
+    );
+
+    // With HTTPS and a working certbot: https; port and custom values follow.
+    a.https = HttpsChoice::Auto;
+    a.port = 9100;
+    let plan = build(&a, &det);
+    apply::apply(&plan, &sys, &AssumeYes, EN).unwrap();
+    let after: Config = toml::from_str(&sys.file("/etc/memex/config.toml").unwrap()).unwrap();
+    assert_eq!(
+        (after.listen.to_string().as_str(), after.public_url.as_str()),
+        ("127.0.0.1:9100", "https://memex.test")
+    );
+
+    // A `memex` user left by an earlier installation keeps owning the data.
+    det.user_exists = true;
+    let plan = build(&a, &det);
+    assert_eq!(plan.owner.as_deref(), Some("memex:memex"));
+    assert!(!plan.lines().contains(&"create system user memex".to_string()));
+    let sys = FakeSystem::new(true);
+    let outcome = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap();
+    let d = a.data_dir.to_string_lossy().into_owned();
+    let commands = sys.commands();
+    for expected in [
+        format!("chmod 0750 {d}"),
+        format!("chown memex:memex {d}"),
+        format!("chown -R memex:memex {d}"),
+        "chown root:memex /etc/memex/config.toml".to_string(),
+    ] {
+        assert!(commands.contains(&expected), "missing `{expected}` in {commands:?}");
+    }
+    assert!(!crate::commands::summary(EN, &plan, &outcome).contains("no dedicated system user"));
 }
 
 #[test]
@@ -850,7 +1023,11 @@ fn apply_without_systemd_prints_the_command() {
     let plan = build(&a, &det);
     let sys = FakeSystem::new(false);
     let outcome = apply::apply(&plan, &sys, &AssumeYes, EN).unwrap();
-    assert!(sys.commands().is_empty(), "no command at all: {:?}", sys.commands());
+    assert_eq!(
+        sys.commands(),
+        [format!("chmod 0750 {}", a.data_dir.display())],
+        "nothing but the data directory mode"
+    );
     assert_eq!(outcome.healthy, None);
     assert!(outcome.admin_key.is_some());
     let text = crate::commands::summary(EN, &plan, &outcome);

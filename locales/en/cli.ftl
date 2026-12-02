@@ -66,6 +66,8 @@ cli-warn-command-failed = `{ $command }` failed: { $detail }
 cli-warn-https-failed = HTTPS could not be set up (`{ $command }` failed: { $detail }). The instance is reachable over HTTP for now; fix the problem and run the command again, then set public_url to https:// in the configuration.
 cli-warn-tunnel-url-unknown = The tunnel did not announce its address in time. Run `memex status` in a moment to see it.
 cli-error-command-failed = `{ $command }` failed: { $detail }
+cli-error-proxy-site-rejected = The web server rejected the Memex site (`{ $command }`): { $detail } - The site was removed and the web server configuration is as it was before. Nothing else was changed in it.
+cli-error-proxy-config-invalid = The existing { $program } configuration is already invalid (`{ $command }` fails before Memex changes anything): { $detail } - Fix it, then run the installation again. Nothing was changed.
 cli-error-need-root = This needs administrator rights: run it again with sudo (or use --no-systemd to set up without a system service).
 cli-error-port-invalid = This is not a valid port (1 to 65535).
 cli-error-port-needs-root = Port { $port } can only be used with administrator rights: run with sudo or choose a port above 1024.
@@ -96,6 +98,7 @@ cli-summary-healthy = The server is up.
 cli-summary-unhealthy = The server did not answer at { $url } yet. Check `memex status` and `journalctl -u memex`.
 cli-summary-not-started = The service is enabled but was not started (`systemctl start memex`).
 cli-summary-run-manually = Start the server with:
+cli-summary-no-user = No system service and no dedicated system user were created: the server runs as the user who starts it.
 
 ## Status
 

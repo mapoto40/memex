@@ -255,6 +255,9 @@ pub mod fake {
         /// `(argv prefix, result)`: the first matching prefix wins; commands
         /// without a match succeed with empty output.
         pub responses: Mutex<Vec<(String, CmdOutput)>>,
+        /// `(argv prefix, calls to let through, result)`: like `responses`
+        /// but only from the n-th matching call on. Checked first.
+        pub later_responses: Mutex<Vec<(String, usize, CmdOutput)>>,
         pub files: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
         pub dirs: Mutex<BTreeSet<PathBuf>>,
         pub modes: Mutex<BTreeMap<PathBuf, u32>>,
@@ -280,6 +283,12 @@ pub mod fake {
         pub fn respond(&self, prefix: &str, code: i32, stdout: &str) {
             let out = CmdOutput { code, stdout: stdout.to_string(), stderr: String::new() };
             self.responses.lock().unwrap().push((prefix.to_string(), out));
+        }
+
+        /// Like [`respond`](Self::respond), after `skip` matching calls answered normally.
+        pub fn respond_after(&self, prefix: &str, skip: usize, code: i32, stdout: &str) {
+            let out = CmdOutput { code, stdout: stdout.to_string(), stderr: String::new() };
+            self.later_responses.lock().unwrap().push((prefix.to_string(), skip, out));
         }
 
         pub fn put_file(&self, path: &str, contents: &str) {
@@ -324,6 +333,14 @@ pub mod fake {
                 self.record(format!("run {line}"));
             } else {
                 self.record(format!("run {line} [env {}]", names.join(",")));
+            }
+            for (prefix, skip, out) in self.later_responses.lock().unwrap().iter_mut() {
+                if line.starts_with(prefix.as_str()) {
+                    if *skip == 0 {
+                        return out.clone();
+                    }
+                    *skip -= 1;
+                }
             }
             let responses = self.responses.lock().unwrap();
             responses

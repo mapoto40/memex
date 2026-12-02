@@ -148,6 +148,9 @@ pub enum OnFailure {
     Warn,
     /// (certbot) Continue with plain HTTP: the public URL falls back to `http://`.
     HttpOnly,
+    /// (web server validation) Remove the reverse-proxy files this run
+    /// created, restore what they replaced, then stop.
+    Rollback,
 }
 
 /// One action of the installation, in execution order.
@@ -189,6 +192,13 @@ pub enum Step {
         argv: Vec<String>,
         on_failure: OnFailure,
     },
+    /// Check that the existing web server configuration is valid before
+    /// anything is changed (so that nothing is written, and Memex is not
+    /// blamed, when it is already broken).
+    Precheck {
+        argv: Vec<String>,
+        program: String,
+    },
     /// Wait for the server to answer `/health`.
     WaitHealthy,
 }
@@ -213,7 +223,9 @@ impl Step {
                 OnFailure::Abort => format!("run {}", argv.join(" ")),
                 OnFailure::Warn => format!("run? {}", argv.join(" ")),
                 OnFailure::HttpOnly => format!("run(https) {}", argv.join(" ")),
+                OnFailure::Rollback => format!("run(validate) {}", argv.join(" ")),
             },
+            Step::Precheck { argv, .. } => format!("precheck {}", argv.join(" ")),
             Step::WaitHealthy => "wait healthy".to_string(),
         }
     }
@@ -329,7 +341,11 @@ pub fn build(answers: &Answers, det: &Detected) -> Result<Plan, PlanError> {
         return fail("cli-error-need-root", &[]);
     }
     let service = answers.systemd && det.systemd;
-    let owner = service.then(|| format!("{SERVICE_USER}:{SERVICE_USER}"));
+    // The data belongs to the service user whenever there is one: created
+    // for the service, or left by an earlier installation (`--no-systemd`
+    // as root must not hand existing data over to root).
+    let owner = (service || (root && det.user_exists)).then(|| format!("{SERVICE_USER}:{SERVICE_USER}"));
+    let mut precheck = None;
     let local = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
     let public = |port: u16| SocketAddr::from(([0, 0, 0, 0], port));
 
@@ -380,7 +396,7 @@ pub fn build(answers: &Answers, det: &Detected) -> Result<Plan, PlanError> {
                     };
                     proxy_steps.push(Step::WriteFile {
                         path: site.clone(),
-                        contents: proxy::nginx_site(&domain, port),
+                        contents: proxy::nginx_site(&domain, port, det.ipv6),
                         mode: 0o644,
                     });
                     manifest.proxy_files.push(site.clone());
@@ -389,7 +405,11 @@ pub fn build(answers: &Answers, det: &Detected) -> Result<Plan, PlanError> {
                         proxy_steps.push(Step::Link { target: site, link: link.clone() });
                         manifest.proxy_files.push(link);
                     }
-                    proxy_steps.push(run(&["nginx", "-t"], OnFailure::Abort));
+                    precheck = Some(Step::Precheck {
+                        argv: vec!["nginx".into(), "-t".into()],
+                        program: "nginx".into(),
+                    });
+                    proxy_steps.push(run(&["nginx", "-t"], OnFailure::Rollback));
                     proxy_steps.push(if det.systemd {
                         run(&["systemctl", "reload-or-restart", "nginx"], OnFailure::Abort)
                     } else {
@@ -433,14 +453,18 @@ pub fn build(answers: &Answers, det: &Detected) -> Result<Plan, PlanError> {
                                 OnFailure::Abort,
                             ));
                             proxy_steps.push(run(&["a2ensite", "memex"], OnFailure::Abort));
-                            proxy_steps.push(run(&["apache2ctl", "configtest"], OnFailure::Abort));
+                            proxy_steps.push(run(&["apache2ctl", "configtest"], OnFailure::Rollback));
                         }
                         ApacheFlavor::Rhel => {
-                            proxy_steps.push(run(&["apachectl", "configtest"], OnFailure::Abort));
+                            proxy_steps.push(run(&["apachectl", "configtest"], OnFailure::Rollback));
                             notes.push(Message::new("cli-note-selinux", &[]));
                         }
                     }
                     let control = if flavor == ApacheFlavor::Debian { "apache2ctl" } else { "apachectl" };
+                    precheck = Some(Step::Precheck {
+                        argv: vec![control.into(), "configtest".into()],
+                        program: "Apache".into(),
+                    });
                     proxy_steps.push(reload_apache(service_name, control));
                     manifest.proxy = Some(service_name.into());
                     if want_https && det.certbot {
@@ -543,6 +567,8 @@ pub fn build(answers: &Answers, det: &Detected) -> Result<Plan, PlanError> {
     // service user owns, so that Memex can replace it when updating itself.
     let binary = if root { data_dir.join("bin/memex") } else { det.current_exe.clone() };
 
+    // First of all, before anything is changed.
+    steps.extend(precheck);
     if service && !det.user_exists {
         steps.push(Step::CreateUser);
         manifest.created_user = true;
@@ -591,7 +617,9 @@ pub fn build(answers: &Answers, det: &Detected) -> Result<Plan, PlanError> {
         notes.push(Message::new("cli-note-no-systemd", &[]));
     }
 
-    let serve_command = format!("{} serve --config {}", binary.display(), answers.config_path.display());
+    // As root the command is on the PATH through the symlink, as in the docs.
+    let command = if root { PathBuf::from(LINK_PATH) } else { binary.clone() };
+    let serve_command = format!("{} serve --config {}", command.display(), answers.config_path.display());
     Ok(Plan {
         quick_tunnel: config.tunnel.mode == TunnelMode::Quick,
         config,

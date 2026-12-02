@@ -8,7 +8,7 @@ use crate::ui::Ui;
 use crate::SERVICE_USER;
 use anyhow::{Context, Result};
 use memex_store::Store;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How the installer talks to the person (or to nobody, with `--yes`).
@@ -62,31 +62,79 @@ fn config_text(config: &Config) -> Result<String> {
     ))
 }
 
-/// Writes `contents` to `path`. Returns false when an existing different
-/// file was kept because the user declined.
+/// What [`write_guarded`] did.
+#[derive(Debug, PartialEq)]
+enum Written {
+    /// The file already had this content.
+    Unchanged,
+    /// An existing different file was kept because the user declined.
+    Kept,
+    /// The file did not exist.
+    Created,
+    /// The file replaced a different one. `backup` is the `.memex.bak` copy
+    /// when this call created it.
+    Replaced { previous: Vec<u8>, backup: Option<PathBuf> },
+}
+
+/// Writes `contents` to `path`, asking before replacing a different file and
+/// keeping a copy of it as `<path>.memex.bak`.
 fn write_guarded(
     sys: &dyn System,
     io: &dyn Interact,
     path: &Path,
     contents: &[u8],
     mode: u32,
-) -> Result<bool> {
-    if sys.exists(path) {
-        let existing = sys.read(path).unwrap_or_default();
-        if existing == contents {
-            return Ok(true);
-        }
-        if !io.confirm_overwrite(path) {
-            return Ok(false);
-        }
-        let backup = crate::util::with_suffix(path, ".memex.bak");
-        // Keep the oldest backup: it is the file as it was before Memex.
-        if !sys.exists(&backup) {
-            sys.write(&backup, &existing, mode)?;
-        }
+) -> Result<Written> {
+    if !sys.exists(path) {
+        sys.write(path, contents, mode)?;
+        return Ok(Written::Created);
+    }
+    let previous = sys.read(path).unwrap_or_default();
+    if previous == contents {
+        return Ok(Written::Unchanged);
+    }
+    if !io.confirm_overwrite(path) {
+        return Ok(Written::Kept);
+    }
+    let backup = crate::util::with_suffix(path, ".memex.bak");
+    // Keep the oldest backup: it is the file as it was before Memex.
+    let created = !sys.exists(&backup);
+    if created {
+        sys.write(&backup, &previous, mode)?;
     }
     sys.write(path, contents, mode)?;
-    Ok(true)
+    Ok(Written::Replaced { previous, backup: created.then_some(backup) })
+}
+
+/// How to take back a change made to the reverse-proxy configuration.
+enum Undo {
+    /// Created by this run.
+    Remove(PathBuf),
+    /// Replaced by this run.
+    Restore { path: PathBuf, previous: Vec<u8>, mode: u32, backup: Option<PathBuf> },
+}
+
+/// Puts the reverse-proxy configuration back as it was before this run.
+fn roll_back(plan: &Plan, sys: &dyn System, undo: Vec<Undo>) {
+    let created_site = undo.iter().any(|u| matches!(u, Undo::Remove(_)));
+    if created_site && plan.manifest.proxy.as_deref() == Some("apache2") {
+        // Removes the link `a2ensite` created in sites-enabled.
+        sys.run(&["a2dissite", "memex"]);
+    }
+    for change in undo.into_iter().rev() {
+        // Best effort: the validator's error is what gets reported.
+        match change {
+            Undo::Remove(path) => {
+                let _ = sys.remove(&path);
+            }
+            Undo::Restore { path, previous, mode, backup } => {
+                let _ = sys.write(&path, &previous, mode);
+                if let Some(backup) = backup {
+                    let _ = sys.remove(&backup);
+                }
+            }
+        }
+    }
 }
 
 fn init_data(plan: &Plan, sys: &dyn System) -> Result<Option<String>> {
@@ -132,6 +180,9 @@ pub fn apply(plan: &Plan, sys: &dyn System, io: &dyn Interact, ui: Ui) -> Result
     let mut healthy = None;
     let mut warnings = Vec::new();
     let mut url = None;
+    // Changes to the reverse-proxy configuration, undone if it is rejected.
+    let mut undo: Vec<Undo> = Vec::new();
+    let is_proxy_file = |path: &Path| plan.manifest.proxy_files.iter().any(|f| f == path);
 
     for step in &plan.steps {
         io.progress(&step.line());
@@ -157,22 +208,50 @@ pub fn apply(plan: &Plan, sys: &dyn System, io: &dyn Interact, ui: Ui) -> Result
             }
             Step::Mkdir { path, mode, owner } => {
                 sys.mkdir(path, *mode)?;
+                if path == &config.data_dir {
+                    // Also when it already existed: the data is private.
+                    sys.run_checked(&["chmod", &format!("{mode:04o}"), &path.to_string_lossy()])?;
+                }
                 if let Some(owner) = owner {
                     sys.run_checked(&["chown", owner, &path.to_string_lossy()])?;
                 }
             }
             Step::InstallBinary { from, to } => sys.copy(from, to, 0o755)?,
-            Step::Link { target, link } => sys.symlink(target, link)?,
+            Step::Link { target, link } => {
+                if is_proxy_file(link) && !sys.exists(link) {
+                    undo.push(Undo::Remove(link.clone()));
+                }
+                sys.symlink(target, link)?
+            }
+            Step::Precheck { argv, program } => {
+                let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+                let out = sys.run(&args);
+                if !out.ok() {
+                    let detail =
+                        if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+                    anyhow::bail!(ui.ta(
+                        "cli-error-proxy-config-invalid",
+                        &[("program", program), ("command", &argv.join(" ")), ("detail", detail)]
+                    ));
+                }
+            }
             Step::Download { url, dest } => sys.download(url, dest)?,
             Step::WriteFile { path, contents, mode } => {
-                if !write_guarded(sys, io, path, contents.as_bytes(), *mode)? {
-                    warnings.push(ui.ta("cli-warn-file-kept", &[("path", &path.to_string_lossy())]));
+                match write_guarded(sys, io, path, contents.as_bytes(), *mode)? {
+                    Written::Kept => {
+                        warnings.push(ui.ta("cli-warn-file-kept", &[("path", &path.to_string_lossy())]))
+                    }
+                    Written::Created if is_proxy_file(path) => undo.push(Undo::Remove(path.clone())),
+                    Written::Replaced { previous, backup } if is_proxy_file(path) => {
+                        undo.push(Undo::Restore { path: path.clone(), previous, mode: *mode, backup })
+                    }
+                    _ => {}
                 }
             }
             Step::WriteConfig => {
                 let text = config_text(&config)?;
                 // 0640: the file may hold the tunnel token.
-                if write_guarded(sys, io, &plan.config_path, text.as_bytes(), 0o640)? {
+                if write_guarded(sys, io, &plan.config_path, text.as_bytes(), 0o640)? != Written::Kept {
                     if plan.owner.is_some() {
                         let owner = format!("root:{SERVICE_USER}");
                         sys.run_checked(&["chown", &owner, &plan.config_path.to_string_lossy()])?;
@@ -195,6 +274,13 @@ pub fn apply(plan: &Plan, sys: &dyn System, io: &dyn Interact, ui: Ui) -> Result
                         OnFailure::Abort => {
                             anyhow::bail!(ui
                                 .ta("cli-error-command-failed", &[("command", &command), ("detail", detail)]))
+                        }
+                        OnFailure::Rollback => {
+                            roll_back(plan, sys, std::mem::take(&mut undo));
+                            anyhow::bail!(ui.ta(
+                                "cli-error-proxy-site-rejected",
+                                &[("command", &command), ("detail", detail)]
+                            ))
                         }
                         OnFailure::Warn => warnings.push(
                             ui.ta("cli-warn-command-failed", &[("command", &command), ("detail", &last)]),

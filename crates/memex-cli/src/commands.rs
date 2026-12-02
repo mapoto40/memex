@@ -245,6 +245,9 @@ pub fn summary(ui: Ui, plan: &Plan, outcome: &Outcome) -> String {
         None => {
             lines.push(ui.t("cli-summary-run-manually"));
             lines.push(format!("    {}", plan.serve_command));
+            if plan.owner.is_none() {
+                lines.push(ui.t("cli-summary-no-user"));
+            }
         }
     }
     for note in &plan.notes {

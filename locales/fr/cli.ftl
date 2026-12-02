@@ -66,6 +66,8 @@ cli-warn-command-failed = `{ $command }` a échoué : { $detail }
 cli-warn-https-failed = HTTPS n'a pas pu être configuré (`{ $command }` a échoué : { $detail }). L'instance est accessible en HTTP pour l'instant ; corrige le problème et relance la commande, puis mets public_url en https:// dans la configuration.
 cli-warn-tunnel-url-unknown = Le tunnel n'a pas annoncé son adresse à temps. Lance `memex status` dans un instant pour la voir.
 cli-error-command-failed = `{ $command }` a échoué : { $detail }
+cli-error-proxy-site-rejected = Le serveur web a refusé le site Memex (`{ $command }`) : { $detail } - Le site a été retiré et la configuration du serveur web est revenue à son état précédent. Rien d'autre n'y a été modifié.
+cli-error-proxy-config-invalid = La configuration actuelle de { $program } est déjà invalide (`{ $command }` échoue avant que Memex ne modifie quoi que ce soit) : { $detail } - Corrige-la, puis relance l'installation. Rien n'a été modifié.
 cli-error-need-root = Il faut les droits d'administration : relance avec sudo (ou utilise --no-systemd pour configurer sans service système).
 cli-error-port-invalid = Ce n'est pas un port valide (1 à 65535).
 cli-error-port-needs-root = Le port { $port } ne peut être utilisé qu'avec les droits d'administration : lance avec sudo ou choisis un port au-dessus de 1024.
@@ -96,6 +98,7 @@ cli-summary-healthy = Le serveur est en marche.
 cli-summary-unhealthy = Le serveur ne répond pas encore à { $url }. Vérifie avec `memex status` et `journalctl -u memex`.
 cli-summary-not-started = Le service est activé mais n'a pas été démarré (`systemctl start memex`).
 cli-summary-run-manually = Démarre le serveur avec :
+cli-summary-no-user = Aucun service système ni utilisateur système dédié n'a été créé : le serveur tourne sous le compte de la personne qui le démarre.
 
 ## État
 
@@ -113,7 +116,7 @@ cli-status-access-direct = Accès : direct, écoute sur { $listen }
 cli-status-url = Adresse : { $url }
 cli-status-url-changes = (tunnel rapide : cette adresse change à chaque redémarrage de Memex)
 cli-status-data = Données : { $path } ({ $size })
-cli-status-counts = Utilisateurs : { $users }, cerveaux : { $brains }
+cli-status-counts = Utilisateurs : { $users }, brains : { $brains }
 cli-status-schema = Schéma de la base : version { $version }
 cli-status-no-data = Pas encore de données dans { $path }.
 cli-status-update-mode = Mises à jour : { $mode }
@@ -134,8 +137,8 @@ cli-restore-done = La sauvegarde a été restaurée.
 cli-restore-previous = Les données qui étaient là avant se trouvent dans { $path }. Supprime-les quand tu auras tout vérifié.
 cli-restore-config-kept = La configuration actuelle a été conservée ; celle de la sauvegarde a été enregistrée dans { $path }.
 cli-restore-start-hint = Démarre le serveur pour utiliser les données restaurées.
-cli-reindex-brain = Cerveau { $brain } : { $indexed } notes indexées.
-cli-reindex-report = Cerveau { $brain } : { $added } ajoutés, { $modified } modifiés, { $removed } supprimés sur le disque ; { $indexed } notes indexées.
+cli-reindex-brain = Brain { $brain } : { $indexed } notes indexées.
+cli-reindex-report = Brain { $brain } : { $added } ajoutés, { $modified } modifiés, { $removed } supprimés sur le disque ; { $indexed } notes indexées.
 cli-reindex-done = Terminé.
 
 ## Réinitialisation et clé d'administration
@@ -150,7 +153,7 @@ cli-error-reset-choice = Indique --password-link ou --erase (voir `memex reset -
 cli-error-no-admin = Cette instance n'a aucun administrateur actif. Restaure une sauvegarde, ou efface tout et recommence.
 cli-error-no-such-admin = Aucun administrateur actif n'a l'adresse { $email }.
 cli-error-several-admins = Il existe plusieurs administrateurs : indique --email avec l'une de ces adresses : { $emails }.
-cli-erase-warning = Cette action supprime définitivement tous les cerveaux, comptes et réglages de { $path }.
+cli-erase-warning = Cette action supprime définitivement tous les brains, comptes et réglages de { $path }.
 cli-erase-ask = Vraiment tout effacer ?
 cli-erase-type-word = Tape { $word } (ou l'adresse de l'instance, { $url }) pour confirmer
 cli-erase-done = Tout a été effacé. L'instance est prête à être configurée de nouveau.

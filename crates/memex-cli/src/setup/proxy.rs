@@ -44,8 +44,12 @@ fn nginx_proxy_headers(indent: &str) -> String {
 
 /// nginx site: plain HTTP on port 80 proxying to the local Memex server.
 /// `certbot --nginx` later adds the HTTPS server block to this same file.
-pub fn nginx_site(domain: &str, port: u16) -> String {
+///
+/// The IPv6 `listen` line is only written when the host has IPv6: nginx
+/// refuses to start with it otherwise.
+pub fn nginx_site(domain: &str, port: u16, ipv6: bool) -> String {
     let headers = nginx_proxy_headers("        ");
+    let listen_v6 = if ipv6 { "    listen [::]:80;\n" } else { "" };
     let mut out = format!(
         "\
 # Managed by Memex (`memex install`). Memex asks before overwriting this file
@@ -58,8 +62,7 @@ map $http_upgrade $memex_connection_upgrade {{
 
 server {{
     listen 80;
-    listen [::]:80;
-    server_name {domain};
+{listen_v6}    server_name {domain};
 
     client_max_body_size 64m;
 

@@ -108,6 +108,14 @@ Notes:
   themselves; it only adds its own site.
 - An existing `memex.conf` that differs is never overwritten without asking;
   the previous file is kept as `memex.conf.memex.bak`.
+- The web server's configuration is checked (`nginx -t`, `apache2ctl
+  configtest`) **before** anything is written. If it is already invalid, the
+  installation stops, shows the error and changes nothing: fix it first.
+- It is checked again with the Memex site in place. If the web server rejects
+  it, the site is removed (and the file it replaced, if any, is put back), so
+  your web server is left exactly as it was, and the installation stops.
+- The nginx site only listens on IPv6 (`listen [::]:80`) when the machine
+  has IPv6 enabled.
 - Without certbot the site is written for HTTP and the assistant prints how
   to add HTTPS later: install certbot and its plugin
   (`apt install certbot python3-certbot-nginx` or `python3-certbot-apache`),
@@ -197,10 +205,20 @@ sudo memex install --mode tunnel-named --domain brain.example.com --tunnel-token
 | `--public-url <url>` | Address to announce in IP mode (default: detected address). |
 | `--data-dir <dir>` | Data directory (default `/var/lib/memex`). |
 | `--config <file>` | Configuration file (default `/etc/memex/config.toml`; global flag). |
-| `--no-systemd` | Do not install a service; print the command that starts the server (containers). Works without root on a port above 1024. |
+| `--no-systemd` | Do not install a service; print the command that starts the server (containers). Works without root on a port above 1024. See below. |
 | `--no-start` | Install and enable the service without starting it. |
 | `--lang en\|fr` | Language of the messages (global flag). |
 | `--yes` | Do not ask for confirmation; existing files that differ are backed up and replaced. |
+
+With `--no-systemd` (or on a machine without systemd) no service and no
+`memex` system user are created: the server runs as whoever starts it with
+the printed command (`/usr/local/bin/memex serve --config /etc/memex/config.toml`
+as root), and the data directory (mode 0750) belongs to the user who ran the
+installation. The exception is a machine where a `memex` user already exists
+(from an earlier installation with the service): the data directory and
+everything in it are then given back to `memex`, never left to root, and the
+configuration stays readable by the `memex` group. The summary printed at the
+end says which case applies.
 
 Running `memex install` again on an installed machine is safe: it rewrites
 the configuration (after confirmation), keeps the data, and restarts the
