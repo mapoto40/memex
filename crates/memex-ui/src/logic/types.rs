@@ -619,6 +619,10 @@ pub struct ConsentInfo {
     pub brains: Vec<ConsentBrain>,
     #[serde(default)]
     pub error: Option<ConsentError>,
+    /// With `error`: where to send the user back, when the client can be trusted.
+    #[serde(default)]
+    pub return_url: Option<String>,
+    /// Only in the answer to the decision (POST).
     #[serde(default)]
     pub redirect: Option<String>,
 }
@@ -672,20 +676,31 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(serde_json::from_str::<ServerEvent>(r#"{"type":"resync"}"#).unwrap(), ServerEvent::Resync);
-        assert_eq!(serde_json::from_str::<ServerEvent>(r#"{"type":"brains_changed"}"#).unwrap(), ServerEvent::BrainsChanged);
+        assert_eq!(
+            serde_json::from_str::<ServerEvent>(r#"{"type":"brains_changed"}"#).unwrap(),
+            ServerEvent::BrainsChanged
+        );
         assert_eq!(
             serde_json::from_str::<ServerEvent>(r#"{"type":"public_url","url":"https://x"}"#).unwrap(),
             ServerEvent::PublicUrl { url: "https://x".into() }
         );
-        assert_eq!(serde_json::from_str::<ServerEvent>(r#"{"type":"new_thing","x":1}"#).unwrap(), ServerEvent::Unknown);
+        assert_eq!(
+            serde_json::from_str::<ServerEvent>(r#"{"type":"new_thing","x":1}"#).unwrap(),
+            ServerEvent::Unknown
+        );
     }
 
     #[test]
     fn consent_shapes() {
-        let c: ConsentInfo = serde_json::from_str(r#"{"error":{"code":"invalid_request","message":"bad"}}"#).unwrap();
+        let c: ConsentInfo =
+            serde_json::from_str(r#"{"error":{"code":"invalid_request","message":"bad"}}"#).unwrap();
         assert_eq!(c.error.unwrap().message, "bad");
-        let c: ConsentInfo = serde_json::from_str(r#"{"redirect":"http://x/cb?error=1"}"#).unwrap();
-        assert_eq!(c.redirect.as_deref(), Some("http://x/cb?error=1"));
+        let c: ConsentInfo = serde_json::from_str(r#"{"redirect":"http://x/cb?code=1"}"#).unwrap();
+        assert_eq!(c.redirect.as_deref(), Some("http://x/cb?code=1"));
+        let c: ConsentInfo =
+            serde_json::from_str(r#"{"error":{"code":"invalid_scope","message":"bad"},"return_url":"http://x/cb?error=invalid_scope"}"#).unwrap();
+        assert!(c.error.is_some() && c.redirect.is_none());
+        assert_eq!(c.return_url.as_deref(), Some("http://x/cb?error=invalid_scope"));
         let c: ConsentInfo = serde_json::from_str(
             r#"{"client":{"id":"c","name":"Claude","kind":"dcr","redirect_host":"claude.ai"},"scope":"read write","can_write":true,
                "user":{"name":"M","email":"m@x"},"brains":[{"id":"b","name":"B","slug":"b","root_level":"owner","folders":[{"path":"Clients","level":"editor","partial":false}]}]}"#,

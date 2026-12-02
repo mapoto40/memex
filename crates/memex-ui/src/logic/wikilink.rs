@@ -151,17 +151,26 @@ mod tests {
             r.resolve("Clients/Cabinet Leroux/brief.md", "../Boulangerie Martin/contrat.md").as_deref(),
             Some("Clients/Boulangerie Martin/contrat.md")
         );
-        assert_eq!(r.resolve("Clients/Cabinet Leroux/x.md", "brief").as_deref(), Some("Clients/Cabinet Leroux/brief.md"));
+        assert_eq!(
+            r.resolve("Clients/Cabinet Leroux/x.md", "brief").as_deref(),
+            Some("Clients/Cabinet Leroux/brief.md")
+        );
     }
 
     #[test]
     fn then_from_the_root_then_by_name() {
         let r = resolver();
-        assert_eq!(r.resolve("Clients/Cabinet Leroux/brief.md", "Projets/Site v2").as_deref(), Some("Projets/Site v2.md"));
+        assert_eq!(
+            r.resolve("Clients/Cabinet Leroux/brief.md", "Projets/Site v2").as_deref(),
+            Some("Projets/Site v2.md")
+        );
         assert_eq!(r.resolve("Projets/Site v2.md", "brief").as_deref(), Some("brief.md"));
         // Shortest path wins among several candidates.
         assert_eq!(r.resolve("Projets/Site v2.md", "contrat").as_deref(), Some("Process/deep/er/contrat.md"));
-        assert_eq!(r.resolve("Projets/Site v2.md", "Boulangerie Martin/brief").as_deref(), Some("Clients/Boulangerie Martin/brief.md"));
+        assert_eq!(
+            r.resolve("Projets/Site v2.md", "Boulangerie Martin/brief").as_deref(),
+            Some("Clients/Boulangerie Martin/brief.md")
+        );
         assert_eq!(r.resolve("Projets/Site v2.md", "logo.png").as_deref(), Some("img/logo.png"));
     }
 

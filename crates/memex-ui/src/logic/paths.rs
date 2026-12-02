@@ -141,7 +141,10 @@ mod tests {
 
     #[test]
     fn encodes_per_segment() {
-        assert_eq!(encode_path("Clients/Boulangerie Martin/brief.md"), "Clients/Boulangerie%20Martin/brief.md");
+        assert_eq!(
+            encode_path("Clients/Boulangerie Martin/brief.md"),
+            "Clients/Boulangerie%20Martin/brief.md"
+        );
         assert_eq!(encode_path("a/é?#.md"), "a/%C3%A9%3F%23.md");
         assert_eq!(encode_path(""), "");
         assert_eq!(encode_segment("a/b"), "a%2Fb");

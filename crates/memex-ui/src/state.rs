@@ -177,7 +177,10 @@ pub fn init() -> AppState {
         right_open: RwSignal::new(util::store_get(K_RIGHT).as_deref() != Some("0")),
         explorer_open: RwSignal::new(util::store_get(K_EXPLORER).as_deref() != Some("0")),
         explorer_width: RwSignal::new(
-            util::store_get(K_EXPLORER_W).and_then(|w| w.parse::<f64>().ok()).unwrap_or(232.0).clamp(180.0, 480.0),
+            util::store_get(K_EXPLORER_W)
+                .and_then(|w| w.parse::<f64>().ok())
+                .unwrap_or(232.0)
+                .clamp(180.0, 480.0),
         ),
         public_url: RwSignal::new(String::new()),
         mobile: RwSignal::new(util::media_matches("(max-width: 720px)")),
@@ -237,7 +240,10 @@ impl AppState {
     }
 
     pub fn instance_name(&self) -> String {
-        self.status.with(|s| s.as_ref().map(|s| s.instance_name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| "Memex".into())
+        self.status
+            .with(|s| s.as_ref().map(|s| s.instance_name.clone()))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Memex".into())
     }
 
     /// Called after login, setup, invitation…: stores the user and loads the brains.
@@ -329,7 +335,13 @@ impl AppState {
         self.seq.set(0);
         self.dirty.set(HashSet::new());
         self.tabs.set(util::store_get_json(&brain_key(slug, "tabs")).unwrap_or_default());
-        self.expanded.set(util::store_get_json::<Vec<String>>(&brain_key(slug, "expanded")).unwrap_or_default().into_iter().collect());
+        self.last_note.set(util::store_get(&brain_key(slug, "last")).unwrap_or_default());
+        self.expanded.set(
+            util::store_get_json::<Vec<String>>(&brain_key(slug, "expanded"))
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        );
         let this = *self;
         spawn_local(async move { this.load_tree().await });
     }
@@ -346,6 +358,13 @@ impl AppState {
                 }
                 let entries = tree::with_implied_folders(t.entries);
                 if self.tree.with_untracked(|old| *old != entries) {
+                    // Tabs of files that no longer exist (deleted elsewhere) go away.
+                    let gone =
+                        self.tabs.with_untracked(|t| t.iter().any(|p| !entries.iter().any(|e| e.path == *p)));
+                    if gone {
+                        self.tabs.update(|t| t.retain(|p| entries.iter().any(|e| e.path == *p)));
+                        self.save_tabs();
+                    }
                     self.tree.set(entries);
                 }
                 if self.seq.get_untracked() != t.seq {
@@ -420,8 +439,10 @@ impl AppState {
     }
 
     pub fn expand_to(&self, path: &str) {
-        let missing: Vec<String> =
-            tree::ancestors(path).into_iter().filter(|a| self.expanded.with_untracked(|s| !s.contains(a))).collect();
+        let missing: Vec<String> = tree::ancestors(path)
+            .into_iter()
+            .filter(|a| self.expanded.with_untracked(|s| !s.contains(a)))
+            .collect();
         if !missing.is_empty() {
             self.expanded.update(|set| set.extend(missing));
             self.save_expanded();
@@ -452,6 +473,14 @@ impl AppState {
             }
         });
         self.save_tabs();
+    }
+
+    /// Remembers the note being read (the graph highlights it).
+    pub fn set_last_note(&self, path: &str) {
+        if self.last_note.get_untracked() != path {
+            self.last_note.set(path.to_string());
+            util::store_set(&brain_key(&self.slug.get_untracked(), "last"), path);
+        }
     }
 
     /// Closes a tab; returns the path to show next when it was the active one.
@@ -540,13 +569,25 @@ impl AppState {
 
     // ----- toasts --------------------------------------------------------------------
 
-    pub fn push_toast(&self, kind: ToastKind, text: String, link: Option<(String, String)>, copy: Option<String>) {
+    pub fn push_toast(
+        &self,
+        kind: ToastKind,
+        text: String,
+        link: Option<(String, String)>,
+        copy: Option<String>,
+    ) {
         let id = TOAST_ID.with(|c| {
             c.set(c.get() + 1);
             c.get()
         });
         let sticky = link.is_some() || copy.is_some();
-        let ms = if sticky { 15_000 } else if kind == ToastKind::Error { 7_000 } else { 3_500 };
+        let ms = if sticky {
+            15_000
+        } else if kind == ToastKind::Error {
+            7_000
+        } else {
+            3_500
+        };
         self.toasts.update(|t| {
             // The same message twice in a row is noise.
             t.retain(|x| x.text != text);

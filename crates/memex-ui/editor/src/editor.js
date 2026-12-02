@@ -20,6 +20,7 @@ import {
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
@@ -70,7 +71,7 @@ const baseTheme = (dark) =>
       ".cm-tooltip-autocomplete > ul > li": { padding: "4px 10px" },
       ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--accent-soft)", color: "var(--text)" },
       ".cm-completionDetail": { color: "var(--muted)", fontStyle: "normal", marginLeft: "0.8em" },
-      ".cm-wikilink": { color: "var(--accent)" },
+      ".cm-wikilink": { color: "var(--accent-text)" },
       ".cm-placeholder": { color: "var(--faint)" },
     },
     { dark },
@@ -83,12 +84,13 @@ const highlight = HighlightStyle.define([
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through", color: "var(--muted)" },
-  { tag: [t.link, t.url], color: "var(--accent)" },
+  { tag: [t.link, t.url], color: "var(--accent-text)" },
   { tag: t.monospace, fontFamily: "var(--mono)", fontSize: "0.92em", color: "var(--code)" },
   { tag: [t.processingInstruction, t.meta, t.contentSeparator], color: "var(--faint)" },
   { tag: t.quote, color: "var(--muted)", fontStyle: "italic" },
   { tag: [t.list], color: "var(--text)" },
-  { tag: [t.keyword, t.atom, t.bool], color: "var(--accent)" },
+  { tag: [t.keyword, t.atom, t.bool], color: "var(--accent-text)" },
+  { tag: [t.propertyName, t.definition(t.propertyName)], color: "var(--muted)" },
   { tag: [t.string], color: "var(--ok)" },
   { tag: [t.number], color: "var(--warn)" },
   { tag: t.comment, color: "var(--faint)" },
@@ -171,7 +173,8 @@ export function create(parent, options) {
         highlightSelectionMatches(),
         search({ top: true }),
         EditorView.lineWrapping,
-        markdown({ base: markdownLanguage }),
+        // Notes may start with a YAML front matter block (`---`).
+        yamlFrontmatter({ content: markdown({ base: markdownLanguage }) }),
         syntaxHighlighting(highlight),
         wikiLinks,
         autocompletion({ override: [wikiCompletion], icons: false }),

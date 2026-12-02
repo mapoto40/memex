@@ -119,7 +119,9 @@ fn link_open(ctx: &RenderCtx, wiki: bool, dest: &str) -> (String, &'static str) 
         let (target, heading) = split_heading(dest);
         if target.is_empty() {
             return match heading {
-                Some(h) => (format!("<a class=\"anchor\" href=\"#\" data-heading=\"{}\">", escape(h)), "</a>"),
+                Some(h) => {
+                    (format!("<a class=\"anchor\" href=\"#\" data-heading=\"{}\">", escape(h)), "</a>")
+                }
                 None => ("<span>".into(), "</span>"),
             };
         }
@@ -130,10 +132,15 @@ fn link_open(ctx: &RenderCtx, wiki: bool, dest: &str) -> (String, &'static str) 
     }
     match classify(dest) {
         Dest::External(url) => (
-            format!("<a class=\"external\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">", escape(&url)),
+            format!(
+                "<a class=\"external\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">",
+                escape(&url)
+            ),
             "</a>",
         ),
-        Dest::Anchor(a) => (format!("<a class=\"anchor\" href=\"#\" data-heading=\"{}\">", escape(&a)), "</a>"),
+        Dest::Anchor(a) => {
+            (format!("<a class=\"anchor\" href=\"#\" data-heading=\"{}\">", escape(&a)), "</a>")
+        }
         Dest::Relative(path, heading) => match ctx.resolver.resolve(ctx.note_path, &path) {
             Some(found) => (internal_link(ctx, &found, heading.as_deref()), "</a>"),
             None => (unresolved_link(&path), "</a>"),
@@ -144,11 +151,7 @@ fn link_open(ctx: &RenderCtx, wiki: bool, dest: &str) -> (String, &'static str) 
 
 /// An image or embed, as one HTML fragment.
 fn image(ctx: &RenderCtx, wiki: bool, dest: &str, alt: &str) -> String {
-    let target = if wiki {
-        Dest::Relative(split_heading(dest).0.to_string(), None)
-    } else {
-        classify(dest)
-    };
+    let target = if wiki { Dest::Relative(split_heading(dest).0.to_string(), None) } else { classify(dest) };
     match target {
         Dest::Relative(path, _) => match ctx.resolver.resolve(ctx.note_path, &path) {
             Some(found) => match paths::file_kind(&found) {
@@ -169,11 +172,18 @@ fn image(ctx: &RenderCtx, wiki: bool, dest: &str, alt: &str) -> String {
                 }
                 // Other files and notes are linked, not transcluded.
                 _ => {
-                    let label = if alt.is_empty() || wiki { paths::title_of(&found).to_string() } else { alt.to_string() };
+                    let label = if alt.is_empty() || wiki {
+                        paths::title_of(&found).to_string()
+                    } else {
+                        alt.to_string()
+                    };
                     format!("{}{}</a>", internal_link(ctx, &found, None), escape(&label))
                 }
             },
-            None => format!("<span class=\"missing-embed\">{}</span>", escape(if alt.is_empty() { &path } else { alt })),
+            None => format!(
+                "<span class=\"missing-embed\">{}</span>",
+                escape(if alt.is_empty() { &path } else { alt })
+            ),
         },
         // Remote images are not loaded (privacy, and the CSP forbids it): link to them.
         Dest::External(url) if url.starts_with("http") => format!(
@@ -232,7 +242,10 @@ pub fn render(body: &str, ctx: &RenderCtx) -> String {
                 pending_image = Some((wiki, dest_url.to_string(), String::new(), 0));
             }
             Event::TaskListMarker(checked) => {
-                let mut tag = format!("<input type=\"checkbox\" class=\"task\" data-off=\"{}\"", ctx.offset + range.start);
+                let mut tag = format!(
+                    "<input type=\"checkbox\" class=\"task\" data-off=\"{}\"",
+                    ctx.offset + range.start
+                );
                 if checked {
                     tag.push_str(" checked");
                 }
@@ -268,22 +281,42 @@ pub fn toggle_task(source: &str, offset: usize) -> Option<String> {
     Some(out)
 }
 
+/// Splits a leading `# Title` off the body: returns the title and the offset after it.
+pub fn leading_title(body: &str) -> Option<(String, usize)> {
+    let trimmed_start = body.len() - body.trim_start_matches(['\n', '\r']).len();
+    let rest = &body[trimmed_start..];
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    let line = rest[..line_end].trim_end_matches('\r');
+    let title = line.strip_prefix("# ")?.trim().trim_end_matches('#').trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((title.to_string(), trimmed_start + (line_end + 1).min(rest.len())))
+}
+
 /// First paragraph-ish text of a note, for list previews.
 pub fn excerpt(body: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut in_heading = false;
     let mut in_code = false;
-    for event in Parser::new_ext(body, Options::ENABLE_WIKILINKS | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH) {
+    let body = leading_title(body).map_or(body, |(_, skip)| &body[skip..]);
+    for event in Parser::new_ext(
+        body,
+        Options::ENABLE_WIKILINKS | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH,
+    ) {
         match event {
             Event::Start(Tag::Heading { .. }) => in_heading = true,
             Event::End(TagEnd::Heading(_)) => in_heading = false,
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
             Event::End(TagEnd::CodeBlock) => in_code = false,
             Event::Text(t) | Event::Code(t) if !in_heading && !in_code => out.push_str(&t),
-            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Item) => {
-                if !out.ends_with(' ') && !out.is_empty() {
-                    out.push(' ');
-                }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(TagEnd::Paragraph)
+            | Event::End(TagEnd::Item)
+                if !out.ends_with(' ') && !out.is_empty() =>
+            {
+                out.push(' ');
             }
             _ => {}
         }
@@ -370,7 +403,9 @@ mod tests {
         ] {
             assert_eq!(classify(dest), Dest::Blocked, "{dest}");
         }
-        let html = r("[x](javascript:alert(1)) and [y](data:text/html;base64,AAAA) and [z](<java\tscript:alert(1)>)");
+        let html = r(
+            "[x](javascript:alert(1)) and [y](data:text/html;base64,AAAA) and [z](<java\tscript:alert(1)>)",
+        );
         assert!(!html.contains("href"), "{html}");
         assert!(!html.to_lowercase().contains("javascript:"), "{html}");
         assert!(html.contains("<span class=\"blocked-link\">x</span>"), "{html}");
@@ -412,7 +447,8 @@ mod tests {
 
     #[test]
     fn external_links() {
-        let html = r("[site](https://example.org/a?b=1&c=2) <https://example.org> [mail](mailto:a@example.org)");
+        let html =
+            r("[site](https://example.org/a?b=1&c=2) <https://example.org> [mail](mailto:a@example.org)");
         assert!(html.contains("href=\"https://example.org/a?b=1&amp;c=2\" target=\"_blank\" rel=\"noopener noreferrer nofollow\""), "{html}");
         assert!(html.contains("href=\"mailto:a@example.org\""), "{html}");
         assert_eq!(classify("HTTPS://Example.org"), Dest::External("HTTPS://Example.org".into()));
@@ -426,9 +462,20 @@ mod tests {
             html.contains("<a class=\"internal\" href=\"/b/mon-agence/Clients/Boulangerie%20Martin/contrat.md\" data-path=\"Clients/Boulangerie Martin/contrat.md\">contrat</a>"),
             "{html}"
         );
-        assert!(html.contains("href=\"/b/mon-agence/Projets/Site%20v2.md\" data-path=\"Projets/Site v2.md\">le site</a>"), "{html}");
-        assert!(html.contains("data-path=\"Clients/Boulangerie Martin/contrat.md\" data-heading=\"Clauses\">"), "{html}");
-        assert!(html.contains("<a class=\"internal unresolved\" href=\"#\" data-create=\"inconnu\">inconnu</a>"), "{html}");
+        assert!(
+            html.contains(
+                "href=\"/b/mon-agence/Projets/Site%20v2.md\" data-path=\"Projets/Site v2.md\">le site</a>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-path=\"Clients/Boulangerie Martin/contrat.md\" data-heading=\"Clauses\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<a class=\"internal unresolved\" href=\"#\" data-create=\"inconnu\">inconnu</a>"),
+            "{html}"
+        );
     }
 
     #[test]
@@ -445,7 +492,10 @@ mod tests {
         let html = r("![[logo.png]] ![[logo.png|120]] ![Logo](../../img/logo.png) ![[contrat]] ![[offre.pdf]] ![[nope.png]]");
         assert!(html.contains("<img class=\"embed\" loading=\"lazy\" src=\"/api/v1/brains/mon-agence/files/img/logo.png\" alt=\"logo.png\">"), "{html}");
         assert!(html.contains("alt=\"logo.png\" width=\"120\">"), "{html}");
-        assert!(html.contains("src=\"/api/v1/brains/mon-agence/files/img/logo.png\" alt=\"Logo\">"), "{html}");
+        assert!(
+            html.contains("src=\"/api/v1/brains/mon-agence/files/img/logo.png\" alt=\"Logo\">"),
+            "{html}"
+        );
         assert!(html.contains("data-path=\"Clients/Boulangerie Martin/contrat.md\">contrat</a>"), "{html}");
         assert!(html.contains("data-path=\"docs/offre.pdf\">offre.pdf</a>"), "{html}");
         assert!(html.contains("<span class=\"missing-embed\">nope.png</span>"), "{html}");
@@ -494,8 +544,23 @@ mod tests {
     }
 
     #[test]
+    fn leading_titles() {
+        assert_eq!(leading_title("# Brief — Boulangerie\n\ntext"), Some(("Brief — Boulangerie".into(), 24)));
+        assert_eq!(leading_title("\n\n# Title ##\r\nrest"), Some(("Title".into(), 14)));
+        assert_eq!(leading_title("# Only"), Some(("Only".into(), 6)));
+        assert_eq!(leading_title("text\n# Later"), None);
+        assert_eq!(leading_title("## Sub"), None);
+        assert_eq!(leading_title("#tag"), None);
+        assert_eq!(leading_title("# "), None);
+        assert_eq!(leading_title(""), None);
+    }
+
+    #[test]
     fn excerpts() {
-        assert_eq!(excerpt("# Title\n\nSite vitrine avec **commande** en ligne.\n\n- [ ] x", 100), "Site vitrine avec commande en ligne. x");
+        assert_eq!(
+            excerpt("# Title\n\nSite vitrine avec **commande** en ligne.\n\n- [ ] x", 100),
+            "Site vitrine avec commande en ligne. x"
+        );
         assert_eq!(excerpt("abcdefghij klm", 5), "abcde…");
         assert_eq!(excerpt("<script>x</script>", 50), "");
         assert_eq!(excerpt("", 50), "");

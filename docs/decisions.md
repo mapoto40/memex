@@ -143,3 +143,49 @@ regression tests.
   activity; moving a folder out from under a denied ancestor declassifies
   it (inherent to path-keyed rights — only someone who can write both sides
   can do it).
+
+## Web UI
+
+- **Routes are matched by the app itself** rather than by `leptos_router`'s
+  `<Routes>`: note paths contain arbitrary file names and the consent screen
+  must keep its query string intact across the login step.
+- **The CodeMirror bundle is committed** (`crates/memex-ui/static/editor.js`)
+  so building Memex needs no Node toolchain; `docs/ui.md` explains how to
+  rebuild it.
+- **The reading view never injects note HTML.** Raw HTML in Markdown is
+  escaped; only http(s), mailto and in-brain links are allowed.
+- **PDFs open in a new tab** instead of inline: file responses are sandboxed
+  and cannot be framed, which is what keeps uploaded files from running
+  script on the app's origin.
+- **Presence is inferred from real changes** ("Claude is writing…" appears
+  when another author changed the note in the last minute); there is no
+  separate presence protocol in V0.
+
+## Verification
+
+What was run for real, and what could only be simulated in the build
+environment (no systemd, no Docker, no public DNS, proxied network):
+
+- Real: the whole test suite; the browser suite in English and French; the
+  MCP flow with the official MCP TypeScript SDK; a one-command install in IP
+  mode and behind a real nginx on Ubuntu 24.04 (without systemd); backup;
+  quick-tunnel URL detection with a stand-in `cloudflared`; a static musl
+  release build.
+- Simulated only: the systemd unit and service restarts, certbot, Apache
+  (templates and command sequence tested, not loaded), a real `cloudflared`,
+  real Let's Encrypt issuance, a real signed self-update from GitHub, the
+  release workflow, and connecting the actual Claude apps.
+
+## Open questions for the maintainer
+
+1. Members cannot create brains unless an admin enables it. Keep off by default?
+2. Instance admins can read every brain. Acceptable, or should "private from
+   admins" exist (it would need encryption to be honest)?
+3. The self-update public key is a placeholder: generate the minisign key
+   pair and set the GitHub secrets (see `docs/release.md`) before the first
+   release; until then updates are refused.
+4. The binary lives in `<data_dir>/bin` so the service can update itself.
+   The alternative (root-owned binary, updates only through `memex update`)
+   is safer against a compromised service; which default do you prefer?
+5. Quick tunnels change URL at every restart, which disconnects MCP clients.
+   Is that acceptable for the default tunnel mode, given it needs no account?

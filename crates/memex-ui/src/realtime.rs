@@ -38,7 +38,7 @@ pub fn start_timers() {
             let state = app();
             ticks += 1;
             // Relative times and presence badges age.
-            if ticks % 2 == 0 {
+            if ticks.is_multiple_of(2) {
                 state.now.set(util::now());
                 let cutoff = util::now() - PRESENCE_SECS;
                 if state.presence.with_untracked(|p| p.values().any(|v| v.at < cutoff)) {
@@ -47,7 +47,7 @@ pub fn start_timers() {
             }
             // Polling fallback: every ~15 s while the socket is down.
             let signed_in = matches!(state.session.get_untracked(), Session::SignedIn(_));
-            if ticks % 3 == 0 && signed_in && !state.online.get_untracked() {
+            if ticks.is_multiple_of(3) && signed_in && !state.online.get_untracked() {
                 spawn_local(async move {
                     state.load_tree().await;
                 });

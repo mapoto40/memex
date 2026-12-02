@@ -42,7 +42,8 @@ pub fn split(text: &str) -> (Option<FrontMatter>, usize) {
 
 fn unquote(value: &str) -> String {
     let v = value.trim();
-    let quoted = v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')));
+    let quoted = v.len() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')));
     if quoted {
         v[1..v.len() - 1].to_string()
     } else {
@@ -122,7 +123,8 @@ fn parse(block: &str) -> FrontMatter {
         if !indented {
             if let Some((key, value)) = line.split_once(':') {
                 let key = key.trim();
-                if !key.is_empty() && (value.is_empty() || value.starts_with(' ') || value.starts_with('\t')) {
+                if !key.is_empty() && (value.is_empty() || value.starts_with(' ') || value.starts_with('\t'))
+                {
                     properties.push((unquote(key), parse_value(value)));
                     continue;
                 }
@@ -152,7 +154,10 @@ pub enum Display {
     /// `#tag`
     Tag(String),
     /// `[[target|label]]`
-    Wiki { target: String, label: String },
+    Wiki {
+        target: String,
+        label: String,
+    },
     /// An `http(s)` URL.
     Url(String),
 }
@@ -170,7 +175,8 @@ fn wiki(value: &str) -> Option<Display> {
     Some(Display::Wiki { target: target.to_string(), label: label.to_string() })
 }
 
-const PILL_KEYS: &[&str] = &["status", "statut", "state", "état", "etat", "priority", "priorité", "type", "stage"];
+const PILL_KEYS: &[&str] =
+    &["status", "statut", "state", "état", "etat", "priority", "priorité", "type", "stage"];
 const TAG_KEYS: &[&str] = &["tags", "tag", "keywords", "mots-clés"];
 
 fn display_one(key: &str, value: &str) -> Display {
@@ -257,10 +263,14 @@ mod tests {
     #[test]
     fn html_is_kept_as_plain_text() {
         // Values are data: the view escapes them, the parser must not drop or interpret them.
-        let (fm, _) = split("---\ntitle: <script>alert(1)</script>\nx: [\"<img src=x onerror=alert(1)>\"]\n---\n");
+        let (fm, _) =
+            split("---\ntitle: <script>alert(1)</script>\nx: [\"<img src=x onerror=alert(1)>\"]\n---\n");
         let fm = fm.unwrap();
         assert_eq!(fm.properties[0].1, text("<script>alert(1)</script>"));
-        assert_eq!(display("title", &fm.properties[0].1), vec![Display::Text("<script>alert(1)</script>".into())]);
+        assert_eq!(
+            display("title", &fm.properties[0].1),
+            vec![Display::Text("<script>alert(1)</script>".into())]
+        );
         assert_eq!(fm.properties[1].1, Value::List(vec!["<img src=x onerror=alert(1)>".into()]));
     }
 
@@ -275,9 +285,18 @@ mod tests {
             display("tags", &Value::List(vec!["web".into(), "#ecommerce".into()])),
             vec![Display::Tag("web".into()), Display::Tag("ecommerce".into())]
         );
-        assert_eq!(display("tags", &text("web, ecommerce")), vec![Display::Tag("web".into()), Display::Tag("ecommerce".into())]);
-        assert_eq!(display("site", &text("https://example.org")), vec![Display::Url("https://example.org".into())]);
-        assert_eq!(display("site", &text("javascript:alert(1)")), vec![Display::Text("javascript:alert(1)".into())]);
+        assert_eq!(
+            display("tags", &text("web, ecommerce")),
+            vec![Display::Tag("web".into()), Display::Tag("ecommerce".into())]
+        );
+        assert_eq!(
+            display("site", &text("https://example.org")),
+            vec![Display::Url("https://example.org".into())]
+        );
+        assert_eq!(
+            display("site", &text("javascript:alert(1)")),
+            vec![Display::Text("javascript:alert(1)".into())]
+        );
         assert_eq!(
             display("links", &Value::List(vec!["[[a]]".into(), "b".into()])),
             vec![Display::Wiki { target: "a".into(), label: "a".into() }, Display::Text("b".into())]

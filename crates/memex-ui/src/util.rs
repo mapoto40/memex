@@ -157,8 +157,12 @@ pub fn focus_selector(selector: &str) {
 
 /// Initials for an avatar ("Mattéo Leroy" -> "ML").
 pub fn initials(name: &str) -> String {
-    let mut out: String =
-        name.split_whitespace().filter_map(|w| w.chars().next()).take(2).flat_map(|c| c.to_uppercase()).collect();
+    let mut out: String = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(|c| c.to_uppercase())
+        .collect();
     if out.is_empty() {
         out.push('?');
     }
@@ -167,5 +171,8 @@ pub fn initials(name: &str) -> String {
 
 /// True on Apple platforms (the palette shortcut is shown as ⌘K there).
 pub fn is_mac() -> bool {
-    window().and_then(|w| w.navigator().platform().ok()).map(|p| p.starts_with("Mac") || p.starts_with("iP")).unwrap_or(false)
+    window()
+        .and_then(|w| w.navigator().platform().ok())
+        .map(|p| p.starts_with("Mac") || p.starts_with("iP"))
+        .unwrap_or(false)
 }

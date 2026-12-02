@@ -19,7 +19,11 @@ extern "C" {
     type EditorModule;
 
     #[wasm_bindgen(method, catch)]
-    fn create(this: &EditorModule, parent: &web_sys::Element, options: &JsValue) -> Result<EditorHandle, JsValue>;
+    fn create(
+        this: &EditorModule,
+        parent: &web_sys::Element,
+        options: &JsValue,
+    ) -> Result<EditorHandle, JsValue>;
 
     type EditorHandle;
 
@@ -107,7 +111,8 @@ pub fn Editor(
                 }
             });
             let on_save_js = Closure::<dyn FnMut()>::new(move || on_save.run(()));
-            let on_open_js = Closure::<dyn FnMut(String)>::new(move |target: String| on_open_link.run(target));
+            let on_open_js =
+                Closure::<dyn FnMut(String)>::new(move |target: String| on_open_link.run(target));
             let options = js_sys::Object::new();
             set(&options, "doc", &JsValue::from_str(&text.get_untracked()));
             set(&options, "theme", &JsValue::from_str(state.theme.get_untracked().as_str()));
@@ -120,7 +125,12 @@ pub fn Editor(
             match module.create(element, &options) {
                 Ok(handle) => {
                     handle.focus();
-                    live.set_value(Some(Live { handle, _on_change: on_change_js, _on_save: on_save_js, _on_open: on_open_js }));
+                    live.set_value(Some(Live {
+                        handle,
+                        _on_change: on_change_js,
+                        _on_save: on_save_js,
+                        _on_open: on_open_js,
+                    }));
                     ready.set(true);
                 }
                 Err(_) => fallback.set(true),

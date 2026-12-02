@@ -20,17 +20,18 @@ pub struct Sim {
     pub pinned: Option<usize>,
 }
 
-const REPULSION: f32 = 1800.0;
+const REPULSION: f32 = 1100.0;
 const SPRING: f32 = 0.045;
-const REST: f32 = 60.0;
-const GRAVITY: f32 = 0.012;
+const REST: f32 = 46.0;
+const GRAVITY: f32 = 0.055;
 const DAMPING: f32 = 0.82;
 const MAX_SPEED: f32 = 40.0;
 
 impl Sim {
     /// Nodes start on a sunflower spiral: deterministic and already spread out.
     pub fn new(nodes: usize, edges: Vec<(usize, usize)>) -> Sim {
-        let edges: Vec<(usize, usize)> = edges.into_iter().filter(|(a, b)| a != b && *a < nodes && *b < nodes).collect();
+        let edges: Vec<(usize, usize)> =
+            edges.into_iter().filter(|(a, b)| a != b && *a < nodes && *b < nodes).collect();
         let mut degree = vec![0.0f32; nodes];
         for (a, b) in &edges {
             degree[*a] += 1.0;

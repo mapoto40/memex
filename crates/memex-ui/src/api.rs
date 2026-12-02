@@ -23,7 +23,12 @@ pub struct ApiError {
 
 impl ApiError {
     fn network() -> ApiError {
-        ApiError { status: 0, kind: "network".into(), code: "error-network".into(), message: "Network error".into() }
+        ApiError {
+            status: 0,
+            kind: "network".into(),
+            code: "error-network".into(),
+            message: "Network error".into(),
+        }
     }
 
     pub fn is_unauthorized(&self) -> bool {
@@ -140,7 +145,11 @@ async fn send_raw<B: Serialize>(method: &str, path: &str, body: Option<&B>) -> R
 }
 
 /// Sends JSON and parses a JSON answer.
-pub async fn send<B: Serialize, T: DeserializeOwned>(method: &str, path: &str, body: &B) -> Result<T, ApiError> {
+pub async fn send<B: Serialize, T: DeserializeOwned>(
+    method: &str,
+    path: &str,
+    body: &B,
+) -> Result<T, ApiError> {
     parse(send_raw(method, path, Some(body)).await?).await
 }
 
@@ -207,7 +216,11 @@ pub async fn write_text(brain: &str, path: &str, text: &str, query: &str) -> Res
 
 /// Plain GET outside `/api/v1` (the health probe).
 pub async fn get_absolute<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
-    let res = Request::get(path).cache(web_sys::RequestCache::NoStore).send().await.map_err(|_| ApiError::network())?;
+    let res = Request::get(path)
+        .cache(web_sys::RequestCache::NoStore)
+        .send()
+        .await
+        .map_err(|_| ApiError::network())?;
     if !res.ok() {
         return Err(fail(res).await);
     }

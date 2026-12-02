@@ -73,7 +73,12 @@ pub fn ShareDialog(path: String) -> impl IntoView {
     };
 
     let remove = move |user_id: String| {
-        let url = format!("{}?path={}&user_id={}", base.get_value(), util::encode_query(&path.get_value()), util::encode_query(&user_id));
+        let url = format!(
+            "{}?path={}&user_id={}",
+            base.get_value(),
+            util::encode_query(&path.get_value()),
+            util::encode_query(&user_id)
+        );
         spawn_local(async move {
             match api::delete(&url).await {
                 Ok(()) => {

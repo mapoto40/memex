@@ -1,7 +1,6 @@
 //! The right column: backlinks, history, connected AIs, recent activity.
 
 use crate::api;
-use crate::components::icons::icon;
 use crate::i18n::{relative_time, t, ta, tr};
 use crate::logic::paths;
 use crate::logic::types::*;
@@ -16,7 +15,7 @@ fn brain_api(rest: &str) -> String {
 
 /// "active" when the client was used in the last five minutes.
 pub fn ai_is_active(a: &Authorization, now: i64) -> bool {
-    a.last_used.map(|t| now - t < 300).unwrap_or(false)
+    a.last_used.map(|t| t > 0 && now - t < 300).unwrap_or(false)
 }
 
 #[component]
@@ -110,13 +109,16 @@ pub fn HistoryCard(#[prop(into)] path: Signal<String>) -> impl IntoView {
         }
         spawn_local(async move {
             // A 404 (path moved away, not ours to see) is simply an empty history.
-            let res = api::get::<Changes>(&brain_api(&format!("/history/{}?limit=50", paths::encode_path(&p)))).await;
+            let res =
+                api::get::<Changes>(&brain_api(&format!("/history/{}?limit=50", paths::encode_path(&p))))
+                    .await;
             if path.try_get_untracked().as_deref() == Some(p.as_str()) {
                 history.set(Some(res.map(|c| c.changes).unwrap_or_default()));
             }
         });
     });
-    let shown_version = move || util::query_param(&state.route.get().1, "v").and_then(|v| v.parse::<i64>().ok());
+    let shown_version =
+        move || util::query_param(&state.route.get().1, "v").and_then(|v| v.parse::<i64>().ok());
     view! {
         <section class="info-card card" aria-label=tr("ui-history")>
             <h3 class="info-title">{tr("ui-history")}</h3>
@@ -171,8 +173,13 @@ pub fn AisCard() -> impl IntoView {
     let state = app();
     let list = RwSignal::new(None::<Vec<Authorization>>);
     let minute = Memo::new(move |_| state.now.get() / 60);
+    // Refetched every minute, and when an AI has just changed something.
+    let ai_changes = Memo::new(move |_| {
+        state.presence.with(|p| p.values().filter(|v| v.ai).map(|v| v.at).max().unwrap_or(0))
+    });
     Effect::new(move |_| {
         minute.track();
+        ai_changes.track();
         state.auth_rev.track();
         spawn_local(async move {
             if let Ok(res) = api::get::<Authorizations>("/me/authorizations").await {
@@ -205,7 +212,7 @@ pub fn AisCard() -> impl IntoView {
                                         if active {
                                             t("ui-ai-active")
                                         } else {
-                                            match last {
+                                            match last.filter(|at| *at > 0) {
                                                 Some(at) => relative_time(state.now.get().max(at), at),
                                                 None => t("ui-ai-never"),
                                             }
@@ -278,4 +285,3 @@ pub fn icon_for_path(path: &str) -> &'static str {
         _ => "file",
     }
 }
-

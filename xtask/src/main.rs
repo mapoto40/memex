@@ -18,7 +18,10 @@ type Result<T> = std::result::Result<T, String>;
 const WASM_BINDGEN_VERSION: &str = "0.2.130";
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn main() -> ExitCode {
@@ -187,7 +190,10 @@ mod tests {
         fs::write(&file, r#"<link href="/app.css"><script src="/boot.js"></script> './app.css'"#).unwrap();
         stamp(&file, &[("app.css", "abc".into()), ("boot.js", "def".into())]).unwrap();
         let out = fs::read_to_string(&file).unwrap();
-        assert_eq!(out, r#"<link href="/app.css?v=abc"><script src="/boot.js?v=def"></script> './app.css?v=abc'"#);
+        assert_eq!(
+            out,
+            r#"<link href="/app.css?v=abc"><script src="/boot.js?v=def"></script> './app.css?v=abc'"#
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

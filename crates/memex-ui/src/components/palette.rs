@@ -40,7 +40,15 @@ struct Item {
 }
 
 fn command(icon: &'static str, label: String, action: Action) -> Item {
-    Item { section: "ui-palette-commands", icon, label, marks: Vec::new(), detail: String::new(), snippet: None, action }
+    Item {
+        section: "ui-palette-commands",
+        icon,
+        label,
+        marks: Vec::new(),
+        detail: String::new(),
+        snippet: None,
+        action,
+    }
 }
 
 fn commands(state: AppState) -> Vec<Item> {
@@ -55,18 +63,30 @@ fn commands(state: AppState) -> Vec<Item> {
         }
         out.push(command("graph", t("ui-open-graph"), Action::Go(format!("{}/graph", url_for(&slug, "")))));
         out.push(command("search", t("ui-open-search"), Action::Go("/search".into())));
-        out.push(command("history", t("ui-activity"), Action::Go(format!("{}?view=activity", url_for(&slug, "")))));
+        out.push(command(
+            "history",
+            t("ui-activity"),
+            Action::Go(format!("{}?view=activity", url_for(&slug, ""))),
+        ));
     }
     out.push(command("eye", t("ui-toggle-edit"), Action::EditMode));
     out.push(command("sun", t("ui-toggle-theme"), Action::Theme));
     for (code, name) in memex_i18n::LANGS {
         if *code != i18n::locale_untracked() {
-            out.push(command("globe", ta("ui-switch-language", &[("language", name)]), Action::Language(code)));
+            out.push(command(
+                "globe",
+                ta("ui-switch-language", &[("language", name)]),
+                Action::Language(code),
+            ));
         }
     }
     for b in state.brains.get_untracked() {
         if b.slug != slug {
-            out.push(command("brain", ta("ui-switch-to-brain", &[("brain", &b.name)]), Action::Go(url_for(&b.slug, ""))));
+            out.push(command(
+                "brain",
+                ta("ui-switch-to-brain", &[("brain", &b.name)]),
+                Action::Go(url_for(&b.slug, "")),
+            ));
         }
     }
     if state.me_untracked().map(|m| m.can_create_brain).unwrap_or(false) {
@@ -148,7 +168,11 @@ pub fn Palette() -> impl IntoView {
             move || {
                 let slug = state.slug.get_untracked();
                 spawn_local(async move {
-                    let url = format!("/brains/{}/search?q={}&limit=8", paths::encode_segment(&slug), util::encode_query(&text));
+                    let url = format!(
+                        "/brains/{}/search?q={}&limit=8",
+                        paths::encode_segment(&slug),
+                        util::encode_query(&text)
+                    );
                     let res = api::get::<SearchHits>(&url).await;
                     if query.try_get_untracked().map(|q| q.trim() == text).unwrap_or(false) {
                         hits.set(res.map(|h| h.hits).unwrap_or_default());
@@ -171,13 +195,15 @@ pub fn Palette() -> impl IntoView {
             None => (false, q),
         };
         if !commands_only {
-            let files: Vec<String> = state.tree.with(|t| t.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect());
+            let files: Vec<String> =
+                state.tree.with(|t| t.iter().filter(|e| !e.is_dir).map(|e| e.path.clone()).collect());
             let ranked: Vec<(String, Vec<usize>)> = if needle.is_empty() {
                 // Nothing typed yet: the open tabs, then the most recent notes.
-                let mut recent: Vec<String> = state.tabs.get_untracked().into_iter().rev().filter(|p| files.contains(p)).collect();
-                let more: Vec<String> = state
-                    .tree
-                    .with(|t| crate::logic::tree::recent(t, "", 6).into_iter().map(|e| e.path.clone()).collect());
+                let mut recent: Vec<String> =
+                    state.tabs.get_untracked().into_iter().rev().filter(|p| files.contains(p)).collect();
+                let more: Vec<String> = state.tree.with(|t| {
+                    crate::logic::tree::recent(t, "", 6).into_iter().map(|e| e.path.clone()).collect()
+                });
                 for p in more {
                     if !recent.contains(&p) {
                         recent.push(p);
@@ -185,7 +211,10 @@ pub fn Palette() -> impl IntoView {
                 }
                 recent.into_iter().take(6).map(|p| (p, Vec::new())).collect()
             } else {
-                fuzzy::rank(needle, files.iter().map(String::as_str), 8).into_iter().map(|(p, pos)| (p.to_string(), pos)).collect()
+                fuzzy::rank(needle, files.iter().map(String::as_str), 8)
+                    .into_iter()
+                    .map(|(p, pos)| (p.to_string(), pos))
+                    .collect()
             };
             for (path, positions) in ranked {
                 let dir = paths::parent(&path).to_string();
@@ -207,7 +236,11 @@ pub fn Palette() -> impl IntoView {
                 out.push(Item {
                     section: "ui-palette-search",
                     icon: "search",
-                    label: if h.title.is_empty() { paths::title_of(&h.path).to_string() } else { h.title.clone() },
+                    label: if h.title.is_empty() {
+                        paths::title_of(&h.path).to_string()
+                    } else {
+                        h.title.clone()
+                    },
                     marks: Vec::new(),
                     detail: paths::parent(&h.path).to_string(),
                     snippet: Some(h.snippet.clone()),
@@ -217,7 +250,11 @@ pub fn Palette() -> impl IntoView {
         }
         i18n::locale();
         let lower = needle.to_lowercase();
-        out.extend(commands(state).into_iter().filter(|c| lower.is_empty() || c.label.to_lowercase().contains(&lower)));
+        out.extend(
+            commands(state)
+                .into_iter()
+                .filter(|c| lower.is_empty() || c.label.to_lowercase().contains(&lower)),
+        );
         out
     });
 
@@ -235,7 +272,9 @@ pub fn Palette() -> impl IntoView {
     let scroll_to_selected = move || {
         util::set_timeout(
             || {
-                if let Some(el) = util::document().and_then(|d| d.query_selector(".palette-item.sel").ok().flatten()) {
+                if let Some(el) =
+                    util::document().and_then(|d| d.query_selector(".palette-item.sel").ok().flatten())
+                {
                     let opts = web_sys::ScrollIntoViewOptions::new();
                     opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
                     el.scroll_into_view_with_scroll_into_view_options(&opts);
@@ -274,6 +313,13 @@ pub fn Palette() -> impl IntoView {
     };
 
     util::set_timeout(|| util::focus_selector(".palette-input input"), 20);
+    // Esc closes even when the focus is not in the input.
+    let esc = window_event_listener(leptos::ev::keydown, move |e| {
+        if e.key() == "Escape" {
+            state.palette.set(false);
+        }
+    });
+    on_cleanup(move || esc.remove());
 
     view! {
         <div class="overlay" on:mousedown=move |e| {

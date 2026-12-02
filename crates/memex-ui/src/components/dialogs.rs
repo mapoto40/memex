@@ -78,7 +78,9 @@ fn NewEntry(dir: String, folder: bool) -> impl IntoView {
         spawn_local(async move {
             let result = if folder {
                 let path = paths::join(&dir, typed.trim());
-                api::exec("POST", &brain_api(&slug, "/folders"), Some(&json!({ "path": path }))).await.map(|_| path)
+                api::exec("POST", &brain_api(&slug, "/folders"), Some(&json!({ "path": path })))
+                    .await
+                    .map(|_| path)
             } else {
                 let path = paths::join(&dir, &paths::note_file_name(&typed));
                 api::write_text(&slug, &path, "", "mode=create").await.map(|_| path)
@@ -135,8 +137,10 @@ async fn do_move(from: String, to: String) -> Result<(), api::ApiError> {
 #[component]
 fn Rename(path: String) -> impl IntoView {
     let state = app();
-    let is_note = !state.entry_untracked(&path).map(|e| e.is_dir).unwrap_or(false) && paths::is_markdown(&path);
-    let shown = if is_note { paths::title_of(&path).to_string() } else { paths::file_name(&path).to_string() };
+    let is_note =
+        !state.entry_untracked(&path).map(|e| e.is_dir).unwrap_or(false) && paths::is_markdown(&path);
+    let shown =
+        if is_note { paths::title_of(&path).to_string() } else { paths::file_name(&path).to_string() };
     let name = RwSignal::new(shown);
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);

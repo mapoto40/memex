@@ -50,7 +50,8 @@ pub fn move_into(state: AppState, from: String, dir: String) {
     let slug = state.slug.get_untracked();
     spawn_local(async move {
         let body = serde_json::json!({ "from": from, "to": to });
-        match api::exec("POST", &format!("/brains/{}/move", paths::encode_segment(&slug)), Some(&body)).await {
+        match api::exec("POST", &format!("/brains/{}/move", paths::encode_segment(&slug)), Some(&body)).await
+        {
             Ok(()) => {
                 let active = crate::pages::shell::active_path_untracked();
                 state.path_moved(&from, &to);
@@ -98,7 +99,8 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
     let drop_target = RwSignal::new(None::<String>);
     let dragging_resize = RwSignal::new(false);
 
-    let rows = Memo::new(move |_| state.tree.with(|entries| state.expanded.with(|ex| tree::rows(entries, ex))));
+    let rows =
+        Memo::new(move |_| state.tree.with(|entries| state.expanded.with(|ex| tree::rows(entries, ex))));
 
     // Reveal the open note in the tree.
     Effect::new(move |_| {
@@ -246,8 +248,7 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
                 class:drop=move || is_dir && drop_target.get().as_deref() == Some(path.get_value().as_str())
                 href=href
                 role="treeitem"
-                aria-level=row.depth + 1
-                aria-expanded=is_dir.then(|| if row.expanded { "true" } else { "false" })
+                aria-expanded=is_dir.then_some(if row.expanded { "true" } else { "false" })
                 aria-selected=move || if active.get() == path.get_value() { "true" } else { "false" }
                 tabindex=move || {
                     let f = focused.get();
@@ -258,6 +259,7 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
                 data-path=row.path.clone()
                 style=pad
                 draggable=if can_write { "true" } else { "false" }
+                {..aria_level(row.depth + 1)}
                 on:click=move |e| {
                     focused.set(path.get_value());
                     if is_dir {
@@ -387,7 +389,7 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
                 on:drop=move |e| on_drop(e, String::new())
             >
                 <Show
-                    when=move || state.tree_ready()
+                    when=move || state.tree_ready() || (state.brains_loaded.get() && state.brains.with(|b| b.is_empty()))
                     fallback=|| view! { <div style="padding:8px 6px"><crate::components::ui::Skeleton lines=5 /></div> }
                 >
                     {move || {
@@ -423,6 +425,11 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
             ></div>
         </aside>
     }
+}
+
+/// `aria-level` is missing from the typed attributes of the view macro.
+fn aria_level(level: usize) -> impl leptos::attr::Attribute {
+    leptos::attr::custom::custom_attribute("aria-level", level.to_string())
 }
 
 /// Lets other components open the file picker of the explorer.
@@ -480,7 +487,11 @@ pub fn TreeMenu() -> impl IntoView {
         let menu = state.menu.get()?;
         let path = menu.path.clone();
         let is_root = path.is_empty();
-        let level = if menu.is_dir { state.dir_level(&path) } else { state.entry(&path).map(|e| e.level).unwrap_or_default() };
+        let level = if menu.is_dir {
+            state.dir_level(&path)
+        } else {
+            state.entry(&path).map(|e| e.level).unwrap_or_default()
+        };
         let write = level.can_write();
         let owner = level >= Level::Owner;
         let (x, y) = clamp_position(menu.x, menu.y, 210, if menu.is_dir { 300 } else { 250 });

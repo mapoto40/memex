@@ -61,7 +61,11 @@ pub fn score(query: &str, candidate: &str) -> Option<(i32, Vec<usize>)> {
 }
 
 /// Ranks `candidates`, best first; at most `limit` results.
-pub fn rank<'a>(query: &str, candidates: impl IntoIterator<Item = &'a str>, limit: usize) -> Vec<(&'a str, Vec<usize>)> {
+pub fn rank<'a>(
+    query: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    limit: usize,
+) -> Vec<(&'a str, Vec<usize>)> {
     let mut hits: Vec<(i32, &'a str, Vec<usize>)> =
         candidates.into_iter().filter_map(|c| score(query, c).map(|(s, pos)| (s, c, pos))).collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())).then_with(|| a.1.cmp(b.1)));
@@ -90,7 +94,8 @@ mod tests {
 
     #[test]
     fn file_name_beats_folder() {
-        let ranked = rank("brief", ["brief-notes/other.md", "Clients/Boulangerie/brief.md", "x/brief.md"], 10);
+        let ranked =
+            rank("brief", ["brief-notes/other.md", "Clients/Boulangerie/brief.md", "x/brief.md"], 10);
         assert_eq!(ranked[0].0, "x/brief.md");
         assert_eq!(ranked[1].0, "Clients/Boulangerie/brief.md");
     }

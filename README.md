@@ -22,7 +22,7 @@ of a user, with exactly that user's rights — never more.
 > invitations are in place. The desktop app with offline sync is next (the
 > sync protocol it will use already ships and is tested).
 
-![Memex web UI](docs/screenshots/workspace.png)
+![Memex web UI](docs/screenshots/note.png)
 
 ## Install
 

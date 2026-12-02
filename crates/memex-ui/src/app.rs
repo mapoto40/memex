@@ -24,8 +24,13 @@ pub enum Page {
     Consent,
     Root,
     /// A note or a folder of a brain (`path` is decoded; empty for the root).
-    Brain { slug: String, path: String },
-    Graph { slug: String },
+    Brain {
+        slug: String,
+        path: String,
+    },
+    Graph {
+        slug: String,
+    },
     GraphOfLast,
     Search,
     Settings(String),
@@ -46,7 +51,9 @@ impl Page {
             "oauth" => Page::Consent,
             "search" => Page::Search,
             "graph" => Page::GraphOfLast,
-            "settings" => Page::Settings(if seg(1).is_empty() { "profile".into() } else { seg(1).to_string() }),
+            "settings" => {
+                Page::Settings(if seg(1).is_empty() { "profile".into() } else { seg(1).to_string() })
+            }
             "admin" => Page::Admin(if seg(1).is_empty() { "members".into() } else { seg(1).to_string() }),
             "b" if segments.len() >= 2 => {
                 let slug = segments[1].clone();
@@ -130,12 +137,12 @@ fn Routed() -> impl IntoView {
         navigate(to, NavigateOptions { replace, scroll: false, ..Default::default() });
     }));
 
-    // The router decodes paths loosely: read the raw URL from the browser.
+    install_link_handler();
+
+    // The router keeps the path as the browser normalises it (percent-encoded).
     let location = use_location();
     Effect::new(move |_| {
-        location.pathname.track();
-        location.search.track();
-        let now = (util::location_path(), util::location_search());
+        let now = (location.pathname.get(), location.search.get().trim_start_matches('?').to_string());
         if state.route.get_untracked() != now {
             state.route.set(now);
         }
@@ -157,18 +164,24 @@ fn Routed() -> impl IntoView {
         if state.session.get() == Session::SignedOut && page.needs_session() {
             let (path, search) = state.route.get_untracked();
             let here = if search.is_empty() { path } else { format!("{path}?{search}") };
-            let target = if here == "/" { "/login".to_string() } else { format!("/login?next={}", util::encode_query(&here)) };
+            let target = if here == "/" {
+                "/login".to_string()
+            } else {
+                format!("/login?next={}", util::encode_query(&here))
+            };
             state::nav_replace(&target);
         }
     });
 
     // Ctrl/Cmd+K opens the command palette anywhere in the app.
     let on_key = window_event_listener(ev::keydown, move |e| {
-        if (e.ctrl_key() || e.meta_key()) && !e.alt_key() && e.key().eq_ignore_ascii_case("k") {
-            if matches!(state.session.get_untracked(), Session::SignedIn(_)) && page.get_untracked().in_shell() {
-                e.prevent_default();
-                state.palette.update(|open| *open = !*open);
-            }
+        let shortcut = (e.ctrl_key() || e.meta_key()) && !e.alt_key() && e.key().eq_ignore_ascii_case("k");
+        if shortcut
+            && matches!(state.session.get_untracked(), Session::SignedIn(_))
+            && page.get_untracked().in_shell()
+        {
+            e.prevent_default();
+            state.palette.update(|open| *open = !*open);
         }
     });
     on_cleanup(move || on_key.remove());
@@ -192,6 +205,55 @@ fn Routed() -> impl IntoView {
         Area::Shell if signed_in.get() => view! { <pages::shell::Shell /> }.into_any(),
         _ => view! { <BootScreen /> }.into_any(),
     }
+}
+
+/// Client-side navigation for plain `<a href>` links to our own pages.
+///
+/// The router only finishes link navigations (updates the address bar) when
+/// its `<Routes>` component is used; this app matches routes itself, so it
+/// also handles link clicks itself and goes through `use_navigate`. The
+/// listener sits on `document`, before the router's own on `window`.
+fn install_link_handler() {
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsCast;
+    let Some(document) = util::document() else { return };
+    let handler = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
+        if ev.default_prevented()
+            || ev.button() != 0
+            || ev.meta_key()
+            || ev.ctrl_key()
+            || ev.shift_key()
+            || ev.alt_key()
+        {
+            return;
+        }
+        let anchor = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|el| el.closest("a[href]").ok().flatten())
+            .and_then(|el| el.dyn_into::<web_sys::HtmlAnchorElement>().ok());
+        let Some(a) = anchor else { return };
+        let rel = a.get_attribute("rel").unwrap_or_default();
+        if !a.target().is_empty()
+            || a.has_attribute("download")
+            || rel.split_whitespace().any(|r| r == "external")
+        {
+            return;
+        }
+        if a.origin() != util::origin() {
+            return;
+        }
+        let raw = a.get_attribute("href").unwrap_or_default();
+        if raw.starts_with('#') {
+            // In-page anchors are handled by whoever rendered them.
+            ev.prevent_default();
+            return;
+        }
+        ev.prevent_default();
+        state::nav(&format!("{}{}{}", a.pathname(), a.search(), a.hash()));
+    });
+    let _ = document.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
+    handler.forget();
 }
 
 /// Shown while the session is being checked: same frame as the app, no content.

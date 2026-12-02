@@ -87,7 +87,11 @@ pub fn rows(entries: &[TreeEntry], expanded: &HashSet<String>) -> Vec<Row> {
             let open = e.is_dir && expanded.contains(&e.path);
             out.push(Row {
                 path: e.path.clone(),
-                name: if e.is_dir { paths::file_name(&e.path).to_string() } else { paths::title_of(&e.path).to_string() },
+                name: if e.is_dir {
+                    paths::file_name(&e.path).to_string()
+                } else {
+                    paths::title_of(&e.path).to_string()
+                },
                 is_dir: e.is_dir,
                 depth,
                 level: e.level,
@@ -125,8 +129,10 @@ pub fn ancestors(path: &str) -> Vec<String> {
 
 /// The most recently changed notes inside `dir`, newest first.
 pub fn recent<'a>(entries: &'a [TreeEntry], dir: &str, limit: usize) -> Vec<&'a TreeEntry> {
-    let mut list: Vec<&TreeEntry> =
-        entries.iter().filter(|e| !e.is_dir && paths::is_markdown(&e.path) && paths::is_within(&e.path, dir)).collect();
+    let mut list: Vec<&TreeEntry> = entries
+        .iter()
+        .filter(|e| !e.is_dir && paths::is_markdown(&e.path) && paths::is_within(&e.path, dir))
+        .collect();
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.path.cmp(&b.path)));
     list.truncate(limit);
     list
@@ -134,8 +140,11 @@ pub fn recent<'a>(entries: &'a [TreeEntry], dir: &str, limit: usize) -> Vec<&'a 
 
 /// A name that does not exist yet in `dir`: `Untitled.md`, `Untitled 2.md`, …
 pub fn free_name(entries: &[TreeEntry], dir: &str, base: &str, ext: &str) -> String {
-    let taken: HashSet<String> =
-        entries.iter().filter(|e| paths::parent(&e.path) == dir).map(|e| paths::file_name(&e.path).to_lowercase()).collect();
+    let taken: HashSet<String> = entries
+        .iter()
+        .filter(|e| paths::parent(&e.path) == dir)
+        .map(|e| paths::file_name(&e.path).to_lowercase())
+        .collect();
     let mut n = 1;
     loop {
         let name = if n == 1 { format!("{base}{ext}") } else { format!("{base} {n}{ext}") };
@@ -180,7 +189,8 @@ mod tests {
 
     #[test]
     fn expanding_shows_children_with_depth() {
-        let expanded: HashSet<String> = ["Clients".to_string(), "Clients/Boulangerie Martin".to_string()].into();
+        let expanded: HashSet<String> =
+            ["Clients".to_string(), "Clients/Boulangerie Martin".to_string()].into();
         let rows = rows(&sample(), &expanded);
         let shape: Vec<(usize, &str)> = rows.iter().map(|r| (r.depth, r.name.as_str())).collect();
         assert_eq!(
@@ -218,10 +228,10 @@ mod tests {
         assert_eq!(ancestors("a/b/c.md"), ["a", "a/b"]);
         assert!(ancestors("c.md").is_empty());
         let s = sample();
-        assert_eq!(list_dir(&s, "Clients").iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), [
-            "Clients/Boulangerie Martin",
-            "Clients/zeta.md"
-        ]);
+        assert_eq!(
+            list_dir(&s, "Clients").iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            ["Clients/Boulangerie Martin", "Clients/zeta.md"]
+        );
         assert_eq!(free_name(&s, "", "alpha", ".md"), "alpha 2.md");
         assert_eq!(free_name(&s, "", "ZOO", ".md"), "ZOO 2.md");
         assert_eq!(free_name(&s, "Clients", "Untitled", ".md"), "Untitled.md");
@@ -236,6 +246,13 @@ mod tests {
         let r: Vec<&str> = recent(&s, "", 2).iter().map(|e| e.path.as_str()).collect();
         assert_eq!(r, ["Zoo.md", "alpha.md"]);
         let r: Vec<&str> = recent(&s, "Clients", 10).iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(r, ["Clients/zeta.md", "Clients/Boulangerie Martin/contrat.md", "Clients/Boulangerie Martin/brief.md"]);
+        assert_eq!(
+            r,
+            [
+                "Clients/zeta.md",
+                "Clients/Boulangerie Martin/contrat.md",
+                "Clients/Boulangerie Martin/brief.md"
+            ]
+        );
     }
 }

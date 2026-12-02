@@ -60,7 +60,9 @@ pub fn Shell() -> impl IntoView {
                 let pick = last.or_else(|| brains.first().map(|b| b.slug.clone()));
                 match (&current, pick) {
                     (Page::Root, Some(slug)) => state::nav_replace(&url_for(&slug, "")),
-                    (Page::GraphOfLast, Some(slug)) => state::nav_replace(&format!("{}/graph", url_for(&slug, ""))),
+                    (Page::GraphOfLast, Some(slug)) => {
+                        state::nav_replace(&format!("{}/graph", url_for(&slug, "")))
+                    }
                     (Page::GraphOfLast, None) => state::nav_replace("/"),
                     (_, Some(slug)) => state.open_brain(&slug),
                     _ => {}
@@ -106,7 +108,7 @@ pub fn Shell() -> impl IntoView {
     Effect::new(move |_| {
         if let Main::File(path) = main.get() {
             state.open_tab(&path);
-            state.last_note.set(path);
+            state.set_last_note(&path);
         }
     });
 
@@ -137,7 +139,8 @@ pub fn Shell() -> impl IntoView {
         }
     })));
 
-    let content = move || match main.get() {
+    let content = move || {
+        match main.get() {
         Main::Loading => view! { <div class="note"><Skeleton lines=6 /></div> }.into_any(),
         Main::NoBrains => view! { <NoBrains /> }.into_any(),
         Main::MissingBrain => view! {
@@ -154,6 +157,7 @@ pub fn Shell() -> impl IntoView {
         Main::Search => view! { <pages::search::SearchView /> }.into_any(),
         Main::Settings(tab) => view! { <pages::settings::Settings tab=tab /> }.into_any(),
         Main::Admin(tab) => view! { <pages::admin::Admin tab=tab /> }.into_any(),
+    }
     };
 
     let show_right = move || {
@@ -249,7 +253,11 @@ fn ActivityBar() -> impl IntoView {
     let user_menu = RwSignal::new(false);
     let home = move || {
         let slug = state.slug.get();
-        if slug.is_empty() { "/".to_string() } else { url_for(&slug, "") }
+        if slug.is_empty() {
+            "/".to_string()
+        } else {
+            url_for(&slug, "")
+        }
     };
     let is = move |f: fn(&Page) -> bool| move || f(&page.get());
     let guest = move || state.me().map(|m| m.user.is_guest()).unwrap_or(true);
@@ -384,7 +392,9 @@ fn TabBar(#[prop(into)] active: Signal<String>, #[prop(into)] title: Signal<Stri
     let state = app();
     let shortcut = if util::is_mac() { "⌘K" } else { "Ctrl K" };
     let close = move |path: String| {
-        if state.dirty.with_untracked(|d| d.contains(&path)) && !util::confirm(&i18n::tu("ui-unsaved-confirm")) {
+        if state.dirty.with_untracked(|d| d.contains(&path))
+            && !util::confirm(&i18n::tu("ui-unsaved-confirm"))
+        {
             return;
         }
         if let Some(next) = state.close_tab(&path, &active.get_untracked()) {
@@ -470,7 +480,11 @@ fn MobileTabs() -> impl IntoView {
     let page = expect_context::<Memo<Page>>();
     let home = move || {
         let slug = state.slug.get();
-        if slug.is_empty() { "/".to_string() } else { url_for(&slug, "") }
+        if slug.is_empty() {
+            "/".to_string()
+        } else {
+            url_for(&slug, "")
+        }
     };
     let on_graph = move || matches!(page.get(), Page::Graph { .. });
     let on_more = move || matches!(page.get(), Page::Settings(_) | Page::Admin(_) | Page::Search);

@@ -25,7 +25,8 @@ pub fn AuthLayout(children: Children, #[prop(default = false)] wide: bool) -> im
             host_of(&url).to_string()
         }
     };
-    let secure = move || state.public_url.get().starts_with("https://") || util::origin().starts_with("https://");
+    let secure =
+        move || state.public_url.get().starts_with("https://") || util::origin().starts_with("https://");
     view! {
         <main class="auth">
             <div class="auth-brand">
@@ -172,7 +173,11 @@ pub fn Login() -> impl IntoView {
 
 /// Fields shared by setup and invitation: name, e-mail, password.
 #[component]
-fn AccountFields(name: RwSignal<String>, email: RwSignal<String>, password: RwSignal<String>) -> impl IntoView {
+fn AccountFields(
+    name: RwSignal<String>,
+    email: RwSignal<String>,
+    password: RwSignal<String>,
+) -> impl IntoView {
     view! {
         <Field label="ui-name" value=name autocomplete="name" name="name" required=true />
         <Field label="ui-email" value=email kind="email" autocomplete="username" name="email" required=true />

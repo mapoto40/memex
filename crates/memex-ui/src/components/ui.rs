@@ -24,7 +24,12 @@ pub fn Dialog(
     });
     on_cleanup(move || handle.remove());
     // Focus the first field once the dialog is in the page.
-    util::set_timeout(|| util::focus_selector(".dialog [data-autofocus], .dialog input:not([type=hidden]), .dialog select, .dialog button.primary"), 30);
+    util::set_timeout(
+        || {
+            util::focus_selector(".dialog [data-autofocus], .dialog input:not([type=hidden]), .dialog select, .dialog button.primary")
+        },
+        30,
+    );
     view! {
         <div class="overlay" on:mousedown=move |e| {
             if e.target() == e.current_target() {
@@ -142,7 +147,12 @@ pub fn Avatar(#[prop(into)] name: String, #[prop(default = false)] ai: bool) -> 
 }
 
 #[component]
-pub fn Empty(icon_name: &'static str, #[prop(into)] title: Signal<String>, #[prop(optional, into)] hint: Option<Signal<String>>, #[prop(optional)] children: Option<Children>) -> impl IntoView {
+pub fn Empty(
+    icon_name: &'static str,
+    #[prop(into)] title: Signal<String>,
+    #[prop(optional, into)] hint: Option<Signal<String>>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
     view! {
         <div class="empty">
             <div class="empty-icon">{icon(icon_name)}</div>
