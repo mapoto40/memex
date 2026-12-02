@@ -42,7 +42,9 @@ impl OAuthError {
         OAuthError { error, description: description.into(), status: 400 }
     }
     fn server(e: impl std::fmt::Display) -> Self {
-        OAuthError { error: "server_error", description: e.to_string(), status: 500 }
+        // Details (SQL, I/O) go to the log, never to the client.
+        tracing::error!("oauth server error: {e}");
+        OAuthError { error: "server_error", description: "internal server error".into(), status: 500 }
     }
     pub fn to_json(&self) -> Value {
         json!({ "error": self.error, "error_description": self.description })
@@ -204,6 +206,11 @@ pub fn register_client(store: &Store, body: &Value) -> Result<Value, OAuthError>
     }
     store.purge_unused_oauth_clients(now() - 24 * 3600)?;
     if store.count_oauth_clients("dcr")? >= MAX_DCR_CLIENTS {
+        // Registration is unauthenticated: when the table fills up, evict
+        // clients nobody ever authorized rather than locking new ones out.
+        store.purge_unused_oauth_clients(now() - 600)?;
+    }
+    if store.count_oauth_clients("dcr")? >= MAX_DCR_CLIENTS {
         return Err(OAuthError {
             error: "temporarily_unavailable",
             description: "too many registered clients".into(),
@@ -258,6 +265,8 @@ fn ip_is_public(ip: IpAddr) -> bool {
                 || v4.is_documentation()
                 || o[0] == 0
                 || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64/10
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // benchmarking 198.18/15
                 || o[0] >= 224)
         }
         IpAddr::V6(v6) => {
@@ -265,7 +274,15 @@ fn ip_is_public(ip: IpAddr) -> bool {
                 return ip_is_public(IpAddr::V4(v4));
             }
             let s = v6.segments();
-            !(v6.is_loopback()
+            // Addresses that embed or tunnel an IPv4 address are refused
+            // outright rather than decoded: NAT64, 6to4, Teredo, v4-compatible.
+            let embeds_v4 = (s[0] == 0x64 && s[1] == 0xff9b)
+                || s[0] == 0x2002
+                || (s[0] == 0x2001 && s[1] == 0)
+                || s[..6].iter().all(|x| *x == 0);
+            !(embeds_v4
+                || (s[0] & 0xffc0) == 0xfec0 // site local (deprecated)
+                || v6.is_loopback()
                 || v6.is_unspecified()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link local
@@ -296,15 +313,17 @@ pub async fn fetch_client_metadata(client_id: &str, policy: FetchPolicy) -> Resu
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), port))
         .await
-        .map_err(|_| bad("client metadata host cannot be resolved"))?
+        .map_err(|_| bad("client metadata document cannot be fetched"))?
         .collect();
     if addrs.is_empty() || (!policy.allow_private && addrs.iter().any(|a| !ip_is_public(a.ip()))) {
-        return Err(bad("client metadata host is not publicly reachable"));
+        return Err(bad("client metadata document cannot be fetched"));
     }
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .resolve(&host, addrs[0])
+        // Never route this through an ambient proxy: the address was pinned on purpose.
+        .no_proxy()
         .user_agent("memex-oauth")
         .build()
         .map_err(OAuthError::server)?;
@@ -318,14 +337,16 @@ pub async fn fetch_client_metadata(client_id: &str, policy: FetchPolicy) -> Resu
         return Err(bad("client metadata document cannot be fetched"));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|_| bad("client metadata document cannot be read"))? {
+    while let Some(chunk) =
+        res.chunk().await.map_err(|_| bad("client metadata document cannot be fetched"))?
+    {
         body.extend_from_slice(&chunk);
         if body.len() > CIMD_MAX_BYTES {
-            return Err(bad("client metadata document is too large"));
+            return Err(bad("client metadata document cannot be fetched"));
         }
     }
     let meta: Value =
-        serde_json::from_slice(&body).map_err(|_| bad("client metadata document is not JSON"))?;
+        serde_json::from_slice(&body).map_err(|_| bad("client metadata document cannot be fetched"))?;
     if meta.get("client_id").and_then(Value::as_str) != Some(client_id) {
         return Err(bad("client metadata document does not match the client_id"));
     }

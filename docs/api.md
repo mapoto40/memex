@@ -34,7 +34,7 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 | POST | `/auth/login` | `{email, password, device_name?}` → `{user}` + cookie, or `{user, token}` when `device_name` is set |
 | POST | `/auth/logout` | → 204 |
 | GET | `/me` | → `{user, can_create_brain, delegated}` |
-| PATCH | `/me` | `{name?, email?, locale?}` → `{user}` |
+| PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user}`. Changing `email` requires `current_password`. |
 | POST | `/me/password` | `{current, new}` → `{user}` (other sessions are closed) |
 | GET | `/me/authorizations` | → `{authorizations: [{id, client_id, client_name, scope, created_at, last_used, restrictions: [{brain_id, path, level}]}]}` — the "Connected AIs" |
 | DELETE | `/me/authorizations/{id}` | → 204, revokes every token of that client |
@@ -123,7 +123,7 @@ calls:
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET | `/oauth/consent?<the authorize query string>` | 401 when signed out. Otherwise one of: `{client: {id, name, kind, redirect_host}, scope, can_write, user, brains: [{id, name, slug, root_level, folders: [{path, level, partial}]}]}`, or `{error: {code, message}}` (show it, never redirect), or `{redirect}` (go there). |
+| GET | `/oauth/consent?<the authorize query string>` | 401 when signed out. Otherwise either `{client: {id, name, kind, redirect_host}, scope, can_write, user, brains: [{id, name, slug, root_level, folders: [{path, level, partial}]}]}`, or `{error: {code, message}, return_url?}`: show the message and never navigate automatically; `return_url`, when present, is offered as an explicit "return to the application" button. |
 | POST | `/oauth/consent` | `{params: {…authorize query…}, approve, restrictions: [{brain_id, path, level}]}` → `{redirect}` |
 
 `restrictions` lists what the client may touch: `path: ""` shares a whole

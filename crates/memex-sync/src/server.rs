@@ -76,8 +76,15 @@ pub fn blob(svc: &Service, p: &Principal, brain: &str, path: &str, hash: &str) -
 }
 
 fn error_result(path: &str, e: Error) -> PushResult {
-    PushResult::Error { path: path.to_string(), code: e.code, message: e.message }
+    // Internal details stay on the server.
+    let message = if e.kind == ErrorKind::Internal { "internal server error".to_string() } else { e.message };
+    PushResult::Error { path: path.to_string(), code: e.code, message }
 }
+
+/// Most ops accepted in one push request.
+pub const MAX_PUSH_OPS: usize = 2000;
+/// Most devices remembered per user.
+const MAX_DEVICES: i64 = 100;
 
 fn apply(svc: &Service, p: &Principal, brain_id: &str, op: &PushOp) -> PushResult {
     match op {
@@ -125,9 +132,15 @@ fn apply(svc: &Service, p: &Principal, brain_id: &str, op: &PushOp) -> PushResul
 /// the response reports them in order.
 pub fn push(svc: &Service, p: &Principal, brain: &str, req: &PushRequest) -> Result<PushResponse> {
     let (b, _) = svc.open_brain(p, brain)?;
+    if req.ops.len() > MAX_PUSH_OPS {
+        return Err(Error::invalid("error-invalid", "too many operations in one push"));
+    }
     if let Some(id) = req.device_id.as_deref().filter(|id| !id.is_empty() && id.len() <= 64) {
-        let name: String = req.device_name.as_deref().unwrap_or("device").chars().take(80).collect();
-        svc.store.touch_device(id, &p.user_id, &name)?;
+        let known = svc.store.list_devices(&p.user_id)?.iter().any(|d| d.id == id);
+        if known || svc.store.count_devices(&p.user_id)? < MAX_DEVICES {
+            let name: String = req.device_name.as_deref().unwrap_or("device").chars().take(80).collect();
+            svc.store.touch_device(id, &p.user_id, &name)?;
+        }
     }
     let results = req.ops.iter().map(|op| apply(svc, p, &b.id, op)).collect();
     let seq = svc.store.get_brain(&b.id)?.map(|x| x.seq).unwrap_or(b.seq);

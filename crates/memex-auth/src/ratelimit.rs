@@ -33,6 +33,15 @@ impl RateLimiter {
         true
     }
 
+    /// True when the key is over the limit, without recording an attempt.
+    pub fn blocked(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let hits = self.hits.lock().unwrap_or_else(|p| p.into_inner());
+        hits.get(key)
+            .map(|v| v.iter().filter(|t| now.duration_since(**t) < self.window).count() >= self.max)
+            .unwrap_or(false)
+    }
+
     /// Forgets a key (after a successful login, for instance).
     pub fn reset(&self, key: &str) {
         self.hits.lock().unwrap_or_else(|p| p.into_inner()).remove(key);

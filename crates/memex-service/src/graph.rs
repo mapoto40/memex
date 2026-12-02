@@ -64,9 +64,12 @@ impl Service {
                 continue;
             }
             match resolver.resolve(&src, &target) {
-                Some(dst) if dst != src && access.can_read(&dst) => edges.push((src, dst)),
-                Some(_) => {}
-                None => unresolved.push((src, target)),
+                Some(dst) if dst == src => {}
+                Some(dst) if access.can_read(&dst) => edges.push((src, dst)),
+                // A link to a note the caller cannot read looks exactly like
+                // a link to nothing; otherwise links would reveal which
+                // hidden notes exist.
+                Some(_) | None => unresolved.push((src, target)),
             }
         }
         Ok((notes, edges, unresolved))

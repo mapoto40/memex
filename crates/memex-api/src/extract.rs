@@ -58,29 +58,39 @@ pub fn bearer(headers: &HeaderMap) -> Option<String> {
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-fn host_of(url: &str) -> Option<String> {
-    url::Url::parse(url).ok().and_then(|u| {
-        u.host_str().map(|h| match u.port() {
-            Some(p) => format!("{h}:{p}"),
-            None => h.to_string(),
-        })
-    })
+/// `(scheme, host[:port])` of a URL.
+fn origin_of(url: &str) -> Option<(String, String)> {
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?;
+    let authority = match u.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    Some((u.scheme().to_string(), authority.to_ascii_lowercase()))
 }
 
 /// Cross-site request forgery guard for cookie-authenticated requests:
-/// a state-changing request carrying an `Origin` must come from our own origin.
-/// (Cookies are also `SameSite=Lax`.)
+/// a state-changing request carrying an `Origin` must come from our own
+/// origin. (Cookies are also `SameSite=Lax`.)
+///
+/// "Our own origin" is the configured public URL, scheme included. A request
+/// addressed to another name for the same server (LAN address, localhost) is
+/// accepted when its `Origin` matches the `Host` it was sent to — unless that
+/// host is the public one reached with the wrong scheme.
 pub fn same_origin(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else { return true };
-    let Some(origin_host) = host_of(origin) else { return false };
-    let mut allowed: Vec<String> = Vec::new();
-    if let Some(h) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        allowed.push(h.to_string());
+    let Some((scheme, authority)) = origin_of(origin) else { return false };
+    let public = origin_of(&state.public_url());
+    if let Some((public_scheme, public_authority)) = &public {
+        if *public_authority == authority {
+            return *public_scheme == scheme;
+        }
     }
-    if let Some(h) = host_of(&state.base_url(headers)) {
-        allowed.push(h);
-    }
-    allowed.iter().any(|h| h.eq_ignore_ascii_case(&origin_host))
+    headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .map(|host| host.eq_ignore_ascii_case(&authority))
+        .unwrap_or(false)
 }
 
 /// Resolves the caller from request headers (blocking: hits the database).

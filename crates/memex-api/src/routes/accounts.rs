@@ -42,7 +42,7 @@ fn ip(state: &AppState, headers: &HeaderMap, peer: &Peer) -> String {
 }
 
 fn is_secure(state: &AppState, headers: &HeaderMap) -> bool {
-    state.base_url(headers).starts_with("https://")
+    state.is_https(headers)
 }
 
 fn locale_of(headers: &HeaderMap, requested: Option<&str>) -> String {
@@ -125,16 +125,24 @@ async fn login(
     headers: HeaderMap,
     Json(b): Json<LoginBody>,
 ) -> ApiResult<Response> {
-    let keys =
-        [format!("ip:{}", ip(&state, &headers, &peer)), format!("email:{}", b.email.trim().to_lowercase())];
-    if !keys.iter().all(|k| state.login_limiter.check(k)) {
+    // Per address: every attempt counts. Per account: only failures count,
+    // so the owner's own successful logins never lock the account.
+    let ip_key = format!("ip:{}", ip(&state, &headers, &peer));
+    let email_key = format!("email:{}", b.email.trim().to_lowercase());
+    if !state.login_limiter.check(&ip_key) || state.login_limiter.blocked(&email_key) {
         return Err(rate_limited());
     }
     let as_app = b.device_name.is_some();
     let ua = b.device_name.clone().unwrap_or_else(|| user_agent(&headers));
-    let (user, token) = state.run(move |svc| accounts::login(&svc.store, &b.email, &b.password, &ua)).await?;
-    // A successful login clears the per-account counter, not the per-IP one.
-    state.login_limiter.reset(&keys[1]);
+    let result = state.run(move |svc| accounts::login(&svc.store, &b.email, &b.password, &ua)).await;
+    let (user, token) = match result {
+        Ok(ok) => ok,
+        Err(e) => {
+            state.login_limiter.check(&email_key);
+            return Err(e);
+        }
+    };
+    state.login_limiter.reset(&email_key);
     Ok(signed_in(&state, &headers, &user, &token, as_app))
 }
 
@@ -164,6 +172,8 @@ struct ProfileBody {
     name: Option<String>,
     email: Option<String>,
     locale: Option<String>,
+    /// Required to change the e-mail address.
+    current_password: Option<String>,
 }
 
 async fn update_me(
@@ -182,6 +192,7 @@ async fn update_me(
                 b.name.as_deref().unwrap_or(&u.name),
                 b.email.as_deref().unwrap_or(&u.email),
                 &locale,
+                b.current_password.as_deref(),
             )
         })
         .await?;

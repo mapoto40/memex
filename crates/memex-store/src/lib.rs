@@ -54,7 +54,11 @@ impl Store {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA busy_timeout = 5000;
+             -- Paths are case-sensitive everywhere else (filesystem, grant
+             -- resolution): prefix matches must be too, or `clients/%` would
+             -- also hit `Clients/…`.
+             PRAGMA case_sensitive_like = ON;",
         )
         .map_err(db_err)?;
         let store = Store { conn: Mutex::new(conn) };

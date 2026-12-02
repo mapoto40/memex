@@ -103,3 +103,43 @@ for the maintainer's confirmation.
   (step 2) and its endpoints with the REST API. Notifications, backup and
   self-update were added to the plan after validation and have their own
   commits.
+
+## Security review (independent pass before the UI landed)
+
+An adversarial review of the backend found two high-severity authorization
+bugs and several smaller ones; all confirmed findings were fixed with
+regression tests.
+
+- **`LIKE` was case-insensitive** while paths are case-sensitive: moving or
+  deleting `clients` could delete grants (including denials) under
+  `Clients`. Fixed with `PRAGMA case_sensitive_like = ON`.
+- **Denials are never dropped by a folder move or delete.** `none` grants
+  are copied to the destination and kept at the source, and a grant already
+  present at a destination is never overwritten. Otherwise the history of
+  the old path became readable.
+- **The past of a path is for its current readers only if a file still
+  lives there**; otherwise for owners. Rights are attached to paths, so the
+  history of a vacated path must not be served to whoever can read that
+  location today.
+- **A link to an unreadable note is reported exactly like a broken link**,
+  so links cannot be used to probe which hidden notes exist.
+- **Folder move/delete is refused when the caller has a narrower right
+  anywhere below**, whether or not that sub-folder holds files.
+- **Invitations are re-validated when accepted**: the author must still
+  exist, be enabled and still own each folder; disabling or deleting a user
+  revokes their invitations.
+- **The event stream re-authenticates on every event** and closes when the
+  session ends.
+- **Consent errors never redirect automatically** (anyone can register a
+  client; an automatic error redirect is an open redirector). The page shows
+  the error and offers an explicit "return to the application" link.
+- **Rate-limit keys only come from the right-most `X-Forwarded-For`** entry
+  (behind a trusted proxy) or the socket address. Per-account login limits
+  count failures only.
+- **Origin check compares the scheme too**; changing the account e-mail
+  needs the current password; a password reset revokes AI connections.
+- Accepted as is (documented in `docs/security.md`): a sub-folder owner can
+  deny the folder to the brain owner; `seq` reveals the volume of hidden
+  activity; moving a folder out from under a denied ancestor declassifies
+  it (inherent to path-keyed rights — only someone who can write both sides
+  can do it).

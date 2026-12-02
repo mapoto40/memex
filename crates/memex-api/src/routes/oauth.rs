@@ -114,13 +114,30 @@ async fn revoke(State(state): State<AppState>, Form(form): Form<RevokeForm>) -> 
     }
 }
 
-/// Outcome of validating an authorization request for the consent screen.
+/// An authorization request that failed validation, for the consent screen.
+///
+/// The page shows the message and never navigates on its own: anyone can
+/// register a client, so following an error redirect automatically would
+/// turn this endpoint into an open redirector. When the client is known and
+/// its redirect URI checked, `return_url` lets the user go back to it
+/// deliberately.
 fn authorize_error(e: AuthorizeError) -> Json<Value> {
     match e {
-        // The client cannot be trusted: tell the user, never redirect.
         AuthorizeError::Page(e) => Json(json!({ "error": { "code": e.error, "message": e.description } })),
-        // A protocol error the client must hear about.
-        AuthorizeError::Redirect(url) => Json(json!({ "redirect": url })),
+        AuthorizeError::Redirect(url) => {
+            let param = |key: &str| {
+                url::Url::parse(&url)
+                    .ok()
+                    .and_then(|u| u.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.to_string()))
+            };
+            Json(json!({
+                "error": {
+                    "code": param("error").unwrap_or_else(|| "invalid_request".into()),
+                    "message": param("error_description").unwrap_or_default(),
+                },
+                "return_url": url,
+            }))
+        }
     }
 }
 

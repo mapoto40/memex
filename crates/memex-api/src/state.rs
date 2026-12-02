@@ -101,19 +101,38 @@ impl AppState {
         format!("{scheme}://{host}")
     }
 
-    /// Best-effort client address, for rate limiting.
+    /// Client address, for rate limiting. Behind a trusted proxy this is the
+    /// right-most `X-Forwarded-For` entry — the one our own proxy appended.
+    /// Headers a client can set freely (`X-Real-IP`, `CF-Connecting-IP`, the
+    /// left side of `X-Forwarded-For`) are never used: they would let anyone
+    /// pick their own rate-limit bucket.
     pub fn client_ip(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> String {
         if self.trusted_proxy {
-            for name in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
-                if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
-                    // The right-most entry is the one added by our own proxy.
-                    if let Some(ip) = v.split(',').next_back().map(str::trim).filter(|s| !s.is_empty()) {
-                        return ip.to_string();
-                    }
-                }
+            let forwarded = headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .map(str::trim)
+                .rfind(|s| !s.is_empty());
+            if let Some(ip) = forwarded {
+                return ip.to_string();
             }
         }
         peer.map(|p| p.to_string()).unwrap_or_else(|| "unknown".into())
+    }
+
+    /// Was this request made over HTTPS, as far as we can tell?
+    pub fn is_https(&self, headers: &HeaderMap) -> bool {
+        if self.public_url().starts_with("https://") {
+            return true;
+        }
+        self.trusted_proxy
+            && headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.split(',').next_back().unwrap_or("").trim() == "https")
+                .unwrap_or(false)
     }
 
     /// Runs blocking service code off the async executor.

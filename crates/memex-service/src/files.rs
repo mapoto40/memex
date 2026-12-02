@@ -249,11 +249,23 @@ impl Service {
         self.store.get_file(&brain.id, path.as_str())?.ok_or_else(|| Error::not_found("file"))
     }
 
+    /// Past versions are only served for a path that still holds a file, or
+    /// to an owner of the path. Rights are attached to paths, so the history
+    /// of a path that was moved away or deleted could otherwise be read by
+    /// whoever can read that (now empty) location today.
+    fn can_read_past(&self, brain: &Brain, access: &Access, path: &NotePath) -> Result<bool> {
+        if !access.can(path, Action::Read) {
+            return Ok(false);
+        }
+        Ok(access.level(path.as_str()) >= Level::Owner
+            || self.store.get_file(&brain.id, path.as_str())?.is_some())
+    }
+
     /// Changes of one file, most recent first.
     pub fn history(&self, p: &Principal, brain_id: &str, path: &str, limit: i64) -> Result<Vec<Change>> {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let path = NotePath::parse(path)?;
-        if !access.can(&path, Action::Read) {
+        if !self.can_read_past(&brain, &access, &path)? {
             return Err(Error::not_found("file"));
         }
         self.store.path_history(&brain.id, path.as_str(), limit.clamp(1, 500))
@@ -263,7 +275,7 @@ impl Service {
     pub fn read_version(&self, p: &Principal, brain_id: &str, path: &str, seq: i64) -> Result<Vec<u8>> {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let path = NotePath::parse(path)?;
-        if !access.can(&path, Action::Read) {
+        if !self.can_read_past(&brain, &access, &path)? {
             return Err(Error::not_found("file"));
         }
         let oid = self
@@ -284,6 +296,9 @@ impl Service {
             if meta.hash == hash {
                 return self.vault(&brain)?.read(&path);
             }
+        }
+        if !self.can_read_past(&brain, &access, &path)? {
+            return Err(Error::not_found("version"));
         }
         let oid = self
             .store
@@ -420,6 +435,14 @@ impl Service {
         }
         // Keep both: the caller's version goes to a conflict file.
         let conflict = self.conflict_path(brain, path, &p.user_name)?;
+        if !self.access(p, brain)?.can(&conflict, Action::Write) {
+            // The caller may write this one file but not its folder: there is
+            // nowhere to keep its version, so nothing is written.
+            return Err(Error::conflict(
+                "error-conflict",
+                "the file was changed by someone else in the meantime",
+            ));
+        }
         self.commit(
             p,
             brain,
@@ -479,7 +502,26 @@ impl Service {
 
     /// Files at or below `path` — all of which the caller must be able to
     /// write, otherwise the whole operation is refused.
-    fn writable_subtree(&self, brain: &Brain, access: &Access, path: &NotePath) -> Result<Vec<FileMeta>> {
+    ///
+    /// A narrower right anywhere below `path` refuses it too, whether or not
+    /// that sub-folder holds files, so the answer says nothing about what a
+    /// hidden folder contains.
+    fn writable_subtree(
+        &self,
+        p: &Principal,
+        brain: &Brain,
+        access: &Access,
+        path: &NotePath,
+    ) -> Result<Vec<FileMeta>> {
+        if !p.is_admin() {
+            for (granted, _) in self.store.user_grants(&brain.id, &p.user_id)? {
+                if memex_core::path::is_prefix(path.as_str(), &granted)
+                    && access.level(&granted) < Level::Editor
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+        }
         let files = self.store.list_files_under(&brain.id, path.as_str())?;
         for f in &files {
             if access.level(&f.path) < Level::Editor {
@@ -517,7 +559,7 @@ impl Service {
         if !vault.is_dir(&path) {
             return Err(Error::not_found("file"));
         }
-        let files = self.writable_subtree(&brain, &access, &path)?;
+        let files = self.writable_subtree(p, &brain, &access, &path)?;
         let ops = files
             .iter()
             .map(|f| Ok(FileOp::Delete { path: NotePath::parse(&f.path)? }))
@@ -561,7 +603,7 @@ impl Service {
         if !vault.is_dir(&from) {
             return Err(Error::not_found("file"));
         }
-        let files = self.writable_subtree(&brain, &access, &from)?;
+        let files = self.writable_subtree(p, &brain, &access, &from)?;
         let mut ops = Vec::with_capacity(files.len() * 2);
         for f in &files {
             let src = NotePath::parse(&f.path)?;

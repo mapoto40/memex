@@ -440,18 +440,22 @@ async fn invited_guest_sees_only_its_folder() {
 async fn cross_site_requests_are_refused() {
     let s = server().await;
     let admin = s.admin().await;
-    let res = admin
-        .post(s.api("/brains"))
-        .header("origin", "https://evil.test")
-        .json(&json!({"name": "X"}))
-        .send()
-        .await
-        .unwrap();
+    let post = |origin: String, name: &str| {
+        admin.post(s.api("/brains")).header("origin", origin).json(&json!({"name": name})).send()
+    };
+    assert_eq!(post("https://evil.test".into(), "X").await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(post(s.url.clone(), "X").await.unwrap().status(), StatusCode::OK);
+    // Same host, wrong scheme: not our origin.
+    assert_eq!(
+        post(s.url.replace("http://", "https://"), "Y").await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    // Changing the e-mail address needs the password.
+    let res = admin.patch(s.api("/me")).json(&json!({"email": "new@example.test"})).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     let res = admin
-        .post(s.api("/brains"))
-        .header("origin", &s.url)
-        .json(&json!({"name": "X"}))
+        .patch(s.api("/me"))
+        .json(&json!({"email": "new@example.test", "current_password": PW}))
         .send()
         .await
         .unwrap();
@@ -696,7 +700,13 @@ async fn oauth_flow_end_to_end() {
     evil.iter_mut().find(|(k, _)| k == "redirect_uri").unwrap().1 = "https://evil.test/cb".into();
     let v: Value =
         admin.get(s.api("/oauth/consent")).query(&evil).send().await.unwrap().json().await.unwrap();
-    assert!(v["error"].is_object() && v.get("redirect").is_none());
+    assert!(v["error"].is_object() && v.get("redirect").is_none() && v.get("return_url").is_none());
+    // A protocol error is shown too; the page never navigates by itself.
+    let mut bad = query.clone();
+    bad.iter_mut().find(|(k, _)| k == "code_challenge_method").unwrap().1 = "plain".into();
+    let v: Value = admin.get(s.api("/oauth/consent")).query(&bad).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["error"]["code"], "invalid_request");
+    assert!(v["return_url"].as_str().unwrap().starts_with(CALLBACK) && v.get("redirect").is_none());
 
     // Refusal.
     let v: Value = admin
@@ -922,6 +932,14 @@ async fn events_are_filtered_by_rights() {
     );
     let v: Value = client().get(s.api("/status")).send().await.unwrap().json().await.unwrap();
     assert_eq!(v["public_url"], "https://random-words.trycloudflare.com");
+
+    // A stream ends with its session: once the guest is disabled it hears nothing more.
+    let v: Value = guest.get(s.api("/me")).send().await.unwrap().json().await.unwrap();
+    let guest_id = v["user"]["id"].as_str().unwrap().to_string();
+    admin.patch(s.api(&format!("/users/{guest_id}"))).json(&json!({"disabled": true})).send().await.unwrap();
+    while next_event(&mut guest_ws).await.is_some() {}
+    s.put(&admin, &b, "Clients/a.md", "a3").await;
+    assert!(next_event(&mut guest_ws).await.is_none());
 
     // No cookie, or a foreign Origin: no stream.
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;

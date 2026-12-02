@@ -387,43 +387,73 @@ impl Store {
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
 
-    /// Moves every grant located at or below `from` to the same place under `to`.
-    /// Runs in one transaction, together with the path rewrite of OAuth caps.
+    /// Makes every grant located at or below `from` apply at the same place
+    /// under `to`, in one transaction (OAuth caps included).
+    ///
+    /// Two rules keep a move from widening anyone's access:
+    /// - a grant already present at the destination is kept as it is;
+    /// - `none` grants are *copied*, not moved: the old path stays denied, so
+    ///   its history remains hidden from the people it was hidden from.
     pub fn rebase_grants(&self, brain_id: &str, from: &str, to: &str) -> Result<()> {
         self.tx(|c| {
-            for table in ["grants", "oauth_authorization_scopes"] {
-                // Drop entries that would collide at the destination.
-                c.execute(
-                    &format!(
-                        "DELETE FROM {table} WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')"
-                    ),
-                    params![brain_id, to, like_prefix(to)],
-                )?;
-                c.execute(
-                    &format!(
-                        "UPDATE {table} SET path = ?3 || substr(path, ?4)
-                         WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?5 ESCAPE '\\')"
-                    ),
-                    params![brain_id, from, to, from.len() as i64 + 1, like_prefix(from)],
-                )?;
-            }
+            let skip = from.len() as i64 + 1;
+            c.execute(
+                "INSERT OR IGNORE INTO grants(brain_id, path, user_id, level)
+                 SELECT brain_id, ?3 || substr(path, ?4), user_id, level FROM grants
+                 WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?5 ESCAPE '\\')",
+                params![brain_id, from, to, skip, like_prefix(from)],
+            )?;
+            c.execute(
+                "DELETE FROM grants WHERE brain_id = ?1 AND level != 'none'
+                 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
+                params![brain_id, from, like_prefix(from)],
+            )?;
+            c.execute(
+                "INSERT OR IGNORE INTO oauth_authorization_scopes(authorization_id, brain_id, path, level)
+                 SELECT authorization_id, brain_id, ?3 || substr(path, ?4), level FROM oauth_authorization_scopes
+                 WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?5 ESCAPE '\\')",
+                params![brain_id, from, to, skip, like_prefix(from)],
+            )?;
+            c.execute(
+                "DELETE FROM oauth_authorization_scopes
+                 WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
+                params![brain_id, from, like_prefix(from)],
+            )?;
             Ok(())
         })
     }
 
-    /// Removes grants at or below `path` (after a folder deletion).
+    /// Removes grants at or below `path` after a folder deletion — except
+    /// `none` grants, which keep hiding the deleted folder's history.
     pub fn delete_grants_under(&self, brain_id: &str, path: &str) -> Result<()> {
         self.tx(|c| {
-            for table in ["grants", "oauth_authorization_scopes"] {
-                c.execute(
-                    &format!(
-                        "DELETE FROM {table} WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')"
-                    ),
-                    params![brain_id, path, like_prefix(path)],
-                )?;
-            }
+            c.execute(
+                "DELETE FROM grants WHERE brain_id = ?1 AND level != 'none'
+                 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
+                params![brain_id, path, like_prefix(path)],
+            )?;
+            c.execute(
+                "DELETE FROM oauth_authorization_scopes
+                 WHERE brain_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
+                params![brain_id, path, like_prefix(path)],
+            )?;
             Ok(())
         })
+    }
+
+    /// Revokes every pending invitation created by a user.
+    pub fn revoke_invitations_by(&self, user_id: &str) -> Result<()> {
+        self.conn()
+            .execute("UPDATE invitations SET revoked = 1 WHERE created_by = ?1", params![user_id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Number of devices registered by a user.
+    pub fn count_devices(&self, user_id: &str) -> Result<i64> {
+        self.conn()
+            .query_row("SELECT COUNT(*) FROM devices WHERE user_id = ?1", params![user_id], |r| r.get(0))
+            .map_err(db_err)
     }
 
     // ----- invitations ------------------------------------------------
@@ -605,6 +635,46 @@ pub(crate) mod tests {
         assert_eq!(paths, vec!["Archive/Clients", "Archive/Clients/Martin", "ClientsOld", "Other"]);
         s.delete_grants_under(&b.id, "Archive").unwrap();
         assert_eq!(s.user_grants(&b.id, &u.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn prefix_matching_is_case_sensitive_and_keeps_denies() {
+        let s = Store::memory().unwrap();
+        let u = user(&s, "a@x.io", Role::Member);
+        let b = brain(&s, "b", &u);
+        let g =
+            |p: &str, level| Grant { brain_id: b.id.clone(), path: p.into(), user_id: u.id.clone(), level };
+        s.set_grant(&g("", Level::Editor)).unwrap();
+        s.set_grant(&g("Clients/Secret", Level::None)).unwrap();
+        s.set_grant(&g("Clients/Open", Level::Read)).unwrap();
+        // A lower-case look-alike must not touch `Clients/…`.
+        s.rebase_grants(&b.id, "tmp", "clients").unwrap();
+        s.delete_grants_under(&b.id, "clients").unwrap();
+        assert_eq!(s.user_grants(&b.id, &u.id).unwrap().len(), 3);
+        // Moving the real folder: the deny is copied and stays at the source.
+        s.rebase_grants(&b.id, "Clients", "Archive").unwrap();
+        let mut got = s.user_grants(&b.id, &u.id).unwrap();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("".to_string(), Level::Editor),
+                ("Archive/Open".to_string(), Level::Read),
+                ("Archive/Secret".to_string(), Level::None),
+                ("Clients/Secret".to_string(), Level::None),
+            ]
+        );
+        // A grant already at the destination is never overwritten by a move.
+        s.set_grant(&g("Other/Secret", Level::Editor)).unwrap();
+        s.rebase_grants(&b.id, "Other", "Archive").unwrap();
+        assert!(s.user_grants(&b.id, &u.id).unwrap().contains(&("Archive/Secret".to_string(), Level::None)));
+        // Deleting keeps denies only.
+        s.delete_grants_under(&b.id, "Archive").unwrap();
+        let mut got: Vec<_> = s.user_grants(&b.id, &u.id).unwrap().into_iter().map(|(p, _)| p).collect();
+        got.sort();
+        assert_eq!(got, vec!["", "Archive/Secret", "Clients/Secret"]);
+        // Case-sensitive file listing too.
+        assert_eq!(like_prefix("a_b%"), "a\\_b\\%/%");
     }
 
     #[test]

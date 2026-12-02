@@ -311,8 +311,8 @@ fn graph_and_backlinks_do_not_leak() {
     let l = e.svc.links(&guest, &e.brain.id, "Clients/brief.md").unwrap();
     assert_eq!(l.outgoing, vec!["Clients/contrat.md"]);
     assert_eq!(l.incoming, vec!["Clients/contrat.md"]);
-    // The hidden note is neither linked nor reported as unresolved.
-    assert_eq!(l.unresolved, vec!["missing"]);
+    // A hidden note is indistinguishable from a missing one.
+    assert_eq!(l.unresolved, vec!["budget", "missing"]);
     assert!(e.svc.links(&guest, &e.brain.id, "Finance/budget.md").is_err());
 }
 
@@ -372,4 +372,72 @@ fn delete_brain_moves_data_to_trash() {
     let trashed: Vec<_> = std::fs::read_dir(e.svc.data_dir().join("trash")).unwrap().collect();
     assert_eq!(trashed.len(), 1);
     assert!(trashed[0].as_ref().unwrap().path().join("files/a.md").exists());
+}
+
+#[test]
+fn look_alike_folder_names_cannot_remove_denies() {
+    let e = env();
+    put(&e, &e.admin, "Clients/Secret/plan.md", "plan");
+    put(&e, &e.admin, "Clients/open.md", "open");
+    let u = user(&e.svc, "editor", Role::Member);
+    e.svc.set_grant(&e.admin, &e.brain.id, "", &u.user_id, Level::Editor).unwrap();
+    e.svc.set_grant(&e.admin, &e.brain.id, "Clients/Secret", &u.user_id, Level::None).unwrap();
+    assert!(e.svc.read(&u, &e.brain.id, "Clients/Secret/plan.md").is_err());
+    // Moving or deleting a folder whose name differs only by case.
+    e.svc.mkdir(&u, &e.brain.id, "tmp").unwrap();
+    e.svc.rename(&u, &e.brain.id, "tmp", "clients").unwrap();
+    assert!(e.svc.read(&u, &e.brain.id, "Clients/Secret/plan.md").is_err());
+    assert_eq!(e.svc.delete(&u, &e.brain.id, "clients", None).unwrap(), 0);
+    assert!(e.svc.read(&u, &e.brain.id, "Clients/Secret/plan.md").is_err());
+    assert!(e.svc.read(&e.admin, &e.brain.id, "Clients/open.md").is_ok(), "no collateral deletion");
+    // A folder with a narrower right below it cannot be moved or deleted,
+    // whether or not the hidden part holds files.
+    assert!(e.svc.rename(&u, &e.brain.id, "Clients", "Mine").is_err());
+    e.svc.delete(&e.admin, &e.brain.id, "Clients/Secret/plan.md", None).unwrap();
+    assert!(e.svc.delete(&u, &e.brain.id, "Clients", None).is_err());
+}
+
+#[test]
+fn history_of_a_moved_or_deleted_path_stays_hidden() {
+    let e = env();
+    put(&e, &e.admin, "HR/Salaries/pay.md", "SALARY v1");
+    put(&e, &e.admin, "HR/Old/gone.md", "OLD");
+    let g = user(&e.svc, "reader", Role::Member);
+    e.svc.set_grant(&e.admin, &e.brain.id, "", &g.user_id, Level::Read).unwrap();
+    e.svc.set_grant(&e.admin, &e.brain.id, "HR/Salaries", &g.user_id, Level::None).unwrap();
+    e.svc.set_grant(&e.admin, &e.brain.id, "HR/Old", &g.user_id, Level::None).unwrap();
+    let hash = e.svc.stat(&e.admin, &e.brain.id, "HR/Salaries/pay.md").unwrap().hash;
+
+    e.svc.rename(&e.admin, &e.brain.id, "HR/Salaries", "Private/Salaries").unwrap();
+    e.svc.delete(&e.admin, &e.brain.id, "HR/Old", None).unwrap();
+
+    for path in ["HR/Salaries/pay.md", "Private/Salaries/pay.md", "HR/Old/gone.md"] {
+        assert!(e.svc.history(&g, &e.brain.id, path, 10).is_err(), "{path}");
+        assert!(e.svc.read_version(&g, &e.brain.id, path, 1).is_err(), "{path}");
+        assert!(e.svc.read_by_hash(&g, &e.brain.id, path, &hash).is_err(), "{path}");
+    }
+    let seen: Vec<_> =
+        e.svc.recent_changes(&g, &e.brain.id, 50).unwrap().into_iter().map(|c| c.path).collect();
+    assert!(seen.is_empty(), "{seen:?}");
+
+    // Even without any deny, the past of a vacated path is for owners only.
+    put(&e, &e.admin, "Pub/a.md", "public v1");
+    e.svc.rename(&e.admin, &e.brain.id, "Pub/a.md", "Finance/a.md").unwrap();
+    e.svc.set_grant(&e.admin, &e.brain.id, "Finance", &g.user_id, Level::None).unwrap();
+    assert!(e.svc.history(&g, &e.brain.id, "Pub/a.md", 10).is_err());
+    assert_eq!(e.svc.history(&e.admin, &e.brain.id, "Pub/a.md", 10).unwrap().len(), 2);
+}
+
+#[test]
+fn conflict_copy_needs_a_writable_folder() {
+    let e = env();
+    let h0 = put(&e, &e.admin, "A/note.md", "one\n").meta().hash.clone();
+    put(&e, &e.admin, "A/note.md", "two\n");
+    let u = user(&e.svc, "narrow", Role::Guest);
+    // Editor on the single file only.
+    e.svc.set_grant(&e.admin, &e.brain.id, "A/note.md", &u.user_id, Level::Editor).unwrap();
+    let out =
+        e.svc.write(&u, &e.brain.id, "A/note.md", b"three\n".to_vec(), WriteMode::Merge { base: Some(h0) });
+    assert_eq!(out.unwrap_err().code, "error-conflict");
+    assert_eq!(paths(&e, &e.admin), vec!["A", "A/note.md"]);
 }

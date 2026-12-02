@@ -182,11 +182,25 @@ fn set_password(store: &Store, user: &User, new: &str) -> Result<()> {
     Ok(())
 }
 
-/// Updates name, e-mail and locale of an account.
-pub fn update_profile(store: &Store, user: &User, name: &str, email: &str, locale: &str) -> Result<User> {
+/// Updates name, e-mail and locale of an account. Changing the e-mail
+/// address (where reset links are sent) requires the current password.
+pub fn update_profile(
+    store: &Store,
+    user: &User,
+    name: &str,
+    email: &str,
+    locale: &str,
+    current_password: Option<&str>,
+) -> Result<User> {
     let mut updated = user.clone();
     updated.name = clean_name(name)?;
     updated.email = clean_email(email)?;
+    if updated.email != user.email {
+        let hash = store.get_password_hash(&user.id)?.unwrap_or_default();
+        if !current_password.map(|pw| verify_password(pw, &hash)).unwrap_or(false) {
+            return Err(Error::new(memex_core::ErrorKind::Forbidden, "error-credentials", "wrong password"));
+        }
+    }
     updated.locale = locale.to_string();
     store.update_user(&updated)?;
     Ok(updated)
@@ -214,6 +228,7 @@ pub fn admin_update_user(
     target.disabled = disabled;
     store.update_user(&target)?;
     if disabled {
+        store.revoke_invitations_by(&target.id)?;
         store.delete_user_sessions(&target.id)?;
         for a in store.list_oauth_authorizations(&target.id)? {
             store.revoke_oauth_authorization(&a.id)?;
@@ -236,6 +251,7 @@ pub fn admin_delete_user(store: &Store, admin: &User, target_id: &str) -> Result
             "the last administrator cannot be removed or demoted",
         ));
     }
+    store.revoke_invitations_by(&target.id)?;
     store.delete_user(&target.id)?;
     audit(store, admin, "user.deleted", &target.email);
     Ok(())
@@ -309,6 +325,19 @@ pub fn accept_invitation(
     locale: &str,
 ) -> Result<User> {
     let inv = peek_invitation(store, token)?;
+    let invalid = || {
+        Error::new(
+            memex_core::ErrorKind::NotFound,
+            "error-invitation-invalid",
+            "this invitation is no longer valid",
+        )
+    };
+    // An invitation is only as good as its author is *now*: it dies with
+    // the account, and with the rights it was allowed to hand out.
+    let creator = store.get_user(&inv.created_by)?.filter(|u| !u.disabled).ok_or_else(invalid)?;
+    if creator.role == Role::Guest || (inv.role == Role::Admin && creator.role != Role::Admin) {
+        return Err(invalid());
+    }
     // Validate the account data before consuming a use.
     check_password_strength(password)?;
     let email = clean_email(email)?;
@@ -325,8 +354,14 @@ pub fn accept_invitation(
     }
     let user = new_user(store, &email, name, password, inv.role, locale)?;
     for g in &inv.grants {
-        // The brain may have been deleted since the invitation was created.
-        if store.get_brain(&g.brain_id)?.is_some() {
+        // The brain may have been deleted since the invitation was created,
+        // and the author may no longer own the folder.
+        let still_owner = creator.role == Role::Admin || {
+            let grants = store.user_grants(&g.brain_id, &creator.id)?;
+            memex_core::perm::resolve(grants.iter().map(|(p, l)| (p.as_str(), *l)), &g.path)
+                >= memex_core::Level::Owner
+        };
+        if still_owner && store.get_brain(&g.brain_id)?.is_some() {
             store.set_grant(&Grant {
                 brain_id: g.brain_id.clone(),
                 path: g.path.clone(),
@@ -363,6 +398,11 @@ pub fn reset_password(store: &Store, token: &str, new: &str) -> Result<User> {
     let id = store.take_password_reset(&hash_token(token.trim()))?.ok_or_else(invalid)?;
     let user = store.get_user(&id)?.ok_or_else(invalid)?;
     set_password(store, &user, new)?;
+    // A reset means the account may have been in someone else's hands:
+    // AI connections authorized meanwhile must not outlive it.
+    for a in store.list_oauth_authorizations(&user.id)? {
+        store.revoke_oauth_authorization(&a.id)?;
+    }
     Ok(user)
 }
 
@@ -482,6 +522,65 @@ mod tests {
         let member = create_user(&store, "m@x.io", "M", PW, Role::Member, "en").unwrap();
         assert!(create_invitation(&store, &member, n(Role::Admin)).is_err());
         assert!(create_invitation(&store, &member, n(Role::Member)).is_ok());
+    }
+
+    #[test]
+    fn invitation_dies_with_its_author_or_their_rights() {
+        let (store, admin) = setup();
+        let brain = memex_core::Brain {
+            id: new_id(),
+            slug: "b".into(),
+            name: "B".into(),
+            created_by: admin.id.clone(),
+            created_at: now(),
+            seq: 0,
+        };
+        store.create_brain(&brain).unwrap();
+        let member = create_user(&store, "m@x.io", "M", PW, Role::Member, "en").unwrap();
+        let own = Grant {
+            brain_id: brain.id.clone(),
+            path: "Team".into(),
+            user_id: member.id.clone(),
+            level: Level::Owner,
+        };
+        store.set_grant(&own).unwrap();
+        let invite = || {
+            create_invitation(
+                &store,
+                &member,
+                NewInvitation {
+                    role: Role::Member,
+                    grants: vec![InvitationGrant {
+                        brain_id: brain.id.clone(),
+                        path: "Team".into(),
+                        level: Level::Owner,
+                    }],
+                    email: None,
+                    ttl: 3600,
+                    max_uses: 5,
+                },
+            )
+            .unwrap()
+            .1
+        };
+        // The author lost the folder: the account is created without the grant.
+        let token = invite();
+        store.remove_grant(&brain.id, "Team", &member.id).unwrap();
+        let a = accept_invitation(&store, &token, "a@x.io", "A", PW, "en").unwrap();
+        assert!(store.user_grants(&brain.id, &a.id).unwrap().is_empty());
+        // The author was disabled: the link is dead.
+        store.set_grant(&own).unwrap();
+        let token = invite();
+        admin_update_user(&store, &admin, &member.id, Role::Member, true).unwrap();
+        assert_eq!(
+            accept_invitation(&store, &token, "b@x.io", "B", PW, "en").unwrap_err().code,
+            "error-invitation-invalid"
+        );
+        // E-mail change needs the password.
+        assert!(update_profile(&store, &admin, "Admin", "new@x.io", "en", None).is_err());
+        assert!(update_profile(&store, &admin, "Admin", "new@x.io", "en", Some("nope-nope-nope")).is_err());
+        assert!(update_profile(&store, &admin, "Renamed", &admin.email, "fr", None).is_ok());
+        assert!(update_profile(&store, &admin, "Admin", "new@x.io", "en", Some(PW)).is_ok());
     }
 
     #[test]
