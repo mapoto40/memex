@@ -1,0 +1,559 @@
+use super::*;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+fn all(_: &str) -> bool {
+    true
+}
+
+fn new_index() -> (TempDir, SearchIndex) {
+    let dir = TempDir::new().unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    (dir, index)
+}
+
+fn paths(index: &SearchIndex, query: &str) -> Vec<String> {
+    index.search(query, 50, &all).unwrap().into_iter().map(|h| h.path).collect()
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[test]
+fn index_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SearchIndex>();
+}
+
+#[test]
+fn upsert_replace_remove_clear() {
+    let (_dir, index) = new_index();
+    assert!(index.is_empty());
+    assert_eq!(index.len(), 0);
+
+    index.upsert("a.md", "# Alpha\n\nLe pain est bon.").unwrap();
+    index.upsert("b.md", "# Beta\n\nLe croissant aussi.").unwrap();
+    assert_eq!(index.len(), 2);
+    assert!(!index.is_empty());
+    assert_eq!(paths(&index, "pain"), ["a.md"]);
+
+    // Replace: the old content is gone, the count is unchanged.
+    index.upsert("a.md", "# Alpha\n\nLa brioche maintenant.").unwrap();
+    assert_eq!(index.len(), 2);
+    assert!(paths(&index, "pain").is_empty());
+    assert_eq!(paths(&index, "brioche"), ["a.md"]);
+
+    index.remove("a.md").unwrap();
+    assert_eq!(index.len(), 1);
+    assert!(paths(&index, "brioche").is_empty());
+    index.remove("missing.md").unwrap();
+    assert_eq!(index.len(), 1);
+
+    index.clear().unwrap();
+    assert!(index.is_empty());
+    assert!(paths(&index, "croissant").is_empty());
+
+    // Still usable after a clear.
+    index.upsert("c.md", "croissant").unwrap();
+    assert_eq!(paths(&index, "croissant"), ["c.md"]);
+}
+
+#[test]
+fn remove_is_exact_on_path() {
+    let (_dir, index) = new_index();
+    index.upsert("Notes/a.md", "mot").unwrap();
+    index.upsert("notes/a.md", "mot").unwrap();
+    index.upsert("Notes/a.md.bak", "mot").unwrap();
+    index.remove("Notes/a.md").unwrap();
+    assert_eq!(sorted(paths(&index, "mot")), ["Notes/a.md.bak", "notes/a.md"]);
+}
+
+#[test]
+fn upsert_many_single_commit_and_duplicates() {
+    let (_dir, index) = new_index();
+    index.upsert("old.md", "ancien contenu").unwrap();
+    let docs = vec![
+        ("one.md".to_string(), "premier document".to_string()),
+        ("two.md".to_string(), "second document".to_string()),
+        ("old.md".to_string(), "nouveau contenu".to_string()),
+        ("one.md".to_string(), "premier remplace".to_string()),
+    ];
+    index.upsert_many(&docs).unwrap();
+    assert_eq!(index.len(), 3);
+    assert_eq!(paths(&index, "remplace"), ["one.md"]);
+    assert_eq!(paths(&index, "document"), ["two.md"]);
+    assert!(paths(&index, "ancien").is_empty());
+    index.upsert_many(&[]).unwrap();
+    assert_eq!(index.len(), 3);
+}
+
+#[test]
+fn hit_fields_are_filled() {
+    let (_dir, index) = new_index();
+    index.upsert("Clients/brief.md", "# Brief du client\n\nRefonte du site vitrine.").unwrap();
+    index.upsert("Clients/sans-titre.md", "Refonte sans heading.").unwrap();
+    let hits = index.search("refonte", 10, &all).unwrap();
+    assert_eq!(hits.len(), 2);
+    let brief = hits.iter().find(|h| h.path == "Clients/brief.md").unwrap();
+    assert_eq!(brief.title, "Brief du client");
+    assert!(brief.snippet.contains("<mark>Refonte</mark> du site"), "{}", brief.snippet);
+    assert!(brief.score > 0.0);
+    let other = hits.iter().find(|h| h.path == "Clients/sans-titre.md").unwrap();
+    assert_eq!(other.title, "sans-titre");
+    // `Hit` must be Debug + Clone + Serialize.
+    fn assert_traits<T: serde::Serialize + Clone + std::fmt::Debug>(_: &T) {}
+    assert_traits(brief);
+}
+
+#[test]
+fn accent_folding_and_case() {
+    let (_dir, index) = new_index();
+    index.upsert("cv.md", "Mon Résumé professionnel, pour l'ÉLÈVE Zoë à Besançon.").unwrap();
+    for q in ["resume", "RESUME", "résumé", "Résume", "eleve", "élève", "zoe", "besancon", "BESANÇON"] {
+        assert_eq!(paths(&index, q), ["cv.md"], "query {q:?}");
+    }
+    let hits = index.search("eleve", 5, &all).unwrap();
+    assert!(hits[0].snippet.contains("<mark>ÉLÈVE</mark>"), "{}", hits[0].snippet);
+    // No stemming: a different word form is not a match (beyond prefixing).
+    assert!(paths(&index, "professionnelle").is_empty());
+}
+
+#[test]
+fn no_stop_words() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "the le la de and or not").unwrap();
+    for q in ["the", "le", "de", "and", "or", "not"] {
+        assert_eq!(paths(&index, q), ["a.md"], "query {q:?}");
+    }
+}
+
+#[test]
+fn last_word_is_a_prefix() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "La boulangerie Martin ouvre tôt.").unwrap();
+    index.upsert("b.md", "Le boulevard est fermé.").unwrap();
+    index.upsert("c.md", "Rien à voir.").unwrap();
+    assert_eq!(sorted(paths(&index, "boul")), ["a.md", "b.md"]);
+    assert_eq!(paths(&index, "boulang"), ["a.md"]);
+    assert_eq!(paths(&index, "martin boul"), ["a.md"]);
+    assert_eq!(paths(&index, "ferm"), ["b.md"]);
+    // Only the LAST word is a prefix.
+    assert!(paths(&index, "boul martin").is_empty());
+    assert_eq!(paths(&index, "boulangerie mart"), ["a.md"]);
+    // A full word ranks above a mere prefix match.
+    index.upsert("d.md", "Un boul tout court.").unwrap();
+    assert_eq!(paths(&index, "boul")[0], "d.md");
+}
+
+#[test]
+fn multiple_words_use_and_semantics() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "pain croissant").unwrap();
+    index.upsert("b.md", "pain brioche").unwrap();
+    index.upsert("c.md", "# Croissant\n\nbrioche").unwrap();
+    assert_eq!(sorted(paths(&index, "pain")), ["a.md", "b.md"]);
+    assert_eq!(paths(&index, "pain croissant"), ["a.md"]);
+    assert_eq!(paths(&index, "croissant pain"), ["a.md"]);
+    // Words may match in different fields (title + body).
+    assert_eq!(paths(&index, "croissant brioche"), ["c.md"]);
+    assert!(paths(&index, "pain croissant brioche").is_empty());
+}
+
+#[test]
+fn title_matches_rank_above_body_matches() {
+    let (_dir, index) = new_index();
+    index.upsert("body.md", "# Divers\n\nfacture facture facture facture facture facture").unwrap();
+    index.upsert("title.md", "# Facture mars\n\nMontant dû en fin de mois.").unwrap();
+    index.upsert("noise.md", "# Autre\n\nrien").unwrap();
+    assert_eq!(paths(&index, "facture"), ["title.md", "body.md"]);
+    assert_eq!(paths(&index, "fact"), ["title.md", "body.md"]);
+    assert_eq!(paths(&index, "facture "), ["title.md", "body.md"]);
+    let hits = index.search("facture", 10, &all).unwrap();
+    assert!(hits[0].score > hits[1].score);
+}
+
+#[test]
+fn file_name_path_and_tags_are_searchable() {
+    let (_dir, index) = new_index();
+    index
+        .upsert("Clients/Boulangerie Martin/brief.md", "# Document\n\nContenu #urgent #projet/site-v2")
+        .unwrap();
+    index.upsert("x.md", "---\ntags: [compta, Élevage]\n---\nvide").unwrap();
+    let target = ["Clients/Boulangerie Martin/brief.md"];
+    assert_eq!(paths(&index, "brief"), target);
+    assert_eq!(paths(&index, "brief.md"), target);
+    assert_eq!(paths(&index, "boulangerie martin"), target);
+    assert_eq!(paths(&index, "clients"), target);
+    assert_eq!(paths(&index, "urgent"), target);
+    assert_eq!(paths(&index, "#urgent"), target);
+    assert_eq!(paths(&index, "#projet/site-v2"), target);
+    assert_eq!(paths(&index, "compta"), ["x.md"]);
+    assert_eq!(paths(&index, "elevage"), ["x.md"]);
+}
+
+#[test]
+fn empty_and_blank_queries_return_nothing() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "contenu").unwrap();
+    for q in ["", " ", "\t\n", "   \u{a0} "] {
+        assert!(index.search(q, 10, &all).unwrap().is_empty(), "query {q:?}");
+    }
+    assert!(index.search("contenu", 0, &all).unwrap().is_empty());
+}
+
+#[test]
+fn garbage_queries_never_error() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "# Foo\n\nfoo bar AND OR baz").unwrap();
+    let long = "x".repeat(5000);
+    let many = "mot ".repeat(500);
+    let queries = [
+        "\"((",
+        "AND OR",
+        "foo:bar",
+        "*",
+        "\"",
+        "\"\"",
+        "\"\"\"",
+        "(",
+        ")",
+        "foo AND",
+        "OR foo",
+        "foo~2",
+        "foo^3",
+        "+foo -bar",
+        "title:",
+        ":",
+        "\\",
+        "[a TO b]",
+        "{a TO b}",
+        "foo*",
+        "*foo",
+        "?",
+        "a/b\\c",
+        "\"foo",
+        "foo\"",
+        "\"foo\" \"",
+        "<script>",
+        "é\u{301}\u{0}",
+        "🙂 foo",
+        "NOT",
+        "-",
+        "&&",
+        "||",
+        "!",
+        "foo.*",
+        ".*",
+        "\"foo bar",
+        "(foo OR bar) AND baz^2~",
+        long.as_str(),
+        many.as_str(),
+    ];
+    for q in queries {
+        let result = index.search(q, 10, &all);
+        assert!(result.is_ok(), "query {q:?} failed: {result:?}");
+    }
+    // Operators are plain words; punctuation is a separator.
+    assert_eq!(paths(&index, "AND OR"), ["a.md"]);
+    assert_eq!(paths(&index, "foo:bar"), ["a.md"]);
+    assert_eq!(paths(&index, "\"(( foo"), ["a.md"]);
+    assert_eq!(paths(&index, "(foo OR bar) AND baz"), ["a.md"]);
+    assert!(paths(&index, "*").is_empty());
+    assert!(paths(&index, "foo AND missing").is_empty());
+}
+
+#[test]
+fn quoted_phrases() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "le pain au chocolat du matin").unwrap();
+    index.upsert("b.md", "du chocolat, puis du pain").unwrap();
+    assert_eq!(sorted(paths(&index, "pain chocolat")), ["a.md", "b.md"]);
+    assert_eq!(paths(&index, "\"pain au chocolat\""), ["a.md"]);
+    assert_eq!(paths(&index, "\"chocolat puis\""), ["b.md"]);
+    assert!(paths(&index, "\"chocolat pain\"").is_empty());
+    // Phrase + trailing prefix word.
+    assert_eq!(paths(&index, "\"pain au chocolat\" mat"), ["a.md"]);
+    assert!(paths(&index, "\"pain au chocolat\" puis").is_empty());
+    // A quoted single word is an exact word, not a prefix.
+    assert!(paths(&index, "\"choco\"").is_empty());
+    assert_eq!(sorted(paths(&index, "choco")), ["a.md", "b.md"]);
+    // Unbalanced quote: falls back to plain words (last one a prefix).
+    assert_eq!(sorted(paths(&index, "\"pain choco")), ["a.md", "b.md"]);
+    let hits = index.search("\"pain au chocolat\"", 5, &all).unwrap();
+    assert!(
+        hits[0].snippet.contains("<mark>pain</mark> <mark>au</mark> <mark>chocolat</mark>"),
+        "{}",
+        hits[0].snippet
+    );
+}
+
+#[test]
+fn parse_query_clauses() {
+    use Clause::*;
+    let w = |s: &str| Word(s.to_string());
+    assert_eq!(parse_query("Été chaud"), [w("ete"), Prefix("chaud".into())]);
+    assert_eq!(
+        parse_query("\"Pain au Lait\" x"),
+        [Phrase(vec!["pain".into(), "au".into(), "lait".into()]), Prefix("x".into())]
+    );
+    assert_eq!(parse_query("a \"b\""), [w("a"), w("b")]);
+    assert_eq!(parse_query("a \"b"), [w("a"), Prefix("b".into())]);
+    assert!(parse_query(" \"\" * ").is_empty());
+    assert_eq!(parse_query(&"w ".repeat(100)).len(), MAX_CLAUSES);
+}
+
+#[test]
+fn allow_filter_still_returns_limit_hits() {
+    let (_dir, index) = new_index();
+    let mut docs = Vec::new();
+    for i in 0..400 {
+        // Private documents are more relevant, so they fill the first pages.
+        docs.push((format!("private/{i:03}.md"), "secret secret secret secret".to_string()));
+    }
+    for i in 0..30 {
+        docs.push((format!("public/{i:03}.md"), format!("un secret partagé numéro {i} parmi d'autres mots")));
+    }
+    index.upsert_many(&docs).unwrap();
+    assert_eq!(index.len(), 430);
+
+    let allow = |p: &str| p.starts_with("public/");
+    let hits = index.search("secret", 10, &allow).unwrap();
+    assert_eq!(hits.len(), 10);
+    assert!(hits.iter().all(|h| h.path.starts_with("public/")));
+    let unique: std::collections::HashSet<_> = hits.iter().map(|h| &h.path).collect();
+    assert_eq!(unique.len(), 10, "no duplicate across pages");
+    assert!(hits.windows(2).all(|w| w[0].score >= w[1].score), "sorted by score");
+
+    // Exhaustion: fewer allowed documents than the limit.
+    assert_eq!(index.search("secret", 100, &allow).unwrap().len(), 30);
+    assert_eq!(index.search("secret", 1, &allow).unwrap().len(), 1);
+    assert!(index.search("secret", 10, &|_| false).unwrap().is_empty());
+    assert_eq!(index.search("secret", 1000, &all).unwrap().len(), 430);
+    assert_eq!(index.search("secret", usize::MAX, &all).unwrap().len(), 430);
+
+    // The filter is only ever called with indexed paths.
+    let only = |p: &str| p == "private/399.md";
+    let hits = index.search("secret", 5, &only).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, "private/399.md");
+}
+
+#[test]
+fn snippet_escapes_html() {
+    let (_dir, index) = new_index();
+    index
+        .upsert(
+            "xss.md",
+            "Avant <script>alert('x')</script> & \"quote\" danger <img src=x onerror=alert(1)> fin",
+        )
+        .unwrap();
+    for q in ["danger", "script", "alert", "zzz xss", "<script>"] {
+        let hits = index.search(q, 5, &all).unwrap();
+        let hits = if hits.is_empty() { index.search("xss", 5, &all).unwrap() } else { hits };
+        let snippet = &hits[0].snippet;
+        let stripped = snippet.replace("<mark>", "").replace("</mark>", "");
+        assert!(!stripped.contains('<') && !stripped.contains('>'), "{q:?}: {snippet}");
+        assert!(!stripped.contains('"') && !stripped.contains('\''), "{q:?}: {snippet}");
+        assert!(snippet.contains("&lt;"), "{q:?}: {snippet}");
+    }
+    let hits = index.search("script", 5, &all).unwrap();
+    assert!(hits[0].snippet.contains("&lt;<mark>script</mark>&gt;alert(&#39;x&#39;)&lt;/<mark>script</mark>&gt; &amp; &quot;quote&quot;"), "{}", hits[0].snippet);
+}
+
+#[test]
+fn snippet_surrounds_first_match_and_is_short() {
+    let (_dir, index) = new_index();
+    let filler = "lorem ipsum dolor sit amet ".repeat(40);
+    let content = format!("# Titre\n\n{filler}\nIci la boulangerie   Martin\nest citée. {filler}");
+    index.upsert("long.md", &content).unwrap();
+    let hits = index.search("boulang", 5, &all).unwrap();
+    let snippet = &hits[0].snippet;
+    assert!(snippet.contains("Ici la <mark>boulangerie</mark> Martin est citée."), "{snippet}");
+    assert!(snippet.starts_with('…') && snippet.ends_with('…'), "{snippet}");
+    let plain = snippet.replace("<mark>", "").replace("</mark>", "");
+    let len = plain.chars().count();
+    assert!((60..=SNIPPET_CHARS + 2).contains(&len), "length {len}: {snippet}");
+    assert!(!plain.contains('\n') && !plain.contains("  "));
+}
+
+#[test]
+fn snippet_without_body_match_is_the_beginning() {
+    let (_dir, index) = new_index();
+    index
+        .upsert(
+            "Factures/mars.md",
+            "---\ntitle: caché\ntags: [compta]\n---\n# Facture\n\nPremière ligne du corps.\nSuite.",
+        )
+        .unwrap();
+    // Matches only the path or a front matter tag.
+    for q in ["mars", "compta"] {
+        let hits = index.search(q, 5, &all).unwrap();
+        assert_eq!(hits.len(), 1, "{q}");
+        assert!(hits[0].snippet.starts_with("Première ligne du corps. Suite."), "{q}: {}", hits[0].snippet);
+    }
+    // Front matter is searchable but never shown.
+    let hits = index.search("cache", 5, &all).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].snippet.contains("title") && !hits[0].snippet.contains("---"), "{}", hits[0].snippet);
+
+    index.upsert("empty.md", "").unwrap();
+    index.upsert("only-title.md", "# Seul").unwrap();
+    assert_eq!(index.search("empty", 5, &all).unwrap()[0].snippet, "");
+    assert_eq!(index.search("only", 5, &all).unwrap()[0].snippet, "# Seul");
+}
+
+#[test]
+fn make_snippet_edge_cases() {
+    let m = Matcher::new(&parse_query("élève"));
+    assert_eq!(make_snippet("", &m), "");
+    assert_eq!(make_snippet("---\na: b\n---\n", &m), "");
+    assert_eq!(make_snippet("l'ÉLÈVE", &m), "l&#39;<mark>ÉLÈVE</mark>");
+    // Multi-byte text around the cut points must not panic.
+    let text = "é".repeat(500) + " élèves " + &"ü€🙂".repeat(300);
+    let snippet = make_snippet(&text, &m);
+    assert!(snippet.contains("<mark>élèves</mark>"), "{snippet}");
+    let unbroken = "🙂".repeat(1000);
+    assert_eq!(make_snippet(&unbroken, &m).chars().count(), SNIPPET_CHARS + 1);
+}
+
+#[test]
+fn reopen_persists_documents() {
+    let dir = TempDir::new().unwrap();
+    {
+        let index = SearchIndex::open(dir.path()).unwrap();
+        index.upsert("a.md", "# Persistant\n\ncontenu durable").unwrap();
+        index.upsert("b.md", "autre").unwrap();
+    }
+    let index = SearchIndex::open(dir.path()).unwrap();
+    assert_eq!(index.len(), 2);
+    let hits = index.search("durable", 5, &all).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Persistant");
+    index.upsert("c.md", "encore").unwrap();
+    drop(index);
+    assert_eq!(SearchIndex::open(dir.path()).unwrap().len(), 3);
+}
+
+#[test]
+fn open_creates_missing_directories() {
+    let dir = TempDir::new().unwrap();
+    let nested = dir.path().join("brains/42/index");
+    let index = SearchIndex::open(&nested).unwrap();
+    index.upsert("a.md", "x").unwrap();
+    assert_eq!(index.len(), 1);
+}
+
+#[test]
+fn outdated_schema_is_wiped_and_recreated() {
+    let dir = TempDir::new().unwrap();
+    {
+        let mut builder = Schema::builder();
+        let old = builder.add_text_field("legacy", tantivy::schema::TEXT | STORED);
+        let legacy = Index::create_in_dir(dir.path(), builder.build()).unwrap();
+        let mut writer: IndexWriter = legacy.writer(20_000_000).unwrap();
+        let mut doc = TantivyDocument::default();
+        doc.add_text(old, "old document");
+        writer.add_document(doc).unwrap();
+        writer.commit().unwrap();
+    }
+    let index = SearchIndex::open(dir.path()).unwrap();
+    assert!(index.is_empty());
+    index.upsert("a.md", "nouveau").unwrap();
+    assert_eq!(paths(&index, "nouveau"), ["a.md"]);
+    drop(index);
+    assert_eq!(SearchIndex::open(dir.path()).unwrap().len(), 1);
+}
+
+#[test]
+fn corrupted_index_is_wiped_and_recreated() {
+    let dir = TempDir::new().unwrap();
+    {
+        let index = SearchIndex::open(dir.path()).unwrap();
+        index.upsert("a.md", "contenu").unwrap();
+    }
+    std::fs::write(dir.path().join("meta.json"), b"{ not json at all").unwrap();
+    std::fs::create_dir(dir.path().join("stray-dir")).unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    assert!(index.is_empty());
+    index.upsert("b.md", "contenu").unwrap();
+    assert_eq!(paths(&index, "contenu"), ["b.md"]);
+    assert!(!dir.path().join("stray-dir").exists());
+}
+
+#[test]
+fn second_writer_on_same_dir_fails_without_wiping() {
+    let dir = TempDir::new().unwrap();
+    let first = SearchIndex::open(dir.path()).unwrap();
+    first.upsert("a.md", "contenu").unwrap();
+    assert!(SearchIndex::open(dir.path()).is_err());
+    // The live index is untouched.
+    assert_eq!(first.len(), 1);
+    first.upsert("b.md", "contenu").unwrap();
+    assert_eq!(paths(&first, "contenu").len(), 2);
+}
+
+#[test]
+fn huge_input_is_capped() {
+    let (_dir, index) = new_index();
+    let mut content = String::from("# Gros fichier\n\ndebutmot ");
+    while content.len() < MAX_BODY_BYTES - 1 {
+        content.push_str("été ");
+    }
+    // Force the cap to land inside a multi-byte character.
+    content.push_str("ééééé finmot ");
+    content.push_str(&"reste ".repeat(100_000));
+    index.upsert("big.md", &content).unwrap();
+    assert_eq!(paths(&index, "debutmot"), ["big.md"]);
+    assert!(paths(&index, "finmot").is_empty());
+    assert!(paths(&index, "reste").is_empty());
+    let hits = index.search("gros", 1, &all).unwrap();
+    assert!(hits[0].snippet.chars().count() < 200);
+
+    // Tokens that are absurdly long are skipped, not fatal.
+    index.upsert("blob.md", &format!("{} suite", "a".repeat(100_000))).unwrap();
+    assert_eq!(paths(&index, "suite"), ["blob.md"]);
+}
+
+#[test]
+fn concurrent_upserts_and_searches() {
+    let (_dir, index) = new_index();
+    let index = Arc::new(index);
+    index.upsert("seed.md", "commun graine").unwrap();
+    const WRITERS: usize = 4;
+    const PER_WRITER: usize = 12;
+
+    std::thread::scope(|scope| {
+        for w in 0..WRITERS {
+            let index = Arc::clone(&index);
+            scope.spawn(move || {
+                for i in 0..PER_WRITER {
+                    let path = format!("w{w}/doc{i}.md");
+                    index.upsert(&path, &format!("# Doc {w} {i}\n\ncommun auteur{w} numero{i}")).unwrap();
+                    // Read-your-writes: visible right after the call returns.
+                    let hits = index.search(&format!("auteur{w} \"numero{i}\""), 5, &all).unwrap();
+                    assert!(hits.iter().any(|h| h.path == path), "{path} not visible");
+                    if i % 4 == 3 {
+                        index.remove(&format!("w{w}/doc{}.md", i - 1)).unwrap();
+                    }
+                }
+            });
+        }
+        for _ in 0..4 {
+            let index = Arc::clone(&index);
+            scope.spawn(move || {
+                for _ in 0..150 {
+                    let hits = index.search("commun", 100, &|p| !p.starts_with("w0/")).unwrap();
+                    assert!(hits.iter().any(|h| h.path == "seed.md"));
+                    assert!(hits.iter().all(|h| !h.path.starts_with("w0/")));
+                    assert!(!index.is_empty());
+                }
+            });
+        }
+    });
+
+    let removed_per_writer = PER_WRITER / 4;
+    assert_eq!(index.len(), 1 + WRITERS * (PER_WRITER - removed_per_writer));
+    assert_eq!(paths(&index, "commun").len(), index.len());
+}

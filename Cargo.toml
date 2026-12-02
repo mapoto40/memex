@@ -6,7 +6,7 @@ members = [
     "crates/memex-i18n",
     "crates/memex-store",
     "crates/memex-vault",
-    # "crates/memex-search",
+    "crates/memex-search",
     # "crates/memex-service",
     # "crates/memex-sync",
     "crates/memex-auth",
