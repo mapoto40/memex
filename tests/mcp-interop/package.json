@@ -1,8 +1,0 @@
-{
-  "name": "memex-mcp-interop",
-  "private": true,
-  "type": "module",
-  "description": "Checks the Memex MCP endpoint and OAuth server against the official MCP TypeScript SDK",
-  "scripts": { "test": "./run.sh" },
-  "dependencies": { "@modelcontextprotocol/sdk": "^1.32.0" }
-}
