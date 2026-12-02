@@ -22,7 +22,7 @@ exclude = ["crates/memex-ui"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "AGPL-3.0-only"
+license = "FSL-1.1-ALv2"
 repository = "https://github.com/mapoto40/memex"
 rust-version = "1.88"
 

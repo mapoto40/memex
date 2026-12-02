@@ -9,8 +9,13 @@ is organised.
 - **English first.** Code, comments, commit messages, issues and
   documentation are in English. The interface is translated (see below).
 - **Security issues are not public issues.** See [SECURITY.md](SECURITY.md).
-- **Licence.** Memex is licensed under the AGPL-3.0. By submitting a
-  contribution you agree to license it under the same terms.
+- **Licence and CLA.** Memex is source-available under the
+  [Functional Source License](LICENSE) (`FSL-1.1-ALv2`). Before a pull
+  request can be merged you must sign the
+  [Contributor License Agreement](CLA.md): you keep the copyright on your
+  contribution and give the maintainer the right to distribute it under the
+  project's licence and to relicense it, including under commercial terms.
+  A bot asks you to sign on your first pull request (see below).
 - Be kind. See the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Getting started
@@ -108,6 +113,16 @@ add the code to `LANGS` in `crates/memex-i18n/src/lib.rs`.
 | A notification provider | `crates/memex-notify/src/providers` (one file per provider) |
 | The installer | `crates/memex-cli/src/setup`, `install.sh` |
 | The web UI | `crates/memex-ui`, `docs/ui.md` |
+
+## Signing the CLA
+
+When you open your first pull request, the CLA Assistant bot comments with
+a link to [CLA.md](CLA.md) and asks you to reply with:
+
+> I have read the CLA Document and I hereby sign the CLA
+
+That is all; it is remembered for later pull requests. If you contribute on
+behalf of your employer, make sure you are allowed to.
 
 ## Commit messages
 

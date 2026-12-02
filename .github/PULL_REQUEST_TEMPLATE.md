@@ -8,6 +8,7 @@
 
 ## Checklist
 
+- [ ] I have read and signed the [Contributor License Agreement](../blob/main/CLA.md) (the bot asks on a first pull request)
 - [ ] `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` are clean
 - [ ] `cargo test --workspace` passes
 - [ ] New user-facing strings are in every `locales/<lang>` catalogue

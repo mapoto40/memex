@@ -2,6 +2,8 @@
 
 **A self-hosted shared brain for humans and their AIs.**
 
+Source-available under the [Functional Source License](#license).
+
 Memex is a server that hosts *brains*: folders of Markdown notes, compatible
 with Obsidian. People work in them from the web app; AI assistants (Claude,
 Cursor, anything that speaks MCP) connect to the same notes and act on behalf
@@ -175,5 +177,14 @@ problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-[AGPL-3.0](LICENSE). If you run a modified Memex as a service, you must offer
-its source to its users.
+Memex is **source-available** under the
+[Functional Source License, Version 1.1, ALv2 Future License](LICENSE)
+(`FSL-1.1-ALv2`). It is not an open source licence. In short:
+
+- **You may** use, modify and self-host Memex freely, including inside a
+  company and for commercial work.
+- **You may not** offer it to others as a product or service that competes
+  with Memex.
+- **Each version becomes Apache 2.0** two years after its release.
+
+The [licence text](LICENSE) is what applies; this summary is only a guide.
