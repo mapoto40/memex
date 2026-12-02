@@ -271,8 +271,7 @@ impl QuadTree {
                 continue;
             }
             let (mut q, mut sx, mut sy) = (0.0f32, 0.0f32, 0.0f32);
-            for k in first..first + 4 {
-                let child = self.cells[k];
+            for child in &self.cells[first..first + 4] {
                 q += child.charge;
                 sx += child.cx * child.charge;
                 sy += child.cy * child.charge;
