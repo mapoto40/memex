@@ -3,7 +3,7 @@
 # request, and records signatures on the `cla-signatures` branch.
 #
 # One-time setup by the maintainer:
-#   1. Create an empty branch named `cla-signatures`.
+#   1. Create a branch named `cla-signatures` (the action does not create it).
 #   2. If `main` is protected, add a fine-grained personal access token with
 #      "Contents: read and write" on this repository as the secret
 #      PERSONAL_ACCESS_TOKEN; otherwise the default GITHUB_TOKEN is enough.
