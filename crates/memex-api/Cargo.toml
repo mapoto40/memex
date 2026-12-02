@@ -1,0 +1,17 @@
+[package]
+name = "memex-api"
+description = "HTTP API, OAuth endpoints and embedded web UI for Memex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memex-core.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }

@@ -1,0 +1,77 @@
+[workspace]
+resolver = "2"
+members = [
+    # (crates are added to the workspace as they are implemented)
+    "crates/memex-core",
+    "crates/memex-i18n",
+    # "crates/memex-store",
+    # "crates/memex-vault",
+    # "crates/memex-search",
+    # "crates/memex-service",
+    # "crates/memex-sync",
+    # "crates/memex-auth",
+    # "crates/memex-notify",
+    # "crates/memex-mcp",
+    "crates/memex-api",
+    "crates/memex-cli",
+    # "xtask",
+]
+# The web UI targets wasm32 and is built separately (see `cargo xtask ui`).
+exclude = ["crates/memex-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/mapoto40/memex"
+rust-version = "1.88"
+
+[workspace.dependencies]
+memex-core = { path = "crates/memex-core" }
+memex-i18n = { path = "crates/memex-i18n" }
+memex-store = { path = "crates/memex-store" }
+memex-vault = { path = "crates/memex-vault" }
+memex-search = { path = "crates/memex-search" }
+memex-service = { path = "crates/memex-service" }
+memex-sync = { path = "crates/memex-sync" }
+memex-auth = { path = "crates/memex-auth" }
+memex-notify = { path = "crates/memex-notify" }
+memex-mcp = { path = "crates/memex-mcp" }
+memex-api = { path = "crates/memex-api" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "process", "io-util", "net", "fs"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "limit", "compression-gzip", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+blake3 = "1"
+sha2 = "0.10"
+rand = "0.9"
+base64 = "0.22"
+hex = "0.4"
+time = { version = "0.3", features = ["formatting", "macros"] }
+tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+async-trait = "0.1"
+url = "2"
+clap = { version = "4", features = ["derive", "env"] }
+toml = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 1

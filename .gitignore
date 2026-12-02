@@ -1,0 +1,9 @@
+/target
+/crates/memex-ui/target
+/crates/memex-ui/dist
+/crates/memex-ui/node_modules
+/data
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
