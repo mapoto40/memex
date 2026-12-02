@@ -1,0 +1,15 @@
+## What and why
+
+<!-- What does this change, and what problem does it solve? -->
+
+## How it was tested
+
+<!-- Tests added or updated, and what you ran. -->
+
+## Checklist
+
+- [ ] `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` are clean
+- [ ] `cargo test --workspace` passes
+- [ ] New user-facing strings are in every `locales/<lang>` catalogue
+- [ ] API or behaviour changes are reflected in `docs/`
+- [ ] If this touches who can see what: I checked what a user without access learns from it

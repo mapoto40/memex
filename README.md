@@ -168,6 +168,11 @@ is missing.
 - **V1** — desktop app (Tauri), local sync, conflict handling in the app
 - **V2** — visual history, semantic search, mobile
 
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security
+problems privately, as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 [AGPL-3.0](LICENSE). If you run a modified Memex as a service, you must offer
