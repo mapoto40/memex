@@ -149,8 +149,9 @@ impl StaticModel {
                 continue;
             }
             let start = self.table_offset + row * dim * 4;
-            for (acc, bytes) in sum.iter_mut().zip(self.weights[start..start + dim * 4].chunks_exact(4)) {
-                *acc += f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let (values, _) = self.weights[start..start + dim * 4].as_chunks::<4>();
+            for (acc, bytes) in sum.iter_mut().zip(values) {
+                *acc += f32::from_le_bytes(*bytes);
             }
             count += 1;
         }

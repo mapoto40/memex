@@ -26,7 +26,9 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut lanes = [0.0f32; 8];
     let len = a.len().min(b.len());
     let split = len - len % 8;
-    for (x, y) in a[..split].chunks_exact(8).zip(b[..split].chunks_exact(8)) {
+    let (xs, _) = a[..split].as_chunks::<8>();
+    let (ys, _) = b[..split].as_chunks::<8>();
+    for (x, y) in xs.iter().zip(ys) {
         for i in 0..8 {
             lanes[i] += x[i] * y[i];
         }
@@ -50,7 +52,7 @@ pub fn extend_from_bytes(out: &mut Vec<f32>, bytes: &[u8], dim: usize) -> bool {
     if bytes.len() != dim * 4 {
         return false;
     }
-    out.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    out.extend(bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
     true
 }
 

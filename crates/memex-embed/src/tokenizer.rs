@@ -235,8 +235,7 @@ impl Charsmap {
             .map(|b| u32::from_le_bytes(b) as usize)
             .ok_or_else(bad)?;
         let trie_end = trie_bytes.checked_add(4).filter(|end| *end <= blob.len()).ok_or_else(bad)?;
-        let trie =
-            blob[4..trie_end].chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let trie = blob[4..trie_end].as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         Ok(Charsmap { trie, replacements: blob[trie_end..].to_vec() })
     }
 
