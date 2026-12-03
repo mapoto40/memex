@@ -293,15 +293,19 @@ impl AppState {
 
     pub fn sign_out(&self) {
         let this = *self;
+        // Stop listening and leave the protected page before the session ends:
+        // otherwise a request answered 401 in the meantime, or the route guard
+        // reacting to the signed-out state, sends the user to
+        // `/login?next=…` as if the session had expired.
+        crate::realtime::disconnect();
+        nav("/login");
         spawn_local(async move {
             let _ = api::exec::<()>("POST", "/auth/logout", None).await;
-            crate::realtime::disconnect();
             this.session.set(Session::SignedOut);
             this.brains.set(Vec::new());
             this.brains_loaded.set(false);
             this.tree.set(Vec::new());
             this.tree_for.set(String::new());
-            nav("/login");
         });
     }
 
