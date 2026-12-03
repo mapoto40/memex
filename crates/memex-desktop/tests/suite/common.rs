@@ -262,6 +262,11 @@ impl Proxy {
         tokio::spawn(async move {
             loop {
                 let Ok((mut inbound, _)) = listener.accept().await else { return };
+                // Checked and registered under the lock `set_online` takes:
+                // a connection accepted while the cable is being unplugged
+                // must not survive the cut, or the device keeps a working
+                // keep-alive connection and never notices it is offline.
+                let mut list = list.lock().unwrap();
                 if !flag.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -270,7 +275,6 @@ impl Proxy {
                         let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
                     }
                 });
-                let mut list = list.lock().unwrap();
                 list.retain(|l| !l.is_finished());
                 list.push(link.abort_handle());
             }
@@ -279,9 +283,10 @@ impl Proxy {
     }
 
     pub fn set_online(&self, online: bool) {
+        let mut links = self.links.lock().unwrap();
         self.online.store(online, Ordering::SeqCst);
         if !online {
-            for link in self.links.lock().unwrap().drain(..) {
+            for link in links.drain(..) {
                 link.abort();
             }
         }
