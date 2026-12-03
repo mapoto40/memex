@@ -102,6 +102,7 @@ fn version_and_help() {
         "reset",
         "uninstall",
         "reindex",
+        "model",
         "admin-key",
         "version",
     ] {
@@ -212,4 +213,219 @@ fn maintenance_commands_round_trip() {
     let out = i.ok(&["reset", "--erase", "--yes", "--confirm", "ERASE"]);
     assert!(out.contains("pre-erase-") && out.contains("/setup?key="), "{out}");
     assert!(i.ok(&["status"]).contains("Users: 0,"));
+}
+
+/// Like [`Instance::memex`], with the model download pointed at `model_url`.
+fn memex_with_model_url(instance: &Instance, model_url: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_memex"))
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("MEMEX_CONFIG", instance.config())
+        .env("MEMEX_UPDATE_URL", "http://127.0.0.1:1/feed")
+        .env("MEMEX_MODEL_URL", model_url)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// Serves the files of `dir` over HTTP on a local port, for `requests` requests.
+fn serve_files(dir: PathBuf, requests: usize) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(requests) {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut header = String::new();
+            while reader.read_line(&mut header).unwrap() > 2 {
+                header.clear();
+            }
+            let name =
+                request_line.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+            match std::fs::read(dir.join(&name)) {
+                Ok(body) if !name.contains("..") => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(head.as_bytes()).unwrap();
+                    stream.write_all(&body).unwrap();
+                }
+                _ => stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap(),
+            }
+        }
+    });
+    url
+}
+
+#[test]
+fn model_install_status_and_remove() {
+    let i = Instance::new();
+    // No instance yet: nothing to attach a model to.
+    assert!(i.fails(&["model", "status"]).contains("No Memex data"));
+    drop(memex_service::Service::open(&i.data()).unwrap());
+
+    let status = i.ok(&["model", "status"]);
+    assert!(status.contains("Semantic search: off"), "{status}");
+    assert!(status.contains("potion-multilingual-128M") && status.contains("license MIT"), "{status}");
+    assert!(status.contains("not installed") && status.contains("0 notes, 0 passages"), "{status}");
+    assert!(i.ok(&["status"]).contains("Semantic search: off"));
+
+    // Offline installation from a directory.
+    let source = i.dir.path().join("tiny");
+    let manifest = memex_embed::testing::write_tiny_model(&source, "tiny-cli");
+    let from = source.to_string_lossy().into_owned();
+    let out = i.ok(&["model", "install", "--from", &from]);
+    assert!(out.contains("Model tiny-cli installed in"), "{out}");
+    assert!(out.contains("License: CC0-1.0") && out.contains("Semantic search is on"), "{out}");
+    let installed = i.data().join("models/tiny-cli");
+    assert_eq!(memex_embed::Manifest::read(&installed).unwrap(), manifest);
+    memex_embed::StaticModel::load(&installed).unwrap();
+    let status = i.ok(&["model", "status"]);
+    assert!(
+        status.contains("Semantic search: on") && status.contains("Tiny test model (tiny-cli)"),
+        "{status}"
+    );
+    assert!(status.contains(&format!("installed in {}", installed.display())), "{status}");
+    assert!(i.ok(&["status"]).contains("Semantic search: on (model tiny-cli, 0 notes indexed)"));
+    let french = i.ok(&["--lang", "fr", "model", "status"]);
+    assert!(
+        french.contains("Recherche sémantique : activée") && french.contains("licence CC0-1.0"),
+        "{french}"
+    );
+    {
+        let store = memex_store::Store::open(&i.data().join("memex.db")).unwrap();
+        assert_eq!(store.get_setting("semantic_enabled").unwrap().as_deref(), Some("true"));
+        assert_eq!(store.get_setting("semantic_model").unwrap().as_deref(), Some("tiny-cli"));
+    }
+
+    // From an archive, as published by the release workflow.
+    let dist = i.dir.path().join("dist");
+    std::fs::create_dir(&dist).unwrap();
+    let archive = memex_embed::testing::pack_archive(&source, &dist);
+    let out = i.ok(&["model", "install", "--from", &archive.to_string_lossy()]);
+    assert!(out.contains("Model tiny-cli installed"), "{out}");
+
+    // A tampered archive is rejected and the installed model is untouched.
+    let mut weights = std::fs::read(source.join("model.safetensors")).unwrap();
+    let last = weights.len() - 1;
+    weights[last] ^= 1;
+    std::fs::write(source.join("model.safetensors"), &weights).unwrap();
+    let bad_dist = i.dir.path().join("bad-dist");
+    std::fs::create_dir(&bad_dist).unwrap();
+    let bad_archive = memex_embed::testing::pack_archive(&source, &bad_dist);
+    let out = i.fails(&["model", "install", "--from", &bad_archive.to_string_lossy()]);
+    assert!(out.contains("model.safetensors") && out.contains("SHA-256"), "{out}");
+    // The same from the tampered directory, and from paths that are not models.
+    assert!(i.fails(&["model", "install", "--from", &from]).contains("model.safetensors"));
+    assert!(i.fails(&["model", "install", "--from", "/nonexistent/model"]).contains("does not exist"));
+    assert!(!i.fails(&["model", "install", "--from", &i.config().to_string_lossy()]).is_empty());
+    memex_embed::StaticModel::load(&installed).unwrap();
+    let left: Vec<_> =
+        std::fs::read_dir(i.data().join("models")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["tiny-cli"], "no staging directory is left behind");
+
+    // Removal asks for confirmation; vectors are kept unless --purge.
+    {
+        let store = memex_store::Store::open(&i.data().join("memex.db")).unwrap();
+        let brain = memex_core::Brain {
+            id: memex_core::new_id(),
+            slug: "b".into(),
+            name: "B".into(),
+            created_by: "x".into(),
+            created_at: 0,
+            seq: 0,
+        };
+        store.create_brain(&brain).unwrap();
+        let chunk = memex_store::NewEmbedding { start: 0, end: 1, vector: vec![0; 32] };
+        store.replace_embeddings(&brain.id, "a.md", "h", "tiny-cli", &[chunk]).unwrap();
+    }
+    assert!(i.ok(&["status"]).contains("1 notes indexed"));
+    assert!(i.fails(&["model", "remove"]).contains("--yes"));
+    assert!(installed.exists());
+    let out = i.ok(&["model", "remove", "--yes"]);
+    assert!(out.contains("Model removed") && out.contains("were kept"), "{out}");
+    assert!(!installed.exists());
+    let status = i.ok(&["model", "status"]);
+    assert!(status.contains("Semantic search: off") && status.contains("not installed"), "{status}");
+    let out = i.ok(&["model", "remove", "-y", "--purge"]);
+    assert!(out.contains("No model was installed") && out.contains("1 stored vectors were deleted"), "{out}");
+}
+
+#[test]
+fn model_download_only_accepts_the_published_files() {
+    let i = Instance::new();
+    drop(memex_service::Service::open(&i.data()).unwrap());
+    let models = i.data().join("models");
+
+    // A server answering with a valid model archive, with a matching
+    // checksum, under the published name, but not the published model:
+    // the hashes compiled into the binary decide, not the download.
+    let source = i.dir.path().join("tiny");
+    memex_embed::testing::write_tiny_model(&source, "potion-multilingual-128M");
+    let dist = i.dir.path().join("dist");
+    std::fs::create_dir(&dist).unwrap();
+    memex_embed::testing::pack_archive(&source, &dist);
+    let url = serve_files(dist.clone(), 2);
+    let out = memex_with_model_url(&i, &url, &["model", "install"]);
+    let message = text(&out);
+    assert!(!out.status.success(), "{message}");
+    assert!(message.contains("Downloading") && message.contains("100 %"), "{message}");
+    assert!(message.contains("could not be installed") && message.contains("not those of"), "{message}");
+
+    // A damaged download: the checksum published next to the archive catches it.
+    let archive = dist.join("memex-model-potion-multilingual-128M.tar.gz");
+    let mut bytes = std::fs::read(&archive).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&archive, bytes).unwrap();
+    let url = serve_files(dist, 2);
+    let message = text(&memex_with_model_url(&i, &url, &["model", "install"]));
+    assert!(message.contains("could not be installed") && message.contains("SHA-256"), "{message}");
+
+    // Nothing to download from: a clear failure, no partial state.
+    let message = text(&memex_with_model_url(&i, "http://127.0.0.1:1/nowhere", &["model", "install"]));
+    assert!(message.contains("could not be installed") && message.contains("cannot download"), "{message}");
+
+    let left = std::fs::read_dir(&models).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(left, 0, "failed installations leave nothing in the models directory");
+    let status = i.ok(&["model", "status"]);
+    assert!(status.contains("Semantic search: off") && status.contains("not installed"), "{status}");
+}
+
+/// Maintenance commands open the database of a running server. Closing it
+/// again must not take the write-ahead log away from under the server:
+/// what the server writes afterwards has to stay visible and durable.
+#[test]
+fn commands_do_not_disturb_the_database_of_a_running_server() {
+    let i = Instance::new();
+    // The "server": a service kept open in this process.
+    let service = memex_service::Service::open(&i.data()).unwrap();
+    service.store.set_setting("probe", "before").unwrap();
+    let wal = i.data().join("memex.db-wal");
+    assert!(wal.exists(), "the server runs in WAL mode");
+
+    for command in [&["status"][..], &["model", "status"], &["backup"]] {
+        i.ok(command);
+        assert!(
+            wal.exists(),
+            "`memex {}` removed the write-ahead log of the running server",
+            command.join(" ")
+        );
+    }
+
+    // Written by the server after the commands ran, read by a new process.
+    service.store.set_setting("semantic_enabled", "true").unwrap();
+    assert!(i.ok(&["model", "status"]).contains("Semantic search: on"));
+    // And still there after the server stops and starts again.
+    drop(service);
+    let service = memex_service::Service::open(&i.data()).unwrap();
+    assert_eq!(service.store.get_setting("semantic_enabled").unwrap().as_deref(), Some("true"));
+    assert_eq!(service.store.get_setting("probe").unwrap().as_deref(), Some("before"));
 }

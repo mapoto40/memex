@@ -108,7 +108,7 @@ const { tools } = await client.listTools();
 assert.deepEqual(
   tools.map((t) => t.name).sort(),
   ["append_note", "create_folder", "delete_path", "edit_note", "get_links", "list_brains", "list_directory",
-   "move_path", "read_note", "recent_changes", "search", "write_note"],
+   "move_path", "read_note", "recent_changes", "search", "semantic_search", "write_note"],
 );
 for (const t of tools) assert.equal(t.inputSchema.type, "object", `${t.name} has an object schema`);
 step("initialize and tools/list");
@@ -125,6 +125,12 @@ const hash = (r.structuredContent ?? JSON.parse(text(r))).hash;
 r = await call("read_note", { brain: brain.slug, path: "Finance/budget.md" });
 assert.equal(r.isError, true, "reading outside the consent must fail");
 r = await call("search", { brain: brain.slug, query: "confidential-figure" });
+assert.doesNotMatch(text(r), /budget/);
+// Semantic search is off on a fresh instance: the tool says so and points to `search`.
+r = await call("semantic_search", { brain: brain.slug, query: "confidential figures" });
+assert.equal(r.isError, true, "semantic_search must report that it is unavailable");
+assert.match(text(r), /error-semantic-unavailable/);
+assert.match(text(r), /`search`/);
 assert.doesNotMatch(text(r), /budget/);
 step("reads are limited to the folders ticked on the consent screen");
 

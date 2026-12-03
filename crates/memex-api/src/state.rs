@@ -17,6 +17,16 @@ pub struct ApiOptions {
     pub trusted_proxy: bool,
     pub updater: Arc<dyn UpdateController>,
     pub oauth_fetch_policy: FetchPolicy,
+    /// Set when this API is the local instance embedded in the desktop app.
+    pub desktop: Option<DesktopMode>,
+}
+
+/// How the local instance of the desktop app differs from a server: it has
+/// no accounts of its own, only a connection to a remote server.
+#[derive(Clone)]
+pub struct DesktopMode {
+    /// Whether the app is currently connected to an account on a server.
+    pub connected: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for ApiOptions {
@@ -26,6 +36,7 @@ impl Default for ApiOptions {
             trusted_proxy: false,
             updater: Arc::new(crate::hooks::NoUpdates),
             oauth_fetch_policy: FetchPolicy::default(),
+            desktop: None,
         }
     }
 }
@@ -36,6 +47,7 @@ pub struct Inner {
     pub trusted_proxy: bool,
     pub updater: Arc<dyn UpdateController>,
     pub oauth_fetch_policy: FetchPolicy,
+    pub desktop: Option<DesktopMode>,
     pub login_limiter: RateLimiter,
     pub signup_limiter: RateLimiter,
     pub register_limiter: RateLimiter,
@@ -60,6 +72,7 @@ impl AppState {
             trusted_proxy: options.trusted_proxy,
             updater: options.updater,
             oauth_fetch_policy: options.oauth_fetch_policy,
+            desktop: options.desktop,
             login_limiter: RateLimiter::new(10, Duration::from_secs(300)),
             signup_limiter: RateLimiter::new(20, Duration::from_secs(3600)),
             register_limiter: RateLimiter::new(30, Duration::from_secs(3600)),

@@ -6,6 +6,7 @@ members = [
     "crates/memex-store",
     "crates/memex-vault",
     "crates/memex-search",
+    "crates/memex-embed",
     "crates/memex-service",
     "crates/memex-sync",
     "crates/memex-auth",
@@ -16,6 +17,8 @@ members = [
     "xtask",
 ]
 # The web UI targets wasm32 and is built separately (see `cargo xtask ui`).
+# The app shell links GTK/WebKit and has its own lock file, so that the
+# workspace and the static server build never pull them (see docs/apps.md).
 exclude = ["crates/memex-ui"]
 
 [workspace.package]
@@ -31,6 +34,7 @@ memex-i18n = { path = "crates/memex-i18n" }
 memex-store = { path = "crates/memex-store" }
 memex-vault = { path = "crates/memex-vault" }
 memex-search = { path = "crates/memex-search" }
+memex-embed = { path = "crates/memex-embed" }
 memex-service = { path = "crates/memex-service" }
 memex-sync = { path = "crates/memex-sync" }
 memex-auth = { path = "crates/memex-auth" }

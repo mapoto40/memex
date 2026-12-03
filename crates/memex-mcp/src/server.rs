@@ -1,4 +1,4 @@
-//! The MCP server handler: server info and the twelve tools.
+//! The MCP server handler: server info and the thirteen tools.
 //!
 //! Every tool is a thin adapter over [`Service`]: it resolves the caller from
 //! the HTTP request, runs the (blocking) service call on the blocking pool and
@@ -31,7 +31,8 @@ How to work with it:
 - Call `list_brains` first. Every other tool takes a `brain` argument (the brain id or its slug).
 - Paths are relative to the root of the brain and use `/` as separator, for example \
 `Clients/Martin/brief.md`. Notes end with `.md`.
-- Use `search` to find notes by content, `list_directory` to browse, `read_note` to read.
+- Use `search` to find notes by the words they contain, `list_directory` to browse, `read_note` to read. \
+`semantic_search` finds notes by meaning, across languages, on servers where it is enabled.
 - Notes link to each other with `[[wiki links]]` (`[[Note name]]` or `[[Folder/Note|label]]`). Keep and \
 add such links when you write; `get_links` shows the links and backlinks of a note.
 - Prefer `edit_note` (exact text replacement) or `append_note` over rewriting a whole note with \
@@ -207,6 +208,19 @@ struct SearchParams {
     /// Brain id or slug, as returned by `list_brains`.
     brain: String,
     /// Words to look for in note titles and content.
+    query: String,
+    /// Maximum number of results (default 10, at most 50).
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct SemanticSearchParams {
+    /// Brain id or slug, as returned by `list_brains`.
+    brain: String,
+    /// What you are looking for, in natural language and in any language (a question or a
+    /// description works better than isolated keywords).
     query: String,
     /// Maximum number of results (default 10, at most 50).
     #[serde(default)]
@@ -571,6 +585,35 @@ impl MemexServer {
                 .into_iter()
                 .take(limit)
                 .map(|hit| json!({ "path": hit.path, "title": hit.title, "snippet": plain_snippet(&hit.snippet) }))
+                .collect();
+            Ok(json!({ "results": results }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Search the notes of a brain by meaning rather than by exact words: finds passages that say something close to the query even when they use other words or another language. Returns the best matching notes with their path, title, the most relevant passage and a similarity score (higher is closer). Only notes you can read are searched. Not every server has this enabled; when it answers that semantic search is unavailable, use `search` instead.",
+        annotations(title = "Semantic search", read_only_hint = true, open_world_hint = false)
+    )]
+    async fn semantic_search(
+        &self,
+        Parameters(args): Parameters<SemanticSearchParams>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        self.run(&context, move |service, p| {
+            // Checked before the brain is resolved: the answer is the same
+            // for every brain and says nothing about any of them.
+            if !service.semantic_available() {
+                return fail(
+                    "error-semantic-unavailable: semantic search is not enabled on this server. Use `search` (full-text) instead.",
+                );
+            }
+            let limit = args.limit.unwrap_or(10).clamp(1, 50) as usize;
+            let results: Vec<Value> = service
+                .semantic_search(p, &args.brain, &args.query, limit)?
+                .into_iter()
+                .take(limit)
+                .map(|hit| json!({ "path": hit.path, "title": hit.title, "excerpt": hit.excerpt, "score": hit.score }))
                 .collect();
             Ok(json!({ "results": results }))
         })

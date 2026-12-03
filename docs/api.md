@@ -82,12 +82,36 @@ A member may only attach grants on folders it owns; only admins can invite admin
 | POST | `/brains/{brain}/folders` | `{path}` → 204 |
 | GET | `/brains/{brain}/history/{path}` | → `{changes: [{seq, path, op, hash, prev_hash, size, author_id, author_name, via, client, commit_oid, at}]}` newest first |
 | GET | `/brains/{brain}/links/{path}` | → `{outgoing, incoming, unresolved}` |
-| GET | `/brains/{brain}/search?q=&limit=` | → `{hits: [{path, title, snippet, score}]}`. `snippet` is HTML-escaped with `<mark>` around matches. |
+| GET | `/brains/{brain}/search?q=&limit=&mode=` | → `{hits: [{path, title, snippet, score, match}], mode, semantic_available}`. See [Search](#search). |
 | GET | `/brains/{brain}/graph` | → `{nodes: [{path, title, degree}], edges: [{source, target}]}` |
 | GET | `/brains/{brain}/changes?limit=` | → `{changes, now}` recent activity |
 | GET | `/brains/{brain}/grants` | → `{grants: [{path, user_id, user_name, user_email, level}]}` on folders the caller owns |
 | PUT | `/brains/{brain}/grants` | `{path, user_id, level}` → 204 |
 | DELETE | `/brains/{brain}/grants?path=&user_id=` | → 204 |
+
+### Search
+
+`mode` is `keyword`, `semantic` or `hybrid`. Without it the server uses
+`hybrid` when [semantic search](semantic-search.md) is available and
+`keyword` otherwise. Asking for `semantic` or `hybrid` when it is not
+available is not an error: the search runs by keywords, and the `mode` of the
+answer says which mode was actually used. `semantic_available` tells a client
+whether offering the other modes makes sense. `limit` defaults to 20 (at
+most 100).
+
+Each hit has:
+
+- `match`: `keyword` (the words of the query occur in the note), `semantic`
+  (a passage of the note is close in meaning) or `both`. In `keyword` mode it
+  is always `keyword`, in `semantic` mode always `semantic`.
+- `snippet`: HTML-escaped. For a keyword match, an excerpt with `<mark>`
+  around the matches. For a semantic-only hit, the beginning of the best
+  matching passage (up to 300 characters), without `<mark>`.
+- `score`: higher is better; only comparable within one answer. BM25 in
+  `keyword` mode, cosine similarity in `semantic` mode, the fused rank score
+  in `hybrid` mode.
+
+Only notes the caller can read are searched, in every mode.
 
 ### Write outcomes
 
@@ -112,9 +136,35 @@ The web editor saves with `mode=merge&base=<hash it loaded>`.
 | GET / POST | `/admin/notify/channels` | POST `{kind, name, config, enabled?}` → `{channel}` |
 | PATCH / DELETE | `/admin/notify/channels/{id}` | PATCH `{name?, config?, enabled?}`. Secret fields come back blank with `<field>_set: true`; send them blank to keep the stored value. |
 | POST | `/admin/notify/channels/{id}/test` | `{to?}` → `{ok, error?}` |
+| GET | `/admin/semantic` | → the semantic search status (below) |
+| POST | `/admin/semantic` | `{enabled}` → status. Enabling downloads and installs the model in the background when it is missing, then indexes; disabling stops indexing and keeps the vectors. |
+| POST | `/admin/semantic/reindex` | → status. Drops every vector and embeds all notes again. |
+| POST | `/admin/semantic/purge` | → status. Drops every vector (they are computed again while semantic search is enabled). |
 | GET | `/admin/update` | → `{current, latest, available, mode, last_checked, notes_url, can_self_update, error}` |
 | POST | `/admin/update/check` | → same |
 | POST | `/admin/update/apply` | → `{ok, error?}`; the server restarts shortly after |
+
+The semantic search status:
+
+```json
+{
+  "enabled": true,
+  "model": { "id": "potion-multilingual-128M", "name": "…", "dimensions": 256, "size_bytes": 530984948, "license": "MIT" },
+  "installed": true,
+  "install": { "state": "idle", "progress": null, "error": null },
+  "index": { "state": "idle", "notes_indexed": 1040, "notes_total": 1040, "chunks": 6040 }
+}
+```
+
+- `model` describes the installed model, or the one that enabling would
+  download when none is installed.
+- `install.state` is `idle`, `downloading` (with `progress` from 0 to 1 when
+  the size is known), `verifying` or `failed` (with `error`: a failed
+  download, or an installed model that could not be loaded).
+- `index.state` is `idle` or `indexing`. `notes_total` counts the notes that
+  can be embedded (Markdown and text files); `chunks` the stored vectors.
+
+Poll `GET /admin/semantic` to follow an installation or an indexing run.
 
 ## OAuth consent screen
 

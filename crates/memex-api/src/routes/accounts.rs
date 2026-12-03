@@ -57,13 +57,22 @@ fn locale_of(headers: &HeaderMap, requested: Option<&str>) -> String {
 
 async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let setup_required = state.run(|svc| accounts::setup_required(&svc.store)).await?;
-    Ok(Json(json!({
+    let mut status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "setup_required": setup_required,
+        "semantic_search": state.svc.semantic_available(),
         "instance_name": state.instance_name(),
         "public_url": state.base_url(&headers),
         "languages": memex_i18n::LANGS.iter().map(|(code, name)| json!({"code": code, "name": name})).collect::<Vec<_>>(),
-    })))
+    });
+    if let Some(desktop) = &state.desktop {
+        status["desktop"] = json!(true);
+        status["connected"] = json!(desktop.connected.load(std::sync::atomic::Ordering::Relaxed));
+        // The local instance is never set up with an admin key: its only
+        // account mirrors the one on the server the app connects to.
+        status["setup_required"] = json!(false);
+    }
+    Ok(Json(status))
 }
 
 /// Opens a session and returns the user, setting the cookie. Non-browser

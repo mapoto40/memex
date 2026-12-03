@@ -32,7 +32,7 @@ pub fn routes() -> Router<AppState> {
         .route("/brains/{brain}/folders", post(mkdir))
         .route("/brains/{brain}/history/{*path}", get(history))
         .route("/brains/{brain}/links/{*path}", get(links))
-        .route("/brains/{brain}/search", get(search))
+        .route("/brains/{brain}/search", get(super::semantic::search))
         .route("/brains/{brain}/graph", get(graph))
         .route("/brains/{brain}/changes", get(changes))
         .route("/brains/{brain}/grants", get(list_grants).put(set_grant).delete(remove_grant))
@@ -303,23 +303,6 @@ async fn links(
 ) -> ApiResult<Json<Value>> {
     let info = state.run(move |svc| svc.links(&caller.principal, &brain, &path)).await?;
     Ok(Json(json!(info)))
-}
-
-#[derive(Deserialize)]
-struct SearchQuery {
-    q: String,
-    limit: Option<usize>,
-}
-
-async fn search(
-    State(state): State<AppState>,
-    caller: Caller,
-    Path(brain): Path<String>,
-    Query(q): Query<SearchQuery>,
-) -> ApiResult<Json<Value>> {
-    let hits =
-        state.run(move |svc| svc.search(&caller.principal, &brain, &q.q, q.limit.unwrap_or(20))).await?;
-    Ok(Json(json!({ "hits": hits })))
 }
 
 async fn graph(

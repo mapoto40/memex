@@ -256,7 +256,9 @@ async fn protocol_basics_are_stateless_json() {
     assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
     assert!(result["capabilities"]["tools"].is_object(), "{result}");
     let instructions = result["instructions"].as_str().unwrap();
-    for word in ["list_brains", "[[wiki links]]", "edit_note", "append_note", "expected_hash"] {
+    for word in
+        ["list_brains", "[[wiki links]]", "edit_note", "append_note", "expected_hash", "semantic_search"]
+    {
         assert!(instructions.contains(word), "instructions do not mention {word}");
     }
 
@@ -285,10 +287,19 @@ async fn protocol_basics_are_stateless_json() {
             "read_note",
             "recent_changes",
             "search",
+            "semantic_search",
             "write_note"
         ]
     );
-    let read_only = ["get_links", "list_brains", "list_directory", "read_note", "recent_changes", "search"];
+    let read_only = [
+        "get_links",
+        "list_brains",
+        "list_directory",
+        "read_note",
+        "recent_changes",
+        "search",
+        "semantic_search",
+    ];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(tool["description"].as_str().unwrap().len() > 20, "{name}");
@@ -325,7 +336,7 @@ async fn protocol_basics_are_stateless_json() {
         .await;
     assert_eq!(reply.status, 200, "{}", reply.text);
     assert_eq!(reply.content_type, "application/json");
-    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
     assert_eq!(reply.json()["id"], "a");
 }
 
@@ -367,7 +378,7 @@ async fn mounting_and_trailing_slash() {
         let reply = e.send(post(&e, suffix)).await;
         assert_eq!(reply.status, 200, "{suffix:?}: {}", reply.text);
         assert_eq!(reply.content_type, "application/json");
-        assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
         let reply = e.send(e.http.post(format!("{}{suffix}", e.url)).body(LIST)).await;
         assert_eq!(reply.status, 401, "{suffix:?}");
         let reply = e.send(e.http.get(format!("{}{suffix}", e.url)).bearer_auth(ADMIN)).await;
@@ -381,7 +392,7 @@ async fn mounting_and_trailing_slash() {
     let e = env().await;
     let reply = e.send(post(&e, "")).await;
     assert_eq!(reply.status, 200, "{}", reply.text);
-    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
     for suffix in ["/", "/other"] {
         let reply = e.send(post(&e, suffix)).await;
         assert_eq!(reply.text, "outer fallback", "{suffix:?}");
@@ -851,4 +862,109 @@ async fn binary_and_oversized_files_are_not_dumped() {
     assert!(err.len() < 400, "the content must not leak into the error");
     let ok = e.call(ADMIN, "read_note", json!({ "brain": b, "path": "Big/just-under.md" })).await.ok();
     assert_eq!(ok["size"], 1024 * 1024);
+}
+
+/// Switches semantic search on with the deterministic test embedder and
+/// indexes what the environment holds.
+fn enable_semantic(e: &Env) {
+    let embedder: Arc<dyn memex_embed::Embedder> =
+        Arc::new(memex_embed::testing::HashEmbedder::new("hash-v1", 256));
+    e.service.semantic_configure(|c| c.embedder = Some(embedder));
+    e.service.store.set_setting(memex_service::semantic::SETTING_ENABLED, "true").unwrap();
+    e.service.semantic_sync().unwrap();
+    assert!(e.service.semantic_available());
+}
+
+#[tokio::test]
+async fn semantic_search_tool() {
+    let e = env().await;
+    let b = e.brain();
+
+    // Not enabled on this server: a tool error the model can act on, the
+    // same whether or not the brain exists, and `search` keeps working.
+    let err = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.err();
+    assert!(err.starts_with("error-semantic-unavailable") && err.contains("`search`"), "{err}");
+    let other =
+        e.call(ADMIN, "semantic_search", json!({ "brain": "no-such-brain", "query": "zebras" })).await.err();
+    assert_eq!(other, err);
+    assert_eq!(
+        e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras" })).await.ok()["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    enable_semantic(&e);
+    // A question in other words than the notes: no keyword hit, but the
+    // notes sharing its vocabulary come back, closest first.
+    let query = "which note likes zebras and tags";
+    assert_eq!(
+        e.call(ADMIN, "search", json!({ "brain": b, "query": query })).await.ok()["results"],
+        json!([])
+    );
+    let found = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": query })).await.ok();
+    let results = found["results"].as_array().unwrap();
+    assert_eq!(Env::paths(&found, "results")[0], "Clients/Leroux/note.md");
+    assert!(Env::paths(&found, "results").contains(&"Finance/budget.md".to_string()));
+    let top = &results[0];
+    let mut keys: Vec<&String> = top.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["excerpt", "path", "score", "title"]);
+    assert_eq!(top["title"], "Note");
+    // The excerpt is the passage itself, as plain text.
+    assert_eq!(top["excerpt"], "Leroux likes zebras & <tags>.");
+    let scores: Vec<f64> = results.iter().map(|r| r["score"].as_f64().unwrap()).collect();
+    assert!(scores.windows(2).all(|w| w[0] >= w[1]) && scores[0] > 0.2 && scores[0] <= 1.0, "{scores:?}");
+
+    // Limits: default, explicit, clamped.
+    let one = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": query, "limit": 1 })).await.ok();
+    assert_eq!(one["results"].as_array().unwrap().len(), 1);
+    let many =
+        e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": query, "limit": 5000 })).await.ok();
+    assert_eq!(many["results"], found["results"]);
+    let none = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": "   " })).await.ok();
+    assert_eq!(none["results"], json!([]));
+    // Errors of the service are tool errors, as for the other tools.
+    let err =
+        e.call(ADMIN, "semantic_search", json!({ "brain": "no-such-brain", "query": "zebras" })).await.err();
+    assert_eq!(err, "error-not-found: brain not found");
+}
+
+#[tokio::test]
+async fn semantic_search_respects_folder_restrictions() {
+    let e = env().await;
+    let b = e.brain();
+    enable_semantic(&e);
+
+    // "zebras" is in a note under Clients and in one under Finance.
+    let all = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    let mut everything = Env::paths(&all, "results");
+    everything.sort();
+    assert_eq!(everything, ["Clients/Leroux/note.md", "Finance/budget.md"]);
+
+    // The client capped to Clients never sees Finance, by any wording.
+    let t = CLIENTS_RO;
+    let found = e.call(t, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    assert_eq!(Env::paths(&found, "results"), ["Clients/Leroux/note.md"]);
+    let score_of = |v: &Value| {
+        v["results"].as_array().unwrap().iter().find(|r| r["path"] == "Clients/Leroux/note.md").unwrap()
+            ["score"]
+            .clone()
+    };
+    assert_eq!(score_of(&found), score_of(&all), "hidden notes must not change visible scores");
+    for query in ["secret budget", "the secret budget mentions zebras too", "Budget"] {
+        let found = e.call(t, "semantic_search", json!({ "brain": b, "query": query })).await.ok();
+        let paths = Env::paths(&found, "results");
+        assert!(paths.iter().all(|p| p.starts_with("Clients/")), "{query}: {paths:?}");
+        let text = found.to_string();
+        assert!(!text.contains("secret") && !text.contains("Finance"), "{query}: {text}");
+    }
+    assert_eq!(
+        e.call(t, "semantic_search", json!({ "brain": b, "query": "secret budget" })).await.ok()["results"],
+        json!([])
+    );
+    // A read-only connection can search: the tool does not write.
+    let found = e.call(NO_WRITE, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    assert_eq!(found["results"].as_array().unwrap().len(), 2);
 }

@@ -12,6 +12,7 @@ mod files;
 mod grants;
 mod graph;
 mod maintenance;
+pub mod semantic;
 
 pub use brains::BrainInfo;
 pub use events::Event;
@@ -19,6 +20,7 @@ pub use files::{FileContent, TreeEntry, WriteMode, WriteOutcome};
 pub use grants::GrantInfo;
 pub use graph::{Graph, GraphEdge, GraphNode, LinkInfo};
 pub use maintenance::ReconcileReport;
+pub use semantic::{SearchHit, SearchMode, SearchResults, SemanticHit, SemanticStatus};
 
 use memex_core::perm::Access;
 use memex_core::{Brain, Error, Principal, Result};
@@ -30,28 +32,53 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
+/// Where a [`Service`] keeps its files.
+#[derive(Debug, Clone)]
+pub struct ServiceOptions {
+    /// Database, histories, search indexes and trash.
+    pub data_dir: PathBuf,
+    /// Brain folders. `None` keeps them in `data_dir/brains`. The desktop
+    /// app points this at a user-visible folder while its internals stay in
+    /// the application data directory.
+    pub brains_dir: Option<PathBuf>,
+}
+
 pub struct Service {
     pub store: Arc<Store>,
     data_dir: PathBuf,
+    brains_dir: std::sync::RwLock<PathBuf>,
     vaults: Mutex<HashMap<String, Arc<Vault>>>,
     indexes: Mutex<HashMap<String, Arc<SearchIndex>>>,
     events: broadcast::Sender<Event>,
+    semantic: Arc<semantic::Semantic>,
 }
 
 impl Service {
     /// Opens the data directory, creating it and the database if needed.
     pub fn open(data_dir: &Path) -> Result<Service> {
-        for sub in ["brains", "history", "index", "trash"] {
+        Self::open_with(ServiceOptions { data_dir: data_dir.to_path_buf(), brains_dir: None })
+    }
+
+    /// Like [`Service::open`], with the brain folders possibly kept outside
+    /// the data directory.
+    pub fn open_with(options: ServiceOptions) -> Result<Service> {
+        let data_dir = options.data_dir.as_path();
+        let brains_dir = options.brains_dir.unwrap_or_else(|| data_dir.join("brains"));
+        std::fs::create_dir_all(&brains_dir)?;
+        for sub in ["history", "index", "trash"] {
             std::fs::create_dir_all(data_dir.join(sub))?;
         }
         let store = Arc::new(Store::open(&data_dir.join("memex.db"))?);
         let (events, _) = broadcast::channel(1024);
+        let semantic = Arc::new(semantic::Semantic::new(store.clone(), data_dir));
         Ok(Service {
             store,
             data_dir: data_dir.to_path_buf(),
+            brains_dir: std::sync::RwLock::new(brains_dir),
             vaults: Mutex::new(HashMap::new()),
             indexes: Mutex::new(HashMap::new()),
             events,
+            semantic,
         })
     }
 
@@ -69,8 +96,37 @@ impl Service {
         let _ = self.events.send(event);
     }
 
+    /// The folder holding one sub-folder per brain.
+    pub fn brains_dir(&self) -> PathBuf {
+        self.brains_dir.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Points the service at another brains folder. The caller has already
+    /// moved the brain folders there and guarantees that no operation is in
+    /// flight: open vaults are dropped so that none keeps writing to the old
+    /// location.
+    pub fn set_brains_dir(&self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir)?;
+        *self.brains_dir.write().unwrap_or_else(|p| p.into_inner()) = dir.to_path_buf();
+        self.vaults.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        Ok(())
+    }
+
+    /// Forgets a brain without touching its folder: index, history and
+    /// database rows go, the files stay where they are. Used for local
+    /// replicas, whose files the caller disposes of itself.
+    pub fn detach_brain(&self, brain_id: &str) -> Result<()> {
+        let Some(brain) = self.store.get_brain(brain_id)? else { return Ok(()) };
+        self.forget(&brain.id);
+        let _ = std::fs::remove_dir_all(self.index_dir(&brain));
+        let _ = std::fs::remove_dir_all(self.history_dir(&brain));
+        self.store.delete_brain(&brain.id)?;
+        self.emit(Event::BrainsChanged);
+        Ok(())
+    }
+
     pub(crate) fn brain_dir(&self, brain: &Brain) -> PathBuf {
-        self.data_dir.join("brains").join(&brain.slug)
+        self.brains_dir().join(&brain.slug)
     }
 
     pub(crate) fn history_dir(&self, brain: &Brain) -> PathBuf {

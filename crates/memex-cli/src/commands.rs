@@ -527,6 +527,35 @@ pub fn reindex(ctx: &Context) -> Result<()> {
     Ok(())
 }
 
+/// `memex model …`.
+pub fn model(ctx: &Context, command: &crate::model::ModelCommand) -> Result<()> {
+    use crate::model::{self, ModelCommand};
+    let ui = ctx.ui;
+    let config = ctx.config()?;
+    let store = ctx.store(&config)?;
+    let result = match command {
+        ModelCommand::Status => {
+            model::print_status(ui, &store, &config.data_dir);
+            Ok(())
+        }
+        ModelCommand::Install(args) => model::install_model(ui, &store, &config.data_dir, args),
+        ModelCommand::Remove(args) => {
+            if confirmed(ui, args.yes, &ui.t("cli-model-remove-ask"), false)? {
+                model::remove_model(ui, &store, &config.data_dir, args.purge).map(|_| ())
+            } else {
+                println!("{}", ui.t("cli-canceled"));
+                Ok(())
+            }
+        }
+    };
+    drop(store);
+    // Run as root on an installed instance: the service must own what it
+    // will read (the model) and write (the database).
+    util::chown_db_like(&config.data_dir);
+    util::chown_tree_like(&config.data_dir.join("models"), &config.data_dir)?;
+    result
+}
+
 /// `memex update`.
 pub fn update(ctx: &Context, args: &UpdateArgs) -> Result<()> {
     let ui = ctx.ui;

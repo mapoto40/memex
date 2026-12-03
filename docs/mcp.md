@@ -81,6 +81,7 @@ are relative to the root of the brain and use `/` (for example `Clients/Martin/b
 | `delete_path` | Deletes a note, or a folder and everything in it; returns the number of files deleted. |
 | `create_folder` | Creates an empty folder. |
 | `search` | Full-text search (`query`, `limit` default 10, at most 50): path, title and a plain-text excerpt. |
+| `semantic_search` | Search by meaning rather than by exact words, across languages (`query`, `limit` default 10, at most 50): `results` with path, title, the most relevant passage (`excerpt`) and a similarity `score`. Only on instances where [semantic search](semantic-search.md) is enabled; elsewhere it answers with an error that tells the AI to use `search`. |
 | `get_links` | Outgoing links, backlinks and unresolved wiki links of a note. |
 | `recent_changes` | Latest changes in a brain (`limit` default 20): path, operation, author, interface, AI client, time (UTC). |
 
@@ -94,6 +95,8 @@ Safeguards:
   and retry once otherwise, so a simultaneous edit by a human is never overwritten.
 - `read_note` refuses binary files and notes larger than 1 MiB (the AI is told to use
   `search` instead).
+- `semantic_search` runs entirely on the Memex server: the query and the notes are not
+  sent to any embedding service.
 - Deleted or overwritten notes stay in the brain's history and can be restored from the
   web interface.
 
@@ -103,7 +106,8 @@ Safeguards:
   cannot see or change, the AI cannot either.
 - **Per-folder caps chosen at consent.** On the consent screen the user ticks the brains
   and folders to share and picks *read* or *edit* for each. Everything else does not exist
-  as far as the AI can tell: it is absent from listings and search results, and reading it
+  as far as the AI can tell: it is absent from listings and from the results of both
+  search tools (it does not even influence their ranking), and reading it
   answers "not found", exactly like a path that really does not exist.
 - **No administration.** A connected AI can never create or delete brains, nor change who
   has access to what, even when the user is an owner or an administrator.

@@ -203,4 +203,28 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (user_id, event, channel_id)
     );
     "#,
+    // 2 — embedding vectors of note chunks (semantic search)
+    r#"
+    -- A rowid table on purpose: a kilobyte-sized vector stays inline in the
+    -- row, where a WITHOUT ROWID table would push it to overflow pages.
+    CREATE TABLE embeddings (
+        brain_id   TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        path       TEXT NOT NULL,
+        -- Position of the chunk in the note, from 0.
+        chunk      INTEGER NOT NULL,
+        -- Byte range of the chunk in the note it was cut from.
+        start_byte INTEGER NOT NULL,
+        end_byte   INTEGER NOT NULL,
+        -- Content hash of the note when it was embedded.
+        hash       TEXT NOT NULL,
+        -- Model that produced the vector; other models' rows are stale.
+        model      TEXT NOT NULL,
+        -- L2-normalized, little-endian f32.
+        vector     BLOB NOT NULL,
+        PRIMARY KEY (brain_id, path, chunk)
+    );
+    -- Answers "which notes are embedded, at which hash, by which model"
+    -- without reading a single vector.
+    CREATE INDEX embeddings_state ON embeddings(brain_id, chunk, path, hash, model);
+    "#,
 ];

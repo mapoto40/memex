@@ -10,6 +10,15 @@ memex-<version>-<arch>-unknown-linux-musl.tar.gz.minisig   checked by the self-u
 install.sh
 ```
 
+and, once per release, the embedding model of
+[semantic search](semantic-search.md):
+
+```
+memex-model-<model-id>.tar.gz           model directory (weights, tokenizer, manifest, license)
+memex-model-<model-id>.tar.gz.sha256    checked by `memex model install`
+memex-model-<model-id>.tar.gz.minisig   for verification by hand
+```
+
 These names are a contract: `install.sh` and the self-updater
 (`crates/memex-cli/src/update.rs`) both build them from the version and the
 architecture. The archive must contain an executable named `memex`
@@ -34,7 +43,7 @@ The key is a [minisign](https://jedisct1.github.io/minisign/) pair:
 
   | Secret | Value |
   | --- | --- |
-  | `MINISIGN_SECRET_KEY` | The content of the secret key file (both lines, or only the second one). |
+  | `MINISIGN_SECRET_KEY` | The whole content of the secret key file (both lines). |
   | `MINISIGN_PASSWORD` | The key's password. Unset only for a key generated without one (`minisign -G -W`). |
 
   The only other copies are kept offline.
@@ -78,6 +87,10 @@ they trust what is compiled into them.
    - cross-compiles static musl binaries with `cargo zigbuild`, and checks
      they are static and (for x86_64) that `memex --version` answers;
    - packages them with `packaging/package.sh` (archive + `.sha256`);
+   - downloads the embedding model at its pinned revision, checks every
+     file against the SHA-256 sums in
+     `crates/memex-embed/models/<model-id>.json` and packages it with
+     `packaging/package-model.sh`;
    - signs each archive with minisign and verifies the signatures;
    - creates the GitHub release with all files, `install.sh`, and generated
      notes.
@@ -90,6 +103,20 @@ reaches every instance. A tag with a suffix (`v0.3.0-rc.1`) is
 published as a pre-release: the "latest release" feed ignores it, so
 instances and `install.sh` do not pick it up. To install one, set
 `MEMEX_VERSION` when running `install.sh`.
+
+### The embedding model
+
+The model is published with every release, under the same name, because an
+instance downloads it from the release of the version it runs. The binary
+accepts a download only if its files have the hashes compiled in, so the
+model asset of a release must be built from the manifest of that same tag,
+which is what the workflow does.
+
+To change the model, or its upstream revision: update the manifest in
+`crates/memex-embed/models/` (id, `revision`, the `sha256` and `size` of
+each file), put its license text next to it, run the evaluation described
+in [semantic-search.md](semantic-search.md) and update the numbers there.
+A new `id` makes every instance embed its notes again after the update.
 
 ### Database migrations
 

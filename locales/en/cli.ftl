@@ -123,6 +123,9 @@ cli-status-update-mode = Updates: { $mode }
 cli-status-update-available = Version { $version } is available: run `memex update`.
 cli-status-update-current = Memex is up to date.
 cli-status-update-unknown = No update check has been made yet.
+cli-status-semantic-on = Semantic search: on (model { $model }, { $notes } notes indexed)
+cli-status-semantic-off = Semantic search: off
+cli-status-semantic-no-model = Semantic search: on, but the model is not installed (run `memex model install`)
 cli-status-health-ok = Health: the server answers at { $url }
 cli-status-health-down = Health: no answer at { $url }
 
@@ -183,3 +186,25 @@ cli-update-rolled-back = The previous program was put back (version { $version }
 cli-update-rollback-db = If the newer version had already upgraded the database, also restore the automatic backup found in { $path } (pre-update-*.tar.gz) with `memex restore`.
 cli-update-mode-set = Update mode set to { $mode }.
 cli-error-update-check = Could not check for updates
+
+## memex model
+
+cli-model-status-enabled = Semantic search: on
+cli-model-status-disabled = Semantic search: off
+cli-model-status-model = Model: { $name } ({ $dimensions } dimensions, { $size }, license { $license })
+cli-model-status-installed = Model files: installed in { $path }
+cli-model-status-missing = Model files: not installed (run `memex model install`)
+cli-model-status-index = Index: { $notes } notes, { $chunks } passages
+cli-model-install-downloading = Downloading { $name } ({ $size })…
+cli-model-install-progress = { $percent } %
+cli-model-install-verifying = Verifying the model files…
+cli-model-install-done = Model { $id } installed in { $path }.
+cli-model-install-license = License: { $license }. { $attribution }
+cli-model-install-enabled = Semantic search is on. A running server notices within a minute and indexes the notes in the background.
+cli-model-remove-ask = Remove the semantic search model and turn semantic search off?
+cli-model-remove-done = Model removed. Semantic search is off.
+cli-model-remove-none = No model was installed. Semantic search is off.
+cli-model-remove-purged = { $chunks } stored vectors were deleted.
+cli-model-remove-kept = The vectors already computed were kept (`memex model remove --purge` deletes them).
+cli-error-model-source = { $path } does not exist. Give a model directory or a memex-model-*.tar.gz archive.
+cli-error-model-install = The model could not be installed: { $error }

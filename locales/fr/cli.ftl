@@ -123,6 +123,9 @@ cli-status-update-mode = Mises à jour : { $mode }
 cli-status-update-available = La version { $version } est disponible : lance `memex update`.
 cli-status-update-current = Memex est à jour.
 cli-status-update-unknown = Aucune vérification de mise à jour n'a encore été faite.
+cli-status-semantic-on = Recherche sémantique : activée (modèle { $model }, { $notes } notes indexées)
+cli-status-semantic-off = Recherche sémantique : désactivée
+cli-status-semantic-no-model = Recherche sémantique : activée, mais le modèle n'est pas installé (lance `memex model install`)
 cli-status-health-ok = Santé : le serveur répond à { $url }
 cli-status-health-down = Santé : pas de réponse à { $url }
 
@@ -183,3 +186,25 @@ cli-update-rolled-back = Le programme précédent a été remis en place (versio
 cli-update-rollback-db = Si la version plus récente avait déjà mis à niveau la base de données, restaure aussi la sauvegarde automatique qui se trouve dans { $path } (pre-update-*.tar.gz) avec `memex restore`.
 cli-update-mode-set = Mode de mise à jour réglé sur { $mode }.
 cli-error-update-check = Impossible de vérifier les mises à jour
+
+## memex model
+
+cli-model-status-enabled = Recherche sémantique : activée
+cli-model-status-disabled = Recherche sémantique : désactivée
+cli-model-status-model = Modèle : { $name } ({ $dimensions } dimensions, { $size }, licence { $license })
+cli-model-status-installed = Fichiers du modèle : installés dans { $path }
+cli-model-status-missing = Fichiers du modèle : non installés (lance `memex model install`)
+cli-model-status-index = Index : { $notes } notes, { $chunks } passages
+cli-model-install-downloading = Téléchargement de { $name } ({ $size })…
+cli-model-install-progress = { $percent } %
+cli-model-install-verifying = Vérification des fichiers du modèle…
+cli-model-install-done = Modèle { $id } installé dans { $path }.
+cli-model-install-license = Licence : { $license }. { $attribution }
+cli-model-install-enabled = La recherche sémantique est activée. Un serveur en marche le remarque en moins d'une minute et indexe les notes en arrière-plan.
+cli-model-remove-ask = Supprimer le modèle de recherche sémantique et désactiver la recherche sémantique ?
+cli-model-remove-done = Modèle supprimé. La recherche sémantique est désactivée.
+cli-model-remove-none = Aucun modèle n'était installé. La recherche sémantique est désactivée.
+cli-model-remove-purged = { $chunks } vecteurs enregistrés ont été supprimés.
+cli-model-remove-kept = Les vecteurs déjà calculés ont été conservés (`memex model remove --purge` les supprime).
+cli-error-model-source = { $path } n'existe pas. Indique un dossier de modèle ou une archive memex-model-*.tar.gz.
+cli-error-model-install = Le modèle n'a pas pu être installé : { $error }

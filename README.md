@@ -18,6 +18,9 @@ of a user, with exactly that user's rights — never more.
 - **AIs are first-class, and fenced in.** When an AI connects, you tick the
   folders it may see and whether it may write. Everything it does is signed
   with your name and its own.
+- **Search by meaning, on your server.** Optional semantic search with a
+  multilingual model that runs inside the binary: a question in French finds
+  a note written in English, and nothing is sent to any outside service.
 - **English and French** out of the box, built to take more languages.
 
 > Status: V0. The server, installer, web UI, MCP + OAuth, members, rights and
@@ -100,6 +103,7 @@ who may do what.
 | `memex-store` | SQLite: users, grants, file index, change log, OAuth state |
 | `memex-vault` | Files on disk, git history (gix), 3-way merge |
 | `memex-search` | Full-text index (tantivy), wiki links, backlinks |
+| `memex-embed` | Local embeddings for semantic search: model, tokenizer, chunker, vector search |
 | `memex-service` | Every operation on a brain, behind the authorization check |
 | `memex-auth` | Accounts, sessions, invitations, OAuth 2.1 |
 | `memex-sync` | Sync protocol: wire types, server engine, headless client |
@@ -117,6 +121,7 @@ memex.db            users, rights, index, change log
 brains/<slug>/      your notes, as plain files
 history/<id>.git    one commit per change
 index/<id>/         search index (rebuildable)
+models/<id>/        embedding model of semantic search, when enabled
 ```
 
 ## Documentation
@@ -124,6 +129,7 @@ index/<id>/         search index (rebuildable)
 - [Installation](docs/install.md) · [Backups](docs/backup.md) · [Updates](docs/updates.md)
 - [Connecting AIs over MCP](docs/mcp.md)
 - [Notifications](docs/notifications.md)
+- [Semantic search](docs/semantic-search.md)
 - [Security model](docs/security.md)
 - [REST API](docs/api.md) · [Sync protocol](docs/sync-protocol.md)
 - [Web UI development](docs/ui.md) · [Releasing](docs/release.md)

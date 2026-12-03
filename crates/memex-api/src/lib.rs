@@ -46,6 +46,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::accounts::routes())
         .merge(routes::brains::routes())
         .merge(routes::admin::routes())
+        .merge(routes::semantic::routes())
         .merge(routes::sync::routes())
         .merge(routes::oauth::consent_routes())
         .route("/events", get(routes::events::events))

@@ -8,6 +8,7 @@
 pub mod backup;
 pub mod commands;
 pub mod config;
+pub mod model;
 pub mod setup;
 pub mod status;
 pub mod system;

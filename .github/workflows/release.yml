@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag `vX.Y.Z` builds static binaries for x86_64 and aarch64, signs
-# them and publishes a GitHub release. See docs/release.md.
+# Pushing a tag `vX.Y.Z` builds static binaries for x86_64 and aarch64,
+# packages the embedding model of semantic search, signs everything and
+# publishes a GitHub release. See docs/release.md.
 
 on:
   push:
@@ -81,9 +82,39 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  model:
+    name: Package the embedding model
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
+
+      - name: Fetch, verify and package the model
+        # Semantic search downloads this asset from the release of the
+        # running version. The manifest compiled into the binary
+        # (crates/memex-embed/models/) pins the upstream revision and the
+        # SHA-256 of every file; the script fails if a download differs.
+        run: packaging/package-model.sh dist
+
+      - name: Check the archive
+        run: |
+          cd dist
+          sha256sum -c memex-model-*.tar.gz.sha256
+          tar -tzf memex-model-*.tar.gz | grep -q '/manifest.json$'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memex-model
+          path: dist/*
+          if-no-files-found: error
+          # Already compressed, and half a gigabyte.
+          compression-level: 0
+
   release:
     name: Sign and publish
-    needs: build
+    needs: [build, model]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,11 +141,7 @@ jobs:
           fi
           umask 077
           key="$RUNNER_TEMP/minisign.key"
-          # The secret may hold the whole key file or only its base64 line,
-          # and pasting often drops the newline or adds carriage returns:
-          # keep the last field of the last non-empty line and rebuild the file.
-          key_line=$(printf '%s' "$MINISIGN_SECRET_KEY" | tr -d '\r' | awk 'NF { line = $NF } END { print line }')
-          printf 'untrusted comment: minisign encrypted secret key\n%s\n' "$key_line" > "$key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
           trap 'rm -f "$key"' EXIT
           for archive in dist/*.tar.gz; do
             comment="memex $GITHUB_REF_NAME $(basename "$archive")"

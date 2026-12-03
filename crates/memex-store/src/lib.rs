@@ -9,11 +9,13 @@
 
 mod schema;
 
+pub mod embeddings;
 pub mod files;
 pub mod notify;
 pub mod oauth;
 pub mod users;
 
+pub use embeddings::*;
 pub use files::*;
 pub use notify::*;
 pub use oauth::*;
@@ -36,7 +38,15 @@ fn restrict_permissions(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let _ = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path);
+        // Only ever create the file here, never open an existing one:
+        // closing any descriptor of a file releases every POSIX lock the
+        // process holds on it, SQLite's included. A database that looks
+        // unlocked has its write-ahead log deleted by the next process that
+        // closes a connection to it (any `memex` command), and what the
+        // server writes afterwards is lost.
+        if !path.exists() {
+            let _ = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+        }
         for suffix in ["", "-wal", "-shm"] {
             let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
             if file.exists() {

@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "id": "potion-multilingual-128M",
+  "name": "potion-multilingual-128M (Model2Vec, 101 languages)",
+  "kind": "model2vec",
+  "dimensions": 256,
+  "max_tokens": 512,
+  "min_score": 0.1,
+  "license": "MIT",
+  "attribution": "potion-multilingual-128M by the Minish Lab (Stephan Tulkens and Thomas van Dongen), distilled from BAAI/bge-m3. Copyright (c) 2024 Thomas van Dongen. MIT License.",
+  "source": "https://huggingface.co/minishlab/potion-multilingual-128M",
+  "revision": "73908c3438cf03b6a01bcb9611d62b23d0726f08",
+  "files": [
+    { "name": "model.safetensors", "sha256": "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397", "size": 512361560, "upstream": true },
+    { "name": "tokenizer.json", "sha256": "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1", "size": 18616131, "upstream": true },
+    { "name": "config.json", "sha256": "595e4cab2093732efd5dbe084fd5c1826b5eea693b73b4c1fd971672867d2e54", "size": 271, "upstream": true },
+    { "name": "README.md", "sha256": "9505454b6a3efbb25257124de875cb73e02bd663a822528525a3c29b1c4d91ac", "size": 5575, "upstream": true },
+    { "name": "LICENSE", "sha256": "e5df06ade29635b2b50bde45d78ded98d3749b418950bc77f8027fb9bf26ba3c", "size": 1411 }
+  ]
+}

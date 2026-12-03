@@ -1,0 +1,29 @@
+[package]
+name = "memex-embed"
+description = "Local text embeddings for Memex: model loading, chunking and vector search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Deterministic embedder and tiny on-disk model for the tests of other crates.
+test-util = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+rayon = "1"
+memmap2 = "0.9"
+unicode-segmentation = "1"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+# The reference implementation the tokenizer is compared with, in tests
+# only. No default features: they pull in oniguruma (C) and esaxx (C++).
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+memex-embed = { path = ".", features = ["test-util"] }

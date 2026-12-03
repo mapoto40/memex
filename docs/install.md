@@ -58,7 +58,7 @@ subcommand with flags, so everything can be scripted:
 ```
 memex install     memex update      memex status     memex backup
 memex restore     memex reset       memex uninstall  memex reindex
-memex admin-key   memex version     memex serve
+memex admin-key   memex version     memex serve      memex model
 ```
 
 Run them with `sudo`: the configuration and the data are not readable by
@@ -153,7 +153,7 @@ binary, to `/usr/local/bin/cloudflared`; skipped if it is already installed).
 
 | Path | What |
 | --- | --- |
-| `/var/lib/memex/` | Data directory (mode 0750, owner `memex`): `memex.db`, `brains/`, `history/`, `index/`, `trash/`, `backups/`. |
+| `/var/lib/memex/` | Data directory (mode 0750, owner `memex`): `memex.db`, `brains/`, `history/`, `index/`, `trash/`, `backups/`, and `models/` once [semantic search](semantic-search.md) is enabled. |
 | `/var/lib/memex/bin/memex` | The program. It lives here, in a directory the service can write to, so that Memex can update itself. |
 | `/usr/local/bin/memex` | Symlink to the program. |
 | `/etc/memex/config.toml` | Start-up configuration (mode 0640, `root:memex`). |

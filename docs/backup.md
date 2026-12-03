@@ -17,7 +17,10 @@ A backup is a single `.tar.gz` file (readable only by its owner) containing:
 | `config.toml` | The configuration file. It contains the tunnel token if you use a permanent tunnel: treat backups as secrets. |
 | `manifest.json` | Archive format, Memex version, database schema version, creation time, number of files. |
 
-The search index is not included: it is rebuilt when restoring.
+The search index is not included: it is rebuilt when restoring. Neither is
+the embedding model of [semantic search](semantic-search.md), which stays in
+place on the server and can be installed again with `memex model install`;
+the vectors computed for the notes are in the database, so they are.
 
 Backups can be made **while the server is running**. The database snapshot is
 taken first, then the files are copied; a note written during those seconds

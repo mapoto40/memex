@@ -74,7 +74,7 @@ impl Service {
     }
 
     fn brain_dir_exists(&self, slug: &str) -> bool {
-        self.data_dir().join("brains").join(slug).exists()
+        self.brains_dir().join(slug).exists()
     }
 
     pub fn rename_brain(&self, p: &Principal, brain_id: &str, name: &str) -> Result<Brain> {

@@ -40,6 +40,8 @@ pub struct Status {
     /// `None` when there is no database yet.
     pub data: Option<DataInfo>,
     pub update: Option<UpdateStatus>,
+    /// Semantic search, when there is a database to read it from.
+    pub semantic: Option<crate::model::ModelStatus>,
     pub health_url: String,
     pub healthy: bool,
 }
@@ -80,6 +82,7 @@ pub fn gather(sys: &dyn System, config: &Config, config_path: &Path) -> Status {
         crate::update::Updater::new(store.clone(), options).status()
     });
     let url = instance_url(config, store.as_deref());
+    let semantic = store.as_ref().map(|store| crate::model::status(store, &config.data_dir));
     drop(store);
     util::chown_db_like(&config.data_dir);
     let health_url = health_url(config);
@@ -92,6 +95,7 @@ pub fn gather(sys: &dyn System, config: &Config, config_path: &Path) -> Status {
         url,
         data,
         update,
+        semantic,
         healthy: sys.http_ok(&health_url),
         health_url,
     }
@@ -163,6 +167,9 @@ pub fn render(status: &Status, ui: Ui) -> String {
             (None, _) => lines.push(ui.t("cli-status-update-unknown")),
         }
     }
+    if let Some(semantic) = &status.semantic {
+        lines.push(crate::model::status_line(semantic, ui));
+    }
     let health = if status.healthy { "cli-status-health-ok" } else { "cli-status-health-down" };
     lines.push(ui.ta(health, &[("url", &status.health_url)]));
     lines.join("\n")
@@ -213,6 +220,7 @@ mod tests {
             "changes every time",
             "Users: 0",
             "Updates: auto",
+            "Semantic search: off",
             "answers",
         ] {
             assert!(text.contains(expected), "missing `{expected}` in:\n{text}");

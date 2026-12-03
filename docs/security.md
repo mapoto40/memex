@@ -98,6 +98,23 @@ Memex is its own OAuth 2.1 authorization server.
 - History is a separate bare git repository per brain; nothing in the brain
   folder itself is a repository.
 
+## Semantic search
+
+Semantic search is off until an administrator enables it. Embeddings are
+computed by a model that runs inside the Memex process; no note, query or
+vector is sent to another service, and the only network access is the
+download of the model itself from the project's release, which `memex model
+install --from` replaces on machines without Internet access. The model is
+data, not code: the SHA-256 of each of its files is compiled into the
+binary, a download that does not match is discarded, and the files are
+checked again against their manifest every time the model is loaded.
+Queries go through the same authorization function as everything else:
+passages of notes the caller cannot read are left out *before* any score is
+computed, so hidden notes neither appear in results nor change the ranking
+or the scores of visible ones. The vectors are stored in the instance's
+database and are as sensitive as the notes they derive from. See
+[semantic-search.md](semantic-search.md).
+
 ## Updates
 
 Self-updates are verified with a minisign signature against a public key

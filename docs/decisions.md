@@ -118,6 +118,61 @@ Add an entry when a change settles a question a future reader would ask.
   and password-reset messages are only sent to personal addresses, never to
   a team webhook.
 
+## Semantic search
+
+- **Embeddings are computed in the server process, by a static model.**
+  `potion-multilingual-128M` (Model2Vec, MIT) is a table of token vectors:
+  embedding a text is a tokenizer pass and an average. That runs in plain
+  Rust inside the single static binary, with no ONNX runtime, GPU or
+  external service, at thousands of passages per second and per core. A
+  small transformer (`multilingual-e5-small` on `candle`) found 78 of the 80
+  test queries against 75, at 5 passages per second: three orders of
+  magnitude slower for three more hits. The numbers are in
+  [semantic-search.md](semantic-search.md).
+- **The tokenizer is implemented in the crate.** The reference `tokenizers`
+  library keeps the model's 500,000-token vocabulary in about 450 MB of
+  memory; a flat byte trie brings the whole loaded model under 100 MB and
+  tokenizes several times faster. The implementation
+  covers exactly the pipeline of the model (added tokens, precompiled
+  character map, Metaspace, Unigram), refuses any other `tokenizer.json`,
+  and is compared with the reference library in the tests, where that
+  library remains a development dependency.
+- **The model is data next to the database, not part of the binary.** It
+  weighs 530 MB and most instances may never enable semantic search. It is
+  published with each release and downloaded on demand; `--from` installs
+  it from a file.
+- **A download is trusted through hashes compiled into the binary.** The
+  manifest of the published model, with the SHA-256 of every file, is part
+  of the source. A downloaded archive is installed only if its content
+  matches, whatever its own manifest and the checksum beside it say, so the
+  release page and the network do not have to be trusted and no signature
+  check is needed.
+- **Vectors live in SQLite; search is a linear scan.** One row per passage,
+  loaded into memory per brain at the first query. An exact scan needs no
+  index to build, repair or keep consistent with rights, and takes about
+  20 ms for 200,000 passages. An approximate index is only worth its
+  complexity beyond that.
+- **Rights are applied before scoring.** Passages of unreadable notes are
+  skipped by the scan instead of being filtered from its output, so hidden
+  content cannot shift the scores or the order of visible results.
+- **There is no indexing queue.** The work to do is the difference between
+  the file index and the `embeddings` table (content hash and model id per
+  note), recomputed at each pass. Restarts, crashes and dropped events
+  cannot lose work, and changing the model reindexes by construction.
+- **The worker listens to the service's event stream** instead of being
+  called from the write path. Writes never wait for it, and a new way of
+  writing notes cannot forget to notify it.
+- **Identical content shares vectors.** A note whose hash already has
+  vectors (a move, a copy) takes them instead of going through the model.
+  The price is that the title given as context to a moved note is the one
+  of its old path until its next edit.
+- **Hybrid results are merged by reciprocal rank fusion.** BM25 scores and
+  cosine similarities are not comparable; ranks are. A note found by both
+  sides rises above notes found by one.
+- **Keyword search is untouched when semantic search is unavailable.** The
+  same endpoint answers with the same hits; asking for an unavailable mode
+  falls back rather than failing, and the answer names the mode used.
+
 ## Sync
 
 - **A scope fingerprint replaces "rights changed" bookkeeping.** Instead of

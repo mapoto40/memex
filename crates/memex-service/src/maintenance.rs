@@ -69,7 +69,18 @@ impl Service {
         }
         // Commit in batches to keep memory and commit size reasonable.
         for chunk in ops.chunks(200) {
-            self.commit(&Self::external_principal(), &brain, chunk.to_vec(), "External changes")?;
+            // Committing writes each file again from the copy read above.
+            // A file that changed on disk since then must not be put back to
+            // that copy: it is left for the next reconciliation.
+            let still_true: Vec<FileOp> = chunk
+                .iter()
+                .filter(|op| match op {
+                    FileOp::Put { path, bytes } => vault.read(path).is_ok_and(|now| now == *bytes),
+                    FileOp::Delete { path } => !vault.is_file(path),
+                })
+                .cloned()
+                .collect();
+            self.commit(&Self::external_principal(), &brain, still_true, "External changes")?;
         }
         if self.index(&brain)?.is_empty() {
             report.indexed = self.reindex(&brain)?;

@@ -19,6 +19,7 @@ memex-i18n.workspace = true
 memex-store.workspace = true
 memex-auth.workspace = true
 memex-service.workspace = true
+memex-embed.workspace = true
 memex-api.workspace = true
 axum.workspace = true
 anyhow.workspace = true
@@ -46,6 +47,7 @@ futures-util = "0.3"
 memex-notify.workspace = true
 
 [dev-dependencies]
+memex-embed = { workspace = true, features = ["test-util"] }
 minisign = "0.7"
 sha2.workspace = true
 hex.workspace = true

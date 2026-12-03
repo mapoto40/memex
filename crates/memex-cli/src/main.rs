@@ -5,7 +5,7 @@ mod serve;
 // Modules of the library, re-exported at the crate root so that `serve.rs`
 // can use them as `crate::config`, `crate::tunnel`, `crate::update`, …
 #[allow(unused_imports)]
-pub(crate) use memex_cli::{backup, config, setup, status, system, tunnel, ui, update, util};
+pub(crate) use memex_cli::{backup, config, model, setup, status, system, tunnel, ui, update, util};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -50,6 +50,11 @@ enum Command {
     Uninstall(commands::UninstallArgs),
     /// Rebuild the search indexes and record files changed on disk.
     Reindex,
+    /// Manage the embedding model of semantic search.
+    Model {
+        #[command(subcommand)]
+        command: memex_cli::model::ModelCommand,
+    },
     /// Print a fresh setup key (only while no account exists).
     AdminKey,
     /// Print the version.
@@ -102,6 +107,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Reset(args) => commands::reset(&ctx, &args),
         Command::Uninstall(args) => commands::uninstall(&ctx, &args),
         Command::Reindex => commands::reindex(&ctx),
+        Command::Model { command } => commands::model(&ctx, &command),
         Command::AdminKey => commands::admin_key(&ctx),
         Command::Version => {
             println!("memex {}", memex_cli::VERSION);

@@ -68,6 +68,11 @@ pub async fn run(config: Config) -> Result<()> {
 
     announce_setup(&svc, &public_url)?;
     spawn_housekeeping(svc.clone());
+    // Semantic search: where the model is downloaded from when an admin
+    // enables it, and the worker that keeps vectors up to date. Both are
+    // idle until it is enabled.
+    svc.semantic_configure(|c| c.fetcher = Some(Arc::new(crate::model::ReleaseFetcher::new())));
+    svc.semantic_start();
     updater.spawn();
 
     // Dropping the handle stops cloudflared, so it lives until we return.

@@ -70,6 +70,14 @@ impl WriteOutcome {
     }
 }
 
+/// Splits a file name into stem and extension (dot included).
+fn split_name(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    }
+}
+
 pub(crate) fn is_text_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [".md", ".markdown", ".txt", ".canvas"].iter().any(|ext| lower.ends_with(ext))
@@ -404,6 +412,14 @@ impl Service {
     ) -> Result<WriteOutcome> {
         let vault = self.vault(brain)?;
         let theirs = vault.read(path)?;
+        // A caller with no memory of this file (a sync client that lost its
+        // state) sending a version the file already went through is behind,
+        // not in conflict: it gets the current version.
+        if base.is_none()
+            && self.store.blob_for_hash(&brain.id, path.as_str(), &content_hash(&ours))?.is_some()
+        {
+            return Ok(WriteOutcome::Merged { meta: current, content: theirs });
+        }
         if path.is_markdown() {
             if let (Ok(ours_text), Ok(theirs_text)) =
                 (std::str::from_utf8(&ours), std::str::from_utf8(&theirs))
@@ -433,6 +449,16 @@ impl Service {
                 }
             }
         }
+        // A client that never received the answer to an earlier push sends
+        // the same content again: point it at the copy made then instead of
+        // piling up duplicates.
+        if let Some(existing) = self.existing_conflict_copy(p, brain, path, &ours)? {
+            return Ok(WriteOutcome::Conflict {
+                meta: current,
+                conflict_path: existing.path.clone(),
+                conflict_meta: existing,
+            });
+        }
         // Keep both: the caller's version goes to a conflict file.
         let conflict = self.conflict_path(brain, path, &p.user_name)?;
         if !self.access(p, brain)?.can(&conflict, Action::Write) {
@@ -456,13 +482,40 @@ impl Service {
         })
     }
 
+    /// A conflict copy of `path`, next to it, that already holds exactly
+    /// `ours` and that the caller can read.
+    fn existing_conflict_copy(
+        &self,
+        p: &Principal,
+        brain: &Brain,
+        path: &NotePath,
+        ours: &[u8],
+    ) -> Result<Option<FileMeta>> {
+        let (stem, ext) = split_name(path.name());
+        let parent = path.parent().unwrap_or_else(NotePath::root);
+        let prefix = format!("{stem} (conflict ");
+        let suffix = format!("){ext}");
+        let hash = content_hash(ours);
+        let access = self.access(p, brain)?;
+        let siblings = if parent.is_root() {
+            self.store.list_files(&brain.id)?
+        } else {
+            self.store.list_files_under(&brain.id, parent.as_str())?
+        };
+        Ok(siblings.into_iter().find(|f| {
+            f.hash == hash
+                && access.can_read(&f.path)
+                && NotePath::parse(&f.path).ok().is_some_and(|candidate| {
+                    candidate.parent().as_ref() == Some(&parent)
+                        && candidate.name().starts_with(&prefix)
+                        && candidate.name().ends_with(&suffix)
+                })
+        }))
+    }
+
     /// `note (conflict Ada 2026-12-02 1432).md`, made unique if needed.
     fn conflict_path(&self, brain: &Brain, path: &NotePath, user: &str) -> Result<NotePath> {
-        let name = path.name();
-        let (stem, ext) = match name.rfind('.') {
-            Some(i) if i > 0 => (&name[..i], &name[i..]),
-            _ => (name, ""),
-        };
+        let (stem, ext) = split_name(path.name());
         let who: String = user
             .chars()
             .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
