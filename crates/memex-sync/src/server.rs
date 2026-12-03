@@ -26,6 +26,24 @@ fn scope(svc: &Service, p: &Principal, brain_id: &str) -> Result<String> {
     Ok(blake3::hash(material.to_string().as_bytes()).to_hex()[..16].to_string())
 }
 
+/// The caller's effective level at every folder where it can change: the
+/// root, each of its grants and each delegated restriction. Resolving a path
+/// against this list (longest folder wins) gives the level the server itself
+/// would compute, because the level is constant between two listed folders.
+fn access_entries(
+    svc: &Service,
+    p: &Principal,
+    brain_id: &str,
+    access: &memex_core::perm::Access,
+) -> Result<Vec<AccessEntry>> {
+    let mut paths = std::collections::BTreeSet::from([String::new()]);
+    if !p.is_admin() {
+        paths.extend(svc.store.user_grants(brain_id, &p.user_id)?.into_iter().map(|(path, _)| path));
+    }
+    paths.extend(p.restrictions.iter().flatten().filter(|r| r.brain_id == brain_id).map(|r| r.path.clone()));
+    Ok(paths.into_iter().map(|path| AccessEntry { level: access.level(&path), path }).collect())
+}
+
 /// Full listing of what the caller can see. Used for the first sync and
 /// whenever the scope fingerprint changes.
 pub fn snapshot(svc: &Service, p: &Principal, brain: &str) -> Result<Snapshot> {
@@ -37,7 +55,13 @@ pub fn snapshot(svc: &Service, p: &Principal, brain: &str) -> Result<Snapshot> {
         .tree(p, &b.id)?
         .into_iter()
         .filter(|e| !e.is_dir)
-        .map(|e| FileEntry { path: e.path, hash: e.hash.unwrap_or_default(), size: e.size })
+        .map(|e| FileEntry {
+            path: e.path,
+            hash: e.hash.unwrap_or_default(),
+            size: e.size,
+            author_name: e.updated_by,
+            at: Some(e.updated_at),
+        })
         .collect();
     Ok(Snapshot {
         protocol: PROTOCOL_VERSION,
@@ -45,6 +69,7 @@ pub fn snapshot(svc: &Service, p: &Principal, brain: &str) -> Result<Snapshot> {
         scope: scope(svc, p, &b.id)?,
         roots: access.readable_roots(),
         files,
+        access: access_entries(svc, p, &b.id, &access)?,
     })
 }
 
@@ -63,6 +88,12 @@ pub fn changes(svc: &Service, p: &Principal, brain: &str, since: i64, limit: i64
                 op: if c.op == ChangeOp::Delete { Op::Delete } else { Op::Put },
                 hash: c.hash,
                 size: c.size,
+                moved_from: c.moved_from,
+                moved_to: c.moved_to,
+                author_name: Some(c.author_name),
+                via: Some(c.via),
+                client: c.client,
+                at: Some(c.at),
             })
             .collect(),
         cursor,

@@ -19,6 +19,13 @@ pub struct NewChange {
     pub via: String,
     pub client: Option<String>,
     pub commit_oid: Option<String>,
+    /// When the change happened, if not now (a change made elsewhere and
+    /// recorded here afterwards).
+    pub at: Option<i64>,
+    /// On the put of a rename: where the file was moved from.
+    pub moved_from: Option<String>,
+    /// On the delete of a rename: where the file was moved to.
+    pub moved_to: Option<String>,
 }
 
 fn file_from(r: &Row<'_>) -> rusqlite::Result<FileMeta> {
@@ -47,6 +54,8 @@ fn change_from(r: &Row<'_>) -> rusqlite::Result<Change> {
         client: r.get("client")?,
         commit_oid: r.get("commit_oid")?,
         at: r.get("at")?,
+        moved_from: r.get("moved_from")?,
+        moved_to: r.get("moved_to")?,
     })
 }
 
@@ -61,6 +70,7 @@ impl Store {
             let mut out = Vec::with_capacity(changes.len());
             for ch in changes {
                 seq += 1;
+                let at = ch.at.unwrap_or(now);
                 let prev_hash: Option<String> = c
                     .query_row(
                         "SELECT hash FROM files WHERE brain_id = ?1 AND path = ?2 AND deleted = 0",
@@ -70,8 +80,9 @@ impl Store {
                     .optional()?;
                 c.execute(
                     "INSERT INTO changes(brain_id, seq, path, op, hash, prev_hash, size, blob_oid,
-                                         author_id, author_name, via, client, commit_oid, at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                         author_id, author_name, via, client, commit_oid, at,
+                                         moved_from, moved_to)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         brain_id,
                         seq,
@@ -86,7 +97,9 @@ impl Store {
                         ch.via,
                         ch.client,
                         ch.commit_oid,
-                        now
+                        at,
+                        ch.moved_from,
+                        ch.moved_to
                     ],
                 )?;
                 match ch.op {
@@ -97,14 +110,14 @@ impl Store {
                              ON CONFLICT(brain_id, path) DO UPDATE SET
                                 hash = excluded.hash, size = excluded.size, seq = excluded.seq,
                                 deleted = 0, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
-                            params![brain_id, ch.path, ch.hash, ch.size, seq, ch.author_name, now],
+                            params![brain_id, ch.path, ch.hash, ch.size, seq, ch.author_name, at],
                         )?;
                     }
                     ChangeOp::Delete => {
                         c.execute(
                             "UPDATE files SET deleted = 1, seq = ?3, size = 0, updated_by = ?4, updated_at = ?5
                              WHERE brain_id = ?1 AND path = ?2",
-                            params![brain_id, ch.path, seq, ch.author_name, now],
+                            params![brain_id, ch.path, seq, ch.author_name, at],
                         )?;
                         c.execute(
                             "DELETE FROM links WHERE brain_id = ?1 AND src_path = ?2",
@@ -124,7 +137,9 @@ impl Store {
                     via: ch.via.clone(),
                     client: ch.client.clone(),
                     commit_oid: ch.commit_oid.clone(),
-                    at: now,
+                    at,
+                    moved_from: ch.moved_from.clone(),
+                    moved_to: ch.moved_to.clone(),
                 });
             }
             c.execute("UPDATE brains SET seq = ?2 WHERE id = ?1", params![brain_id, seq])?;
@@ -272,6 +287,9 @@ mod tests {
             via: "web".into(),
             client: None,
             commit_oid: None,
+            at: None,
+            moved_from: None,
+            moved_to: None,
         }
     }
 
@@ -295,6 +313,22 @@ mod tests {
         assert_eq!(s.changes_since(&b.id, 2, 100).unwrap().len(), 2);
         assert_eq!(s.path_history(&b.id, "a.md", 10).unwrap().len(), 3);
         assert_eq!(s.list_files_under(&b.id, "d").unwrap().len(), 1);
+
+        // A rename and a change made earlier elsewhere keep what they say.
+        let moved = NewChange { moved_from: Some("old.md".into()), at: Some(42), ..put("moved.md", "h9") };
+        let recorded = s.record_changes(&b.id, &[moved]).unwrap();
+        assert_eq!((recorded[0].moved_from.as_deref(), recorded[0].at), (Some("old.md"), 42));
+        let stored = &s.path_history(&b.id, "moved.md", 1).unwrap()[0];
+        assert_eq!(
+            (stored.moved_from.as_deref(), stored.moved_to.as_deref(), stored.at),
+            (Some("old.md"), None, 42)
+        );
+        assert_eq!(s.get_file(&b.id, "moved.md").unwrap().unwrap().updated_at, 42);
+        s.record_changes(
+            &b.id,
+            &[NewChange { op: ChangeOp::Delete, hash: None, blob_oid: None, ..put("moved.md", "") }],
+        )
+        .unwrap();
 
         // Re-creating a deleted file has no previous hash.
         let r = s.record_changes(&b.id, &[put("a.md", "h4")]).unwrap();

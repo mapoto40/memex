@@ -20,6 +20,13 @@ repository rather than a public issue.
 - Login, bootstrap, sign-up and client registration are rate limited per IP
   and per account. Login and password-reset requests answer the same way
   whether or not the account exists.
+- A user can delete their own account (`DELETE /api/v1/me`) with their
+  current password; a session alone, or an AI client acting for them, is
+  not enough. Everything that gives access goes with it (sessions, AI
+  connections and tokens, grants, devices, pending invitations they
+  created). Their notes stay and the history keeps their name. The last
+  active administrator cannot delete their account. The deletion is
+  written to the audit log.
 - The **admin key** printed by the installer is single-use: it creates the
   first administrator and is destroyed. Later recovery goes through
   `memex reset` on the server, which issues a password-reset link.

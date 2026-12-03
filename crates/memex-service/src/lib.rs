@@ -16,10 +16,10 @@ pub mod semantic;
 
 pub use brains::BrainInfo;
 pub use events::Event;
-pub use files::{FileContent, TreeEntry, WriteMode, WriteOutcome};
+pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
 pub use grants::GrantInfo;
 pub use graph::{Graph, GraphEdge, GraphNode, LinkInfo};
-pub use maintenance::ReconcileReport;
+pub use maintenance::{ReconcileReport, SyncedChange};
 pub use semantic::{SearchHit, SearchMode, SearchResults, SemanticHit, SemanticStatus};
 
 use memex_core::perm::Access;
@@ -51,7 +51,16 @@ pub struct Service {
     indexes: Mutex<HashMap<String, Arc<SearchIndex>>>,
     events: broadcast::Sender<Event>,
     semantic: Arc<semantic::Semantic>,
+    /// One lock per brain, held by every operation that checks the state of
+    /// a brain and then changes it.
+    write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Paths that reconciliation leaves out of the index (see
+    /// [`Service::set_ignore`]).
+    ignore: std::sync::RwLock<Option<IgnoreRule>>,
 }
+
+/// Decides whether a brain-relative path is left out of the index.
+pub type IgnoreRule = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl Service {
     /// Opens the data directory, creating it and the database if needed.
@@ -79,6 +88,8 @@ impl Service {
             indexes: Mutex::new(HashMap::new()),
             events,
             semantic,
+            write_locks: Mutex::default(),
+            ignore: std::sync::RwLock::new(None),
         })
     }
 
@@ -94,6 +105,32 @@ impl Service {
     pub fn emit(&self, event: Event) {
         // No receiver is not an error.
         let _ = self.events.send(event);
+    }
+
+    /// The lock serializing writers of one brain. Checking what a file holds
+    /// and then replacing it are two steps; without the lock another writer
+    /// could slip between them and its change would be judged against, or
+    /// overwritten by, a decision made on stale information.
+    pub(crate) fn write_lock(&self, brain_id: &str) -> Arc<Mutex<()>> {
+        self.write_locks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(brain_id.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Sets which files found on disk are not Memex content: reconciliation
+    /// neither indexes them nor records them in the history, and drops
+    /// those it indexed earlier. The desktop app passes the rules of its
+    /// sync engine, so that what never syncs never shows either. A server
+    /// has no rule: everything in a brain folder is content.
+    pub fn set_ignore(&self, rule: IgnoreRule) {
+        *self.ignore.write().unwrap_or_else(|p| p.into_inner()) = Some(rule);
+    }
+
+    pub(crate) fn is_ignored(&self, path: &str) -> bool {
+        self.ignore.read().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|rule| rule(path))
     }
 
     /// The folder holding one sub-folder per brain.

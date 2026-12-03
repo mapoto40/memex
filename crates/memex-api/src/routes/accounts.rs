@@ -22,7 +22,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/bootstrap", post(bootstrap))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
-        .route("/me", get(me).patch(update_me))
+        .route("/me", get(me).patch(update_me).delete(delete_me))
         .route("/me/password", post(change_password))
         .route("/me/authorizations", get(list_authorizations))
         .route("/me/authorizations/{id}", delete(revoke_authorization))
@@ -60,7 +60,6 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
     let mut status = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "setup_required": setup_required,
-        "semantic_search": state.svc.semantic_available(),
         "instance_name": state.instance_name(),
         "public_url": state.base_url(&headers),
         "languages": memex_i18n::LANGS.iter().map(|(code, name)| json!({"code": code, "name": name})).collect::<Vec<_>>(),
@@ -206,6 +205,27 @@ async fn update_me(
         })
         .await?;
     Ok(Json(json!({ "user": user })))
+}
+
+#[derive(Deserialize)]
+struct DeleteAccountBody {
+    /// The current password: deleting an account cannot be done with a
+    /// session alone (a borrowed, unlocked computer).
+    password: String,
+}
+
+async fn delete_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    caller: Caller,
+    Json(b): Json<DeleteAccountBody>,
+) -> ApiResult<Response> {
+    let caller = caller.first_party()?;
+    state.run(move |svc| accounts::delete_own_account(&svc.store, &caller.user, &b.password)).await?;
+    // Other people's lists of members and rights changed.
+    state.svc.emit(memex_service::Event::BrainsChanged);
+    Ok(([(SET_COOKIE, session_cookie("", is_secure(&state, &headers)))], StatusCode::NO_CONTENT)
+        .into_response())
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,381 @@
+use crate::common::*;
+use reqwest::StatusCode;
+use serde_json::json;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connects_with_a_password_and_remembers_the_token() {
+    let remote = Remote::start().await;
+    let brain = remote.brain("Agency").await;
+    remote.put(&brain, "Clients/brief.md", "the brief").await;
+
+    let mut device = Device::start().await;
+    let (_, before) = device.get("/desktop/state").await;
+    assert_eq!((&before["desktop"], &before["connected"]), (&json!(true), &json!(false)));
+    assert_eq!(before["version"], "9.9.9-test");
+    assert_eq!(before["sync"]["brains"], json!([]));
+    // The local instance says it is a desktop, and never asks for a setup.
+    let (_, status) = device.get("/status").await;
+    assert_eq!(
+        (&status["desktop"], &status["connected"], &status["setup_required"]),
+        (&json!(true), &json!(false), &json!(false))
+    );
+    // Not connected: there is no local user, content is closed.
+    assert_eq!(device.get("/brains").await.0, StatusCode::UNAUTHORIZED);
+
+    let (status, state) = device.connect(&remote.url, ADMIN).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["connected"], true);
+    assert_eq!(state["server_url"], remote.url);
+    assert_eq!(state["user"], json!({"name": "Admin", "email": ADMIN}));
+    assert_eq!(state["local_folder"], device.folder().display().to_string());
+    converged(&remote, &brain, "agency", &[&device]).await;
+    assert_eq!(device.read("agency", "Clients/brief.md").as_deref(), Some("the brief"));
+
+    // The interface is signed in without a login screen, as the same user.
+    let (status, me) = device.get("/me").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((&me["user"]["email"], &me["user"]["role"]), (&json!(ADMIN), &json!("admin")));
+    assert_eq!(device.get("/status").await.1["connected"], true);
+    let (_, brains) = device.get("/brains").await;
+    assert_eq!(brains["brains"][0]["id"], brain);
+    assert_eq!(brains["brains"][0]["level"], "owner");
+    let brain_state = device.brain_state("agency").await;
+    assert_eq!(
+        (&brain_state["id"], &brain_state["level"], &brain_state["pending"]),
+        (&json!(brain), &json!("owner"), &json!(0))
+    );
+    assert!(brain_state["last_sync"].is_i64());
+    // Connecting twice is refused rather than silently replacing the account.
+    assert_eq!(device.connect(&remote.url, ADMIN).await.0, StatusCode::CONFLICT);
+
+    // The token is on disk for the user only, and nowhere in the settings.
+    let credentials = device.dir.path().join("app-data/credentials");
+    let token = std::fs::read_to_string(&credentials).unwrap();
+    assert!(token.starts_with("mxs_"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&credentials).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let settings = std::fs::read_to_string(device.dir.path().join("app-data/desktop.json")).unwrap();
+    assert!(!settings.contains(&token) && !settings.contains(PW));
+
+    // After a restart the app is connected again without asking anything,
+    // with the same token, and picks up what happened meanwhile.
+    device.stop().await;
+    remote.put(&brain, "Clients/later.md", "written while the app was closed").await;
+    device.boot().await;
+    let state = device.state().await;
+    assert_eq!(state["connected"], true);
+    assert_eq!(state["user"]["email"], ADMIN);
+    converged(&remote, &brain, "agency", &[&device]).await;
+    assert_eq!(std::fs::read_to_string(&credentials).unwrap(), token);
+    assert!(device.read("agency", "Clients/later.md").is_some());
+    device.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connects_with_an_invitation_link_or_token() {
+    let remote = Remote::start().await;
+    let brain = remote.brain("Agency").await;
+    remote.put(&brain, "Clients/brief.md", "the brief").await;
+    remote.put(&brain, "Finance/secret.md", "not for guests").await;
+    let grants = json!([{"brain_id": brain, "path": "Clients", "level": "editor"}]);
+
+    // The whole link, as received by e-mail.
+    let link = remote.invitation("guest", grants.clone()).await;
+    let first = Device::start().await;
+    let (status, state) = first
+        .post(
+            "/desktop/connect",
+            json!({"server_url": remote.url, "method": "invitation", "invitation": link,
+                   "email": "lin@example.test", "name": "Lin", "password": PW}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["user"], json!({"name": "Lin", "email": "lin@example.test"}));
+    let tree = converged_for(&first, "agency", &["Clients/brief.md"]).await;
+    assert_eq!(tree, vec!["Clients/brief.md"]);
+    assert_eq!(first.brain_state("agency").await["level"], "none");
+    assert_eq!(first.get("/me").await.1["user"]["role"], "guest");
+
+    // The bare token.
+    let link = remote.invitation("member", grants).await;
+    let token = link.rsplit('/').next().unwrap();
+    let second = Device::start().await;
+    let (status, state) = second
+        .post(
+            "/desktop/connect",
+            json!({"server_url": remote.url, "method": "invitation", "invitation": token,
+                   "email": "sam@example.test", "name": "Sam", "password": PW}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    converged_for(&second, "agency", &["Clients/brief.md"]).await;
+
+    // A used or made-up invitation is refused with the server's own words.
+    let third = Device::start().await;
+    let (status, body) = third
+        .post(
+            "/desktop/connect",
+            json!({"server_url": remote.url, "method": "invitation", "invitation": token,
+                   "email": "eve@example.test", "name": "Eve", "password": PW}),
+        )
+        .await;
+    assert!(status.is_client_error(), "{status} {body}");
+    assert!(body["error"]["code"].as_str().unwrap().starts_with("error-"));
+    assert_eq!(third.state().await["connected"], false);
+    // Missing pieces are named before anything is sent.
+    let (status, _) = third
+        .post(
+            "/desktop/connect",
+            json!({"server_url": remote.url, "method": "invitation", "invitation": link,
+                   "email": "eve@example.test", "password": PW}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Waits for a replica to hold exactly `paths`.
+async fn converged_for(device: &Device, slug: &str, paths: &[&str]) -> Vec<String> {
+    eventually("the replica to hold the visible files", || async {
+        device.tree(slug).keys().map(String::as_str).eq(paths.iter().copied())
+    })
+    .await;
+    device.tree(slug).into_keys().collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sets_up_a_fresh_server_with_its_setup_key() {
+    let remote = Remote::fresh().await;
+    let device = Device::start().await;
+    let body = |key: &str| {
+        json!({"server_url": remote.url, "method": "setup_key", "setup_key": key,
+               "email": "founder@example.test", "name": "Founder", "password": PW})
+    };
+    let (status, refused) = device.post("/desktop/connect", body("not-the-key")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, state) = device.post("/desktop/connect", body(&remote.key)).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["user"]["email"], "founder@example.test");
+    assert_eq!(device.get("/me").await.1["user"]["role"], "admin");
+
+    // The first administrator creates a brain from the app: the request goes
+    // to the server, and the replica exists when the answer comes back.
+    let (status, created) = device.post("/brains", json!({"name": "First brain"})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let brain = created["brain"]["id"].as_str().unwrap().to_string();
+    assert_eq!(remote.svc.store.get_brain(&brain).unwrap().unwrap().slug, "first-brain");
+    assert_eq!(device.get("/brains").await.1["brains"][0]["id"], brain);
+    assert!(device.folder().join("first-brain").is_dir());
+    assert_eq!(device.api_put(&brain, "hello.md", "hello").await, StatusCode::OK);
+    eventually("the note to reach the server", || async { remote.tree(&brain).contains_key("hello.md") })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn explains_why_a_connection_fails() {
+    let remote = Remote::start().await;
+    let device = Device::start().await;
+    let attempt = |server: String, password: &'static str| {
+        let device = &device;
+        async move {
+            let (status, body) = device
+                .post(
+                    "/desktop/connect",
+                    json!({"server_url": server, "method": "password", "email": ADMIN, "password": password}),
+                )
+                .await;
+            (status, body["error"]["code"].as_str().unwrap_or_default().to_string())
+        }
+    };
+
+    assert_eq!(attempt("".into(), PW).await, (StatusCode::BAD_REQUEST, "error-server-url-invalid".into()));
+    assert_eq!(attempt("ftp://example.test".into(), PW).await.1, "error-server-url-invalid");
+    // Plain http to a public host would send the password in clear.
+    assert_eq!(attempt("http://memex.example.org".into(), PW).await.1, "error-server-insecure");
+
+    // Nothing listens there.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    assert_eq!(
+        attempt(format!("http://{closed}"), PW).await,
+        (StatusCode::SERVICE_UNAVAILABLE, "error-server-unreachable".into())
+    );
+    // https was asked for, the server speaks plain http: a TLS problem, and
+    // no silent downgrade.
+    assert_eq!(attempt(remote.url.replace("http://", "https://"), PW).await.1, "error-server-tls");
+
+    // Something answers, but it is not Memex.
+    let other = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().fallback(|| async { axum::response::Html("<h1>It works!</h1>") });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    };
+    assert_eq!(attempt(other, PW).await, (StatusCode::BAD_REQUEST, "error-server-not-memex".into()));
+
+    assert_eq!(
+        attempt(remote.url.clone(), "wrong-password").await,
+        (StatusCode::UNAUTHORIZED, "error-credentials".into())
+    );
+    let (status, _) = device
+        .post(
+            "/desktop/connect",
+            json!({"server_url": remote.url, "method": "magic", "email": ADMIN, "password": PW}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // None of this left a trace.
+    assert_eq!(device.state().await["connected"], false);
+    assert!(!device.dir.path().join("app-data/credentials").exists());
+
+    // A scheme-less local address is tried over https, then http.
+    let bare = remote.url.trim_start_matches("http://").to_string();
+    assert_eq!(attempt(bare, PW).await.0, StatusCode::OK);
+    assert_eq!(device.state().await["server_url"], remote.url);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disconnects_with_or_without_removing_local_data() {
+    let remote = Remote::start().await;
+    let brain = remote.brain("Agency").await;
+    remote.put(&brain, "note.md", "v1").await;
+    let mut device = Device::connected(&remote.url, ADMIN).await;
+    converged(&remote, &brain, "agency", &[&device]).await;
+    let token = std::fs::read_to_string(device.dir.path().join("app-data/credentials")).unwrap();
+    let remote_me = || async {
+        reqwest::Client::new().get(remote.api("/me")).bearer_auth(&token).send().await.unwrap().status()
+    };
+    assert_eq!(remote_me().await, StatusCode::OK);
+
+    // Keeping the data: the folder stays, the session is closed on the
+    // server and the token is forgotten.
+    let (status, state) = device.post("/desktop/disconnect", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&state["connected"], &state["user"], &state["server_url"]),
+        (&json!(false), &json!(null), &json!(null))
+    );
+    assert_eq!(device.read("agency", "note.md").as_deref(), Some("v1"));
+    assert!(!device.dir.path().join("app-data/credentials").exists());
+    assert_eq!(remote_me().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(device.get("/brains").await.0, StatusCode::UNAUTHORIZED);
+    // Edits made while disconnected are not lost: they sync after signing
+    // in again, even across a restart.
+    device.write("agency", "offline.md", "written while signed out");
+    remote.put(&brain, "note.md", "v2").await;
+    device.stop().await;
+    device.boot().await;
+    assert_eq!(device.state().await["connected"], false);
+    assert_eq!(device.connect(&remote.url, ADMIN).await.0, StatusCode::OK);
+    converged(&remote, &brain, "agency", &[&device]).await;
+    assert_eq!(remote.get(&brain, "offline.md").await.as_deref(), Some("written while signed out"));
+    assert_eq!(device.read("agency", "note.md").as_deref(), Some("v2"));
+
+    // Removing the data: only when asked, and then nothing is left.
+    let (status, state) = device.post("/desktop/disconnect", json!({"remove_local_data": true})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["connected"], false);
+    assert!(!device.folder().join("agency").exists());
+    assert!(!device.dir.path().join("app-data/sync").exists());
+    // The server keeps everything.
+    assert_eq!(remote.get(&brain, "note.md").await.as_deref(), Some("v2"));
+
+    // Another account signing in on this machine starts from its own view.
+    let reader = remote
+        .user("reader@example.test", "guest", json!([{"brain_id": brain, "path": "", "level": "read"}]))
+        .await;
+    assert!(!reader.is_empty());
+    assert_eq!(device.connect(&remote.url, "reader@example.test").await.0, StatusCode::OK);
+    converged(&remote, &brain, "agency", &[&device]).await;
+    assert_eq!(device.get("/me").await.1["user"]["email"], "reader@example.test");
+    device.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_different_account_does_not_inherit_the_previous_replicas() {
+    let remote = Remote::start().await;
+    let brain = remote.brain("Agency").await;
+    remote.put(&brain, "Clients/a.md", "a").await;
+    remote.put(&brain, "Finance/secret.md", "for the admin only").await;
+    remote
+        .user("guest@example.test", "guest", json!([{"brain_id": brain, "path": "Clients", "level": "read"}]))
+        .await;
+
+    let device = Device::connected(&remote.url, ADMIN).await;
+    converged(&remote, &brain, "agency", &[&device]).await;
+    device.post("/desktop/disconnect", json!({})).await;
+    assert!(device.file("agency", "Finance/secret.md").exists());
+
+    // The guest must not find the administrator's files in their replica,
+    // and must not push them back as their own either.
+    assert_eq!(device.connect(&remote.url, "guest@example.test").await.0, StatusCode::OK);
+    eventually("the guest's replica", || async {
+        device.tree("agency").keys().map(String::as_str).eq(["Clients/a.md"])
+    })
+    .await;
+    // The earlier replica was set aside, not destroyed.
+    let kept: Vec<_> =
+        std::fs::read_dir(device.folder().join(".memex-orphaned")).unwrap().flatten().collect();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].path().join("Finance/secret.md").exists());
+    assert_eq!(remote.tree(&brain).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_the_account_signs_the_app_out_and_keeps_the_files() {
+    let remote = Remote::start().await;
+    let brain = remote.brain("Agency").await;
+    remote.put(&brain, "note.md", "shared note").await;
+    let grants = json!([{"brain_id": brain, "path": "", "level": "editor"}]);
+    // Invited in French: the shell is told which language to speak.
+    let link = remote.invitation("member", grants).await;
+    let token = link.rsplit('/').next().unwrap();
+    let res = client()
+        .post(remote.api(&format!("/invite/{token}")))
+        .json(&json!({"email": "lea@example.test", "name": "Léa", "password": PW, "locale": "fr"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let device = Device::start().await;
+    assert_eq!(device.state().await["language"], "en");
+    let (status, state) = device.connect(&remote.url, "lea@example.test").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["language"], "fr");
+    assert_eq!(device.desktop().state().language, "fr");
+    converged(&remote, &brain, "agency", &[&device]).await;
+    assert_eq!(device.api_put(&brain, "by-lea.md", "written by léa").await, StatusCode::OK);
+    converged(&remote, &brain, "agency", &[&device]).await;
+
+    // Wrong password: nothing happens, the app stays connected.
+    let delete = |password: &'static str| {
+        let req = device.http.delete(device.api("/me")).json(&json!({"password": password}));
+        async move { req.send().await.unwrap() }
+    };
+    let res = delete("not-the-password").await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body: serde_json::Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "error-credentials");
+    assert_eq!(device.state().await["connected"], true);
+
+    assert_eq!(delete(PW).await.status(), StatusCode::NO_CONTENT);
+    // Deleted on the server…
+    assert!(remote.svc.store.get_user_by_email("lea@example.test").unwrap().is_none());
+    // …the app is signed out, and the replica is still on disk: removing it
+    // is the user's separate decision.
+    let state = device.state().await;
+    assert_eq!((&state["connected"], &state["user"]), (&json!(false), &json!(null)));
+    assert!(!device.dir.path().join("app-data/credentials").exists());
+    assert_eq!(device.read("agency", "note.md").as_deref(), Some("shared note"));
+    assert_eq!(device.get("/brains").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(device.connect(&remote.url, "lea@example.test").await.0, StatusCode::UNAUTHORIZED);
+    // What they wrote stays on the server, under their name.
+    assert_eq!(remote.get(&brain, "by-lea.md").await.as_deref(), Some("written by léa"));
+    assert_eq!(remote.svc.store.path_history(&brain, "by-lea.md", 1).unwrap()[0].author_name, "Léa");
+}

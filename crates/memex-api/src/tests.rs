@@ -1152,3 +1152,121 @@ async fn sync_over_http() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn a_user_deletes_their_own_account() {
+    let s = server().await;
+    let admin = s.admin().await;
+    let b = s.brain(&admin, "Agence").await;
+    let grants = json!([{"brain_id": b, "path": "", "level": "editor"}]);
+    let (lin, lin_id) = s.invite(&admin, "lin@example.test", "member", grants).await;
+    s.put(&lin, &b, "by-lin.md", "written by lin").await;
+    let token = oauth_access_token(&s, &lin, json!([{"brain_id": b, "path": "", "level": "read"}])).await;
+    let delete = |c: &Client, password: &str| {
+        let req = c.delete(s.api("/me")).json(&json!({"password": password}));
+        async move { req.send().await.unwrap() }
+    };
+
+    // The password is required, and checked.
+    assert!(lin.delete(s.api("/me")).send().await.unwrap().status().is_client_error());
+    let wrong = delete(&lin, "not-my-password").await;
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    let v: Value = wrong.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "error-credentials");
+    // An AI client acting for the user cannot do it.
+    let delegated = client()
+        .delete(s.api("/me"))
+        .bearer_auth(&token)
+        .json(&json!({"password": PW}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delegated.status(), StatusCode::FORBIDDEN);
+    // The only administrator cannot leave.
+    let last = delete(&admin, PW).await;
+    assert_eq!(last.status(), StatusCode::CONFLICT);
+    let v: Value = last.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "error-last-admin");
+
+    let gone = delete(&lin, PW).await;
+    assert_eq!(gone.status(), StatusCode::NO_CONTENT);
+    // The session, the AI connection and the login are gone with the account…
+    assert_eq!(lin.get(s.api("/me")).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let ai = client().get(s.api("/brains")).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(ai.status(), StatusCode::UNAUTHORIZED);
+    let login = client()
+        .post(s.api("/auth/login"))
+        .json(&json!({"email": "lin@example.test", "password": PW}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::UNAUTHORIZED);
+    let users: Value = admin.get(s.api("/users")).send().await.unwrap().json().await.unwrap();
+    assert!(users["users"].as_array().unwrap().iter().all(|u| u["id"] != lin_id));
+    let grants: Value =
+        admin.get(s.api(&format!("/brains/{b}/grants"))).send().await.unwrap().json().await.unwrap();
+    assert!(grants["grants"].as_array().unwrap().iter().all(|g| g["user_id"] != lin_id));
+    // …while what they wrote stays, under their name.
+    let history: Value = admin
+        .get(s.api(&format!("/brains/{b}/history/by-lin.md")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(history["changes"][0]["author_name"], "lin");
+    let audit: Value = admin.get(s.api("/admin/audit")).send().await.unwrap().json().await.unwrap();
+    assert!(audit.to_string().contains("user.deleted_own_account"));
+}
+
+#[tokio::test]
+async fn renames_show_as_moves_in_history_and_change_feeds() {
+    let s = server().await;
+    let admin = s.admin().await;
+    let b = s.brain(&admin, "Agence").await;
+    s.put(&admin, &b, "Clients/draft.md", "text").await;
+    s.put(&admin, &b, "Secret/plan.md", "hidden").await;
+    let grants = json!([{"brain_id": b, "path": "Clients", "level": "read"}]);
+    let (guest, _) = s.invite(&admin, "guest@example.test", "guest", grants).await;
+    let mv = |from: &str, to: &str| {
+        let req = admin.post(s.api(&format!("/brains/{b}/move"))).json(&json!({"from": from, "to": to}));
+        async move { assert_eq!(req.send().await.unwrap().status(), StatusCode::NO_CONTENT) }
+    };
+    mv("Clients/draft.md", "Clients/final.md").await;
+    mv("Secret/plan.md", "Clients/plan.md").await;
+    let get = |c: &Client, path: String| {
+        let req = c.get(s.api(&path));
+        async move { req.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+
+    let history = get(&admin, format!("/brains/{b}/history/Clients/final.md")).await;
+    assert_eq!(history["changes"][0]["moved_from"], "Clients/draft.md");
+    assert_eq!(history["changes"][0]["moved_to"], Value::Null);
+    let feed = get(&admin, format!("/brains/{b}/changes")).await;
+    let entry = |feed: &Value, path: &str, op: &str| {
+        feed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["path"] == path && c["op"] == op)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(entry(&feed, "Clients/draft.md", "delete")["moved_to"], "Clients/final.md");
+    assert_eq!(entry(&feed, "Clients/plan.md", "put")["moved_from"], "Secret/plan.md");
+    // The sync feed says the same.
+    let sync = get(&admin, format!("/sync/{b}/changes?since=0")).await;
+    assert_eq!(entry(&sync, "Clients/final.md", "put")["moved_from"], "Clients/draft.md");
+    assert_eq!(entry(&sync, "Clients/final.md", "put")["author_name"], "Admin");
+    assert_eq!(entry(&sync, "Clients/final.md", "put")["via"], "web");
+
+    // Someone who cannot read where a file came from is not told.
+    let feed = get(&guest, format!("/brains/{b}/changes")).await;
+    assert_eq!(entry(&feed, "Clients/final.md", "put")["moved_from"], "Clients/draft.md");
+    assert_eq!(entry(&feed, "Clients/plan.md", "put")["moved_from"], Value::Null);
+    let history = get(&guest, format!("/brains/{b}/history/Clients/plan.md")).await;
+    assert_eq!(history["changes"][0]["moved_from"], Value::Null);
+    let sync = get(&guest, format!("/sync/{b}/changes?since=0")).await;
+    assert!(!sync.to_string().contains("Secret"));
+}

@@ -30,8 +30,20 @@ fn user(svc: &Service, name: &str, role: Role) -> Principal {
     }
 }
 
+/// A scratch directory. These tests write and flush thousands of small
+/// files; a memory-backed file system, where there is one, turns minutes
+/// into seconds without changing what is tested.
+pub(crate) fn scratch() -> tempfile::TempDir {
+    let shm = std::path::Path::new("/dev/shm");
+    if shm.is_dir() {
+        tempfile::tempdir_in(shm).unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    }
+}
+
 fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = scratch();
     let svc = Service::open(dir.path()).unwrap();
     let admin = user(&svc, "admin", Role::Admin);
     let brain = svc.create_brain(&admin, "Mon agence").unwrap();
@@ -452,4 +464,200 @@ fn database_is_private_to_the_service_user() {
         let mode = std::fs::metadata(e.svc.data_dir().join(name)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{name}");
     }
+}
+
+#[test]
+fn a_write_racing_a_delete_never_fails_internally() {
+    let e = env();
+    let (svc, admin, brain) = (&e.svc, &e.admin, &e.brain.id);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for n in 0..150 {
+                let text = format!("version {n}").into_bytes();
+                match svc.write(admin, brain, "Notes/raced.md", text, WriteMode::Overwrite) {
+                    Ok(outcome) => assert_eq!(outcome.meta().path, "Notes/raced.md"),
+                    Err(err) => panic!("write failed: {err:?}"),
+                }
+            }
+        });
+        let deleter = scope.spawn(|| {
+            for _ in 0..150 {
+                match svc.delete(admin, brain, "Notes/raced.md", None) {
+                    Ok(_) => {}
+                    // Deleted twice in a row, or its folder is empty: fine.
+                    Err(err) if err.kind == memex_core::ErrorKind::NotFound => {}
+                    Err(err) => panic!("delete failed: {err:?}"),
+                }
+            }
+        });
+        writer.join().unwrap();
+        deleter.join().unwrap();
+    });
+    // Index and folder agree whatever the interleaving was.
+    let on_disk =
+        svc.vault(&e.brain).unwrap().is_file(&memex_core::NotePath::parse("Notes/raced.md").unwrap());
+    assert_eq!(svc.store.get_file(brain, "Notes/raced.md").unwrap().is_some(), on_disk);
+    assert_eq!(svc.reconcile(brain).unwrap(), ReconcileReport::default());
+}
+
+fn brain_file(e: &Env, path: &str) -> std::path::PathBuf {
+    e.svc.brains_dir().join(&e.brain.slug).join(path)
+}
+
+#[test]
+fn reconcile_records_without_rewriting_files() {
+    let e = env();
+    put(&e, &e.admin, "kept.md", "v1");
+    put(&e, &e.admin, "gone.md", "v1");
+    let (kept, added) = (brain_file(&e, "kept.md"), brain_file(&e, "Notes/added.md"));
+    std::fs::write(&kept, "edited outside").unwrap();
+    std::fs::create_dir_all(added.parent().unwrap()).unwrap();
+    std::fs::write(&added, "added outside").unwrap();
+    std::fs::remove_file(brain_file(&e, "gone.md")).unwrap();
+    // A write would replace the file: another inode, another timestamp.
+    let identity = |p: &std::path::Path| {
+        let meta = std::fs::metadata(p).unwrap();
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let inode = 0u64;
+        (inode, meta.modified().unwrap())
+    };
+    let before = (identity(&kept), identity(&added));
+
+    let report = e.svc.reconcile(&e.brain.id).unwrap();
+    assert_eq!((report.added, report.modified, report.removed), (1, 1, 1));
+    assert_eq!((identity(&kept), identity(&added)), before);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "edited outside");
+    // History and index have the new state all the same.
+    let history = e.svc.history(&e.admin, &e.brain.id, "kept.md", 5).unwrap();
+    assert_eq!((history.len(), history[0].via.as_str()), (2, "external"));
+    assert_eq!(
+        e.svc.read_version(&e.admin, &e.brain.id, "kept.md", history[0].seq).unwrap(),
+        b"edited outside"
+    );
+    assert_eq!(paths(&e, &e.admin), vec!["Notes", "Notes/added.md", "kept.md"]);
+    assert_eq!(e.svc.reconcile(&e.brain.id).unwrap(), ReconcileReport::default());
+}
+
+#[test]
+fn synced_changes_keep_their_author_interface_and_time() {
+    let e = env();
+    put(&e, &e.admin, "old.md", "same content");
+    put(&e, &e.admin, "local.md", "local");
+    // What a sync pass leaves behind: files changed on disk, not indexed yet.
+    std::fs::write(brain_file(&e, "note.md"), "written by Ada through an AI client").unwrap();
+    std::fs::rename(brain_file(&e, "old.md"), brain_file(&e, "new.md")).unwrap();
+    std::fs::write(brain_file(&e, "local.md"), "edited here meanwhile").unwrap();
+    let hash = |text: &str| Some(memex_core::content_hash(text.as_bytes()));
+    let by_ada = SyncedChange {
+        author_name: Some("Ada".into()),
+        via: Some("mcp".into()),
+        client: Some("Claude".into()),
+        at: Some(1_700_000_000),
+        ..Default::default()
+    };
+    let changes = [
+        SyncedChange {
+            path: "note.md".into(),
+            hash: hash("written by Ada through an AI client"),
+            ..by_ada.clone()
+        },
+        SyncedChange {
+            path: "old.md".into(),
+            moved_to: Some("new.md".into()),
+            via: Some("web".into()),
+            ..by_ada.clone()
+        },
+        SyncedChange {
+            path: "new.md".into(),
+            hash: hash("same content"),
+            moved_from: Some("old.md".into()),
+            via: Some("web".into()),
+            ..by_ada.clone()
+        },
+        // Not what the disk holds (edited again since): left to reconcile.
+        SyncedChange { path: "local.md".into(), hash: hash("what the server sent"), ..by_ada.clone() },
+        // Nobody to attribute it to.
+        SyncedChange { path: "anonymous.md".into(), hash: hash("x"), ..Default::default() },
+        SyncedChange { path: "../escape.md".into(), hash: hash("x"), ..by_ada.clone() },
+    ];
+    assert_eq!(e.svc.record_synced(&e.brain.id, &changes).unwrap(), 3);
+    // Recording twice changes nothing.
+    assert_eq!(e.svc.record_synced(&e.brain.id, &changes).unwrap(), 0);
+
+    let note = &e.svc.history(&e.admin, &e.brain.id, "note.md", 5).unwrap()[0];
+    assert_eq!(
+        (note.author_name.as_str(), note.via.as_str(), note.client.as_deref()),
+        ("Ada", "mcp", Some("Claude"))
+    );
+    assert_eq!((note.at, note.author_id.as_deref()), (1_700_000_000, None));
+    let moved = &e.svc.history(&e.admin, &e.brain.id, "new.md", 5).unwrap()[0];
+    assert_eq!(
+        (moved.author_name.as_str(), moved.via.as_str(), moved.moved_from.as_deref()),
+        ("Ada", "web", Some("old.md"))
+    );
+    assert_eq!(e.svc.stat(&e.admin, &e.brain.id, "new.md").unwrap().updated_by.as_deref(), Some("Ada"));
+    assert!(e.svc.stat(&e.admin, &e.brain.id, "old.md").is_err());
+    // The local edit is the user's own: reconcile attributes it to `external`.
+    let report = e.svc.reconcile(&e.brain.id).unwrap();
+    assert_eq!((report.added, report.modified, report.removed), (0, 1, 0));
+    assert_eq!(e.svc.history(&e.admin, &e.brain.id, "local.md", 1).unwrap()[0].via, "external");
+    // Search follows synced changes like any other.
+    assert_eq!(e.svc.search(&e.admin, &e.brain.id, "client", 5).unwrap()[0].path, "note.md");
+}
+
+#[test]
+fn ignored_files_stay_out_of_index_tree_and_history() {
+    let e = env();
+    // Indexed before any rule existed.
+    std::fs::write(brain_file(&e, ".DS_Store"), "finder").unwrap();
+    std::fs::write(brain_file(&e, "note.md"), "a note").unwrap();
+    e.svc.reconcile(&e.brain.id).unwrap();
+    assert_eq!(paths(&e, &e.admin), vec![".DS_Store", "note.md"]);
+
+    e.svc.set_ignore(Arc::new(|path: &str| path.ends_with(".DS_Store") || path.ends_with(".swp")));
+    std::fs::write(brain_file(&e, "note.md.swp"), "swap").unwrap();
+    std::fs::write(brain_file(&e, "other.md"), "another note").unwrap();
+    let report = e.svc.reconcile(&e.brain.id).unwrap();
+    assert_eq!((report.added, report.removed), (1, 1));
+    assert_eq!(paths(&e, &e.admin), vec!["note.md", "other.md"]);
+    // Dropped from the index, never from the disk.
+    assert!(brain_file(&e, ".DS_Store").exists() && brain_file(&e, "note.md.swp").exists());
+    assert!(e.svc.search(&e.admin, &e.brain.id, "swap", 5).unwrap().is_empty());
+    assert!(e.svc.recent_changes(&e.admin, &e.brain.id, 50).unwrap().iter().all(|c| c.path != "note.md.swp"));
+    assert_eq!(e.svc.reconcile(&e.brain.id).unwrap(), ReconcileReport::default());
+    let ignored = SyncedChange {
+        path: "note.md.swp".into(),
+        hash: Some(memex_core::content_hash(b"swap")),
+        author_name: Some("Ada".into()),
+        ..Default::default()
+    };
+    assert_eq!(e.svc.record_synced(&e.brain.id, &[ignored]).unwrap(), 0);
+}
+
+#[test]
+fn renames_are_recorded_as_moves() {
+    let e = env();
+    put(&e, &e.admin, "draft.md", "text");
+    put(&e, &e.admin, "Dir/one.md", "one");
+    put(&e, &e.admin, "Dir/sub/two.md", "two");
+    e.svc.rename(&e.admin, &e.brain.id, "draft.md", "Notes/final.md").unwrap();
+    let put_side = &e.svc.history(&e.admin, &e.brain.id, "Notes/final.md", 5).unwrap()[0];
+    assert_eq!((put_side.moved_from.as_deref(), put_side.moved_to.as_deref()), (Some("draft.md"), None));
+    let recent = e.svc.recent_changes(&e.admin, &e.brain.id, 2).unwrap();
+    let delete_side = recent.iter().find(|c| c.path == "draft.md").unwrap();
+    assert_eq!(
+        (delete_side.moved_from.as_deref(), delete_side.moved_to.as_deref()),
+        (None, Some("Notes/final.md"))
+    );
+    assert_eq!(delete_side.commit_oid, put_side.commit_oid);
+
+    e.svc.rename(&e.admin, &e.brain.id, "Dir", "Moved").unwrap();
+    let two = &e.svc.history(&e.admin, &e.brain.id, "Moved/sub/two.md", 5).unwrap()[0];
+    assert_eq!(two.moved_from.as_deref(), Some("Dir/sub/two.md"));
+    // Ordinary changes carry neither.
+    let plain = put(&e, &e.admin, "Moved/one.md", "edited");
+    let edit = &e.svc.history(&e.admin, &e.brain.id, &plain.meta().path, 1).unwrap()[0];
+    assert_eq!((edit.moved_from.as_deref(), edit.moved_to.as_deref()), (None, None));
 }

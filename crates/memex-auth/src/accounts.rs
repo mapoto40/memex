@@ -257,6 +257,31 @@ pub fn admin_delete_user(store: &Store, admin: &User, target_id: &str) -> Result
     Ok(())
 }
 
+/// Deletes the caller's own account after checking their password.
+///
+/// Everything attached to the account goes with it: sessions, AI
+/// connections and their tokens, grants, devices and notification
+/// preferences are removed with the row, and the invitations they created
+/// are revoked. What they wrote stays, and the history keeps their name.
+/// The last active administrator cannot leave: nobody could administer the
+/// instance afterwards.
+pub fn delete_own_account(store: &Store, user: &User, password: &str) -> Result<()> {
+    let hash = store.get_password_hash(&user.id)?.ok_or_else(|| Error::not_found("user"))?;
+    if !verify_password(password, &hash) {
+        return Err(Error::new(memex_core::ErrorKind::Forbidden, "error-credentials", "wrong password"));
+    }
+    if user.role == Role::Admin && !user.disabled && store.count_active_admins()? <= 1 {
+        return Err(Error::conflict(
+            "error-last-admin",
+            "the last administrator cannot be removed or demoted",
+        ));
+    }
+    store.revoke_invitations_by(&user.id)?;
+    store.delete_user(&user.id)?;
+    audit(store, user, "user.deleted_own_account", &user.email);
+    Ok(())
+}
+
 // ----- invitations ------------------------------------------------------
 
 pub struct NewInvitation {
@@ -608,5 +633,64 @@ mod tests {
         reset_password(&store, &token, "brand-new-password").unwrap();
         assert!(reset_password(&store, &token, "brand-new-password2").is_err());
         assert!(login(&store, &admin.email, "brand-new-password", "").is_ok());
+    }
+
+    #[test]
+    fn a_user_can_delete_their_own_account() {
+        let (store, admin) = setup();
+        // The only administrator cannot leave, right password or not.
+        assert_eq!(
+            delete_own_account(&store, &admin, "wrong-password").unwrap_err().code,
+            "error-credentials"
+        );
+        assert_eq!(delete_own_account(&store, &admin, PW).unwrap_err().code, "error-last-admin");
+
+        let member = create_user(&store, "lin@example.test", "Lin", PW, Role::Member, "en").unwrap();
+        let session = open_session(&store, &member, "browser").unwrap();
+        let brain = memex_core::Brain {
+            id: memex_core::new_id(),
+            slug: "b".into(),
+            name: "B".into(),
+            created_by: admin.id.clone(),
+            created_at: 0,
+            seq: 0,
+        };
+        store.create_brain(&brain).unwrap();
+        store
+            .set_grant(&memex_core::Grant {
+                brain_id: brain.id.clone(),
+                path: String::new(),
+                user_id: member.id.clone(),
+                level: Level::Editor,
+            })
+            .unwrap();
+        store.touch_device("device-1", &member.id, "Laptop").unwrap();
+        let invitation =
+            NewInvitation { role: Role::Guest, grants: vec![], email: None, ttl: 3600, max_uses: 1 };
+        let (_, token) = create_invitation(&store, &member, invitation).unwrap();
+
+        let wrong = delete_own_account(&store, &member, "not-the-password").unwrap_err();
+        assert_eq!(
+            (wrong.kind, wrong.code.as_str()),
+            (memex_core::ErrorKind::Forbidden, "error-credentials")
+        );
+        assert!(session_user(&store, &session).unwrap().is_some());
+
+        delete_own_account(&store, &member, PW).unwrap();
+        assert!(store.get_user(&member.id).unwrap().is_none());
+        assert!(session_user(&store, &session).unwrap().is_none());
+        assert!(store.user_grants(&brain.id, &member.id).unwrap().is_empty());
+        assert!(store.list_devices(&member.id).unwrap().is_empty());
+        assert!(peek_invitation(&store, &token).is_err());
+        assert!(login(&store, "lin@example.test", PW, "browser").is_err());
+        let audit = store.list_audit(None, 10).unwrap();
+        assert!(audit
+            .iter()
+            .any(|a| a.action == "user.deleted_own_account" && a.detail == "lin@example.test"));
+
+        // With a second administrator, the first one may leave.
+        let other = create_user(&store, "second@example.test", "Second", PW, Role::Admin, "en").unwrap();
+        delete_own_account(&store, &admin, PW).unwrap();
+        assert_eq!(delete_own_account(&store, &other, PW).unwrap_err().code, "error-last-admin");
     }
 }

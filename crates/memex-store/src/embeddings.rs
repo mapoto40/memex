@@ -249,6 +249,9 @@ mod tests {
             via: "web".into(),
             client: None,
             commit_oid: None,
+            at: None,
+            moved_from: None,
+            moved_to: None,
         };
         s.record_changes(&b.id, &[put("fresh.md", "h1"), put("stale.md", "h2"), put("other-model.md", "h3")])
             .unwrap();

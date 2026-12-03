@@ -1,0 +1,627 @@
+//! Headless core of the Memex desktop app.
+//!
+//! The desktop app is a local, single-user Memex instance plus a sync
+//! engine:
+//!
+//! - the real stack (`memex-service` + `memex-api`) runs over a local data
+//!   folder, with the brain folders in a place the user can see, so the web
+//!   interface works unchanged and offline;
+//! - `memex-sync` keeps a replica of every brain the account can see on the
+//!   remote server in step with it;
+//! - a thin front on `127.0.0.1` guards the local API, signs the single
+//!   local user in implicitly, relays account and administration requests
+//!   to the remote server and exposes the `desktop` endpoints.
+//!
+//! The shell (window, tray icon) only uses [`Desktop`]. See
+//! `docs/desktop.md`.
+
+mod front;
+mod host;
+mod remote;
+pub mod secrets;
+mod settings;
+
+pub use memex_sync::manager::{BrainSync, SyncOverview, SyncStatus, Tuning};
+pub use secrets::SecretStoreKind;
+
+use anyhow::{Context, Result};
+use host::Host;
+use memex_api::state::DesktopMode;
+use memex_api::{ApiOptions, AppState};
+use memex_auth::accounts;
+use memex_core::User;
+use memex_service::{Service, ServiceOptions};
+use memex_sync::manager::{ManagerConfig, SyncManager};
+use remote::{Failure, Onboarding};
+use secrets::SecretStore;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use settings::Settings;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// How to start the core.
+#[derive(Debug, Clone)]
+pub struct DesktopConfig {
+    /// Folder for the app's internals: database, histories, search indexes,
+    /// sync state, settings (the OS application data folder).
+    pub app_data_dir: PathBuf,
+    /// Where replicas go unless the user chose another folder (`~/Memex`).
+    pub default_brains_dir: PathBuf,
+    /// Accept plain `http://` servers that are not on the local network.
+    pub allow_insecure: bool,
+    pub secret_store: SecretStoreKind,
+    /// Version of the app, as shown in the interface.
+    pub app_version: String,
+}
+
+/// The connected account, as shown in the interface.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DesktopUser {
+    pub name: String,
+    pub email: String,
+}
+
+/// Everything the interface and the shell need to know about the app.
+/// Same shape as `GET /api/v1/desktop/state`.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DesktopState {
+    /// Always true: tells the interface it runs in the desktop app.
+    pub desktop: bool,
+    pub connected: bool,
+    pub server_url: Option<String>,
+    pub user: Option<DesktopUser>,
+    /// The folder holding one sub-folder per brain.
+    pub local_folder: String,
+    pub version: String,
+    /// Language of the account (`en`, `fr`), for the shell's own texts
+    /// (tray menu, dialogs). `en` until an account is connected.
+    pub language: String,
+    pub sync: SyncOverview,
+}
+
+/// A connection to an account on a server.
+struct Active {
+    server_url: String,
+    token: String,
+    /// Session of the local account, injected into local API requests.
+    local_session: RwLock<String>,
+    manager: SyncManager,
+    /// Forwards the engine's state to [`DesktopState`].
+    forwarder: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.forwarder.abort();
+    }
+}
+
+pub(crate) struct Core {
+    config: DesktopConfig,
+    tuning: Tuning,
+    svc: Arc<Service>,
+    host: Arc<Host>,
+    /// The local Memex API, behind the front.
+    inner: axum::Router,
+    settings: Arc<Mutex<Settings>>,
+    secrets: Box<dyn SecretStore>,
+    http: reqwest::Client,
+    active: RwLock<Option<Arc<Active>>>,
+    /// Read by the local `/api/v1/status`.
+    connected: Arc<AtomicBool>,
+    state: watch::Sender<DesktopState>,
+    /// Serializes connect, disconnect and settings changes.
+    ops: tokio::sync::Mutex<()>,
+    /// Held shared by every local request and exclusively while replicas
+    /// are moved or removed, so that nothing reads or writes a folder that
+    /// is changing place.
+    layout: tokio::sync::RwLock<()>,
+    /// Per-launch secret every request to the local API must carry.
+    secret: String,
+    addr: SocketAddr,
+}
+
+/// Body of `POST /api/v1/desktop/connect`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ConnectRequest {
+    server_url: String,
+    method: String,
+    email: String,
+    password: String,
+    name: Option<String>,
+    /// Invitation token, or the whole invitation link.
+    invitation: Option<String>,
+    setup_key: Option<String>,
+}
+
+fn device_name() -> String {
+    let host = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    let host = host.trim();
+    if host.is_empty() {
+        "Memex Desktop".to_string()
+    } else {
+        format!("Memex Desktop ({host})")
+    }
+}
+
+impl Core {
+    fn settings(&self) -> Settings {
+        self.settings.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        change(&mut settings);
+        settings.save(&self.config.app_data_dir.join("desktop.json"))
+    }
+
+    fn active(&self) -> Option<Arc<Active>> {
+        self.active.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn sync_state_dir(&self) -> PathBuf {
+        self.config.app_data_dir.join("sync")
+    }
+
+    fn compute_state(&self) -> DesktopState {
+        let settings = self.settings();
+        let active = self.active();
+        DesktopState {
+            desktop: true,
+            connected: active.is_some(),
+            server_url: active.as_ref().map(|a| a.server_url.clone()),
+            language: settings.user.as_ref().map(|u| u.locale.clone()).unwrap_or_else(|| "en".into()),
+            user: active.as_ref().and(settings.user).map(|u| DesktopUser { name: u.name, email: u.email }),
+            local_folder: self.svc.brains_dir().display().to_string(),
+            version: self.config.app_version.clone(),
+            sync: active.as_ref().map(|a| a.manager.state()).unwrap_or_default(),
+        }
+    }
+
+    fn publish(&self) {
+        let state = self.compute_state();
+        self.state.send_if_modified(|current| {
+            let changed = *current != state;
+            if changed {
+                *current = state;
+            }
+            changed
+        });
+    }
+
+    /// Starts syncing for the account in the settings, with `token`.
+    async fn activate(self: &Arc<Self>, token: String) -> Result<()> {
+        let settings = self.settings();
+        let (Some(server_url), Some(user)) = (settings.server_url, settings.user) else {
+            anyhow::bail!("no account to activate");
+        };
+        let host = self.host.clone();
+        let local_user = user.clone();
+        let local_session = tokio::task::spawn_blocking(move || {
+            host.set_user(&local_user, false)?;
+            // Sessions of earlier launches are of no use any more.
+            host.svc.store.delete_user_sessions(&local_user.id)?;
+            accounts::open_session(&host.svc.store, &local_user, "desktop")
+        })
+        .await??;
+        let manager = SyncManager::start(
+            ManagerConfig {
+                server_url: server_url.clone(),
+                token: token.clone(),
+                device_id: settings.device_id,
+                device_name: device_name(),
+                state_dir: self.sync_state_dir(),
+                tuning: self.tuning.clone(),
+            },
+            self.host.clone(),
+        )?;
+        let mut overview = manager.subscribe();
+        let core = Arc::downgrade(self);
+        let forwarder = tokio::spawn(async move {
+            while overview.changed().await.is_ok() {
+                match core.upgrade() {
+                    Some(core) => core.publish(),
+                    None => return,
+                }
+            }
+        });
+        let active =
+            Active { server_url, token, local_session: RwLock::new(local_session), manager, forwarder };
+        *self.active.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(active));
+        self.connected.store(true, Ordering::Relaxed);
+        self.publish();
+        Ok(())
+    }
+
+    /// Opens a new session for the local account. Sessions expire after a
+    /// month; an app left running longer simply gets another one.
+    async fn renew_local_session(&self, active: &Active) {
+        let Some(user) = self.settings().user else { return };
+        let svc = self.svc.clone();
+        let opened =
+            tokio::task::spawn_blocking(move || accounts::open_session(&svc.store, &user, "desktop")).await;
+        if let Ok(Ok(session)) = opened {
+            *active.local_session.write().unwrap_or_else(|p| p.into_inner()) = session;
+        }
+    }
+
+    /// Stops syncing and forgets the connection in memory. The token and
+    /// the replicas are untouched.
+    async fn deactivate(&self) -> Option<Arc<Active>> {
+        let active = self.active.write().unwrap_or_else(|p| p.into_inner()).take()?;
+        self.connected.store(false, Ordering::Relaxed);
+        active.manager.shutdown().await;
+        Some(active)
+    }
+
+    /// Removes every replica from the local instance. With `keep`, folders
+    /// that hold files are moved to the quarantine instead of being deleted.
+    async fn retire_replicas(&self, keep: bool) -> Result<()> {
+        let _exclusive = self.layout.write().await;
+        let (host, sync_dir) = (self.host.clone(), self.sync_state_dir());
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            for brain in host.svc.store.list_brains()? {
+                host.retire(&brain, keep)?;
+            }
+            // Sync state describes replicas that no longer exist.
+            let _ = std::fs::remove_dir_all(&sync_dir);
+            Ok(())
+        })
+        .await?
+    }
+
+    async fn connect(self: &Arc<Self>, req: ConnectRequest) -> Result<DesktopState, Failure> {
+        let _op = self.ops.lock().await;
+        if self.active().is_some() {
+            return Err(Failure::new(
+                axum::http::StatusCode::CONFLICT,
+                "error-already-connected",
+                "already connected; disconnect first",
+            ));
+        }
+        let name = || match req.name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => Ok(name.to_string()),
+            _ => Err(Failure::invalid("a name is required to create the account")),
+        };
+        // Find the address that answers like a Memex server.
+        let mut server = None;
+        let mut last = Failure::offline();
+        for base in remote::candidate_urls(&req.server_url, self.config.allow_insecure)? {
+            let candidate = Onboarding { http: &self.http, base };
+            match candidate.check().await {
+                Ok(()) => {
+                    server = Some(candidate);
+                    break;
+                }
+                Err(e) => last = e,
+            }
+        }
+        let Some(server) = server else { return Err(last) };
+
+        match req.method.as_str() {
+            "password" => {}
+            "invitation" => {
+                let token = remote::invitation_token(req.invitation.as_deref().unwrap_or_default());
+                if token.is_empty() {
+                    return Err(Failure::invalid("an invitation link or token is required"));
+                }
+                let body = json!({ "email": req.email, "name": name()?, "password": req.password });
+                server.post(&format!("/invite/{token}"), &body).await?;
+            }
+            "setup_key" => {
+                let key = req.setup_key.as_deref().map(str::trim).unwrap_or_default();
+                if key.is_empty() {
+                    return Err(Failure::invalid("the setup key is required"));
+                }
+                let body =
+                    json!({ "key": key, "email": req.email, "name": name()?, "password": req.password });
+                server.post("/auth/bootstrap", &body).await?;
+            }
+            _ => return Err(Failure::invalid("unknown connection method")),
+        }
+        let (user, token) = server.login(&req.email, &req.password, &device_name()).await?;
+
+        // Replicas left by another account or another server are not this
+        // account's to sync: keep their files aside rather than mix them up.
+        let previous = self.settings();
+        let same_account = previous.server_url.as_deref() == Some(server.base.as_str())
+            && previous.user.as_ref().map(|u| u.id.as_str()) == Some(user.id.as_str());
+        if !same_account {
+            self.retire_replicas(true).await.map_err(Failure::internal)?;
+        }
+        self.secrets.set(&token).map_err(Failure::internal)?;
+        self.update_settings(|s| {
+            s.server_url = Some(server.base.clone());
+            s.user = Some(user);
+            s.connected = true;
+        })
+        .map_err(Failure::internal)?;
+        self.activate(token).await.map_err(Failure::internal)?;
+        // Give the first pass a moment, so the answer already lists the
+        // brains; a large first sync simply continues in the background.
+        if let Some(active) = self.active() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), active.manager.sync_now()).await;
+        }
+        Ok(self.compute_state())
+    }
+
+    async fn disconnect(self: &Arc<Self>, remove_local_data: bool) -> Result<DesktopState, Failure> {
+        let _op = self.ops.lock().await;
+        if let Some(active) = self.deactivate().await {
+            // Closing the session on the server is a courtesy: offline, the
+            // token is forgotten here all the same.
+            let logout = self
+                .http
+                .post(format!("{}/api/v1/auth/logout", active.server_url))
+                .bearer_auth(&active.token)
+                .timeout(Duration::from_secs(5))
+                .send();
+            let _ = logout.await;
+        }
+        self.secrets.clear().map_err(Failure::internal)?;
+        let svc = self.svc.clone();
+        tokio::task::spawn_blocking(move || -> memex_core::Result<()> {
+            for user in svc.store.list_users()? {
+                svc.store.delete_user_sessions(&user.id)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(Failure::internal)??;
+        if remove_local_data {
+            self.retire_replicas(false).await.map_err(Failure::internal)?;
+        }
+        self.update_settings(|s| {
+            s.connected = false;
+            if remove_local_data {
+                s.server_url = None;
+                s.user = None;
+            }
+        })
+        .map_err(Failure::internal)?;
+        self.publish();
+        Ok(self.compute_state())
+    }
+
+    /// Moves every replica to another folder.
+    async fn move_local_folder(self: &Arc<Self>, wanted: &str) -> Result<DesktopState, Failure> {
+        let _op = self.ops.lock().await;
+        let conflict =
+            |code: &str, message: &str| Failure::new(axum::http::StatusCode::CONFLICT, code, message);
+        let target = PathBuf::from(wanted.trim());
+        if !target.is_absolute() {
+            return Err(Failure::invalid("the folder must be an absolute path"));
+        }
+        let current = self.svc.brains_dir();
+        if target == current {
+            return Ok(self.compute_state());
+        }
+        if target.starts_with(&current) {
+            return Err(Failure::invalid("the new folder cannot be inside the current one"));
+        }
+        if target.is_file() {
+            return Err(conflict("error-exists", "a file with this name already exists"));
+        }
+        // Syncing stops while folders change place, and resumes after.
+        let token = self.deactivate().await.map(|active| active.token.clone());
+        let moved = {
+            let _exclusive = self.layout.write().await;
+            let (svc, target) = (self.svc.clone(), target.clone());
+            tokio::task::spawn_blocking(move || -> Result<(), Failure> {
+                std::fs::create_dir_all(&target)
+                    .map_err(|e| Failure::invalid(format!("cannot use this folder: {e}")))?;
+                let mut names: Vec<String> = svc.store.list_brains()?.into_iter().map(|b| b.slug).collect();
+                names.push(host::QUARANTINE.to_string());
+                names.retain(|name| current.join(name).exists());
+                if let Some(taken) = names.iter().find(|name| target.join(name).exists()) {
+                    return Err(Failure::new(
+                        axum::http::StatusCode::CONFLICT,
+                        "error-exists",
+                        format!("the new folder already contains {taken:?}"),
+                    ));
+                }
+                let mut done: Vec<&String> = Vec::new();
+                for name in &names {
+                    if let Err(e) = host::move_dir(&current.join(name), &target.join(name)) {
+                        // Put back what already moved: all or nothing.
+                        for name in done {
+                            let _ = host::move_dir(&target.join(name), &current.join(name));
+                        }
+                        return Err(Failure::invalid(format!("cannot move {name:?}: {e}")));
+                    }
+                    done.push(name);
+                }
+                svc.set_brains_dir(&target)?;
+                Ok(())
+            })
+            .await
+            .map_err(Failure::internal)?
+        };
+        if moved.is_ok() {
+            self.update_settings(|s| s.local_folder = Some(target)).map_err(Failure::internal)?;
+        }
+        if let Some(token) = token {
+            self.activate(token).await.map_err(Failure::internal)?;
+        }
+        self.publish();
+        moved.map(|_| self.compute_state())
+    }
+
+    /// The server issued a new session for this device (password change):
+    /// it replaces the app token everywhere.
+    async fn adopt_token(self: &Arc<Self>, token: String) -> Result<()> {
+        let _op = self.ops.lock().await;
+        self.secrets.set(&token)?;
+        if self.deactivate().await.is_some() {
+            self.activate(token).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The running core of the desktop app.
+pub struct Desktop {
+    core: Arc<Core>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Desktop {
+    /// Starts the local instance, the local API front and the sync engine
+    /// (if connected). Must be called inside a Tokio runtime.
+    pub async fn start(config: DesktopConfig) -> Result<Desktop> {
+        Self::start_with(config, Tuning::default()).await
+    }
+
+    /// Like [`Desktop::start`], with other timings for the sync engine.
+    #[doc(hidden)]
+    pub async fn start_with(config: DesktopConfig, tuning: Tuning) -> Result<Desktop> {
+        std::fs::create_dir_all(&config.app_data_dir)
+            .with_context(|| format!("cannot create {}", config.app_data_dir.display()))?;
+        let settings_path = config.app_data_dir.join("desktop.json");
+        let mut settings = Settings::load(&settings_path);
+        if settings.device_id.is_empty() {
+            settings.device_id = memex_core::new_id();
+            settings.save(&settings_path)?;
+        }
+        let brains_dir = settings.local_folder.clone().unwrap_or_else(|| config.default_brains_dir.clone());
+        let svc = Arc::new(
+            Service::open_with(ServiceOptions {
+                data_dir: config.app_data_dir.join("data"),
+                brains_dir: Some(brains_dir.clone()),
+            })
+            .with_context(|| format!("cannot open the local data in {}", config.app_data_dir.display()))?,
+        );
+        let connected = Arc::new(AtomicBool::new(false));
+        let api_state = AppState::new(
+            svc.clone(),
+            ApiOptions { desktop: Some(DesktopMode { connected: connected.clone() }), ..Default::default() },
+        );
+        let inner = memex_api::app(api_state);
+
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let secrets = secrets::open(config.secret_store, &config.app_data_dir);
+        let settings = Arc::new(Mutex::new(settings));
+        // The engine reports account changes from its own threads; the
+        // state is refreshed through this slot once the core exists.
+        let core_slot: Arc<std::sync::OnceLock<std::sync::Weak<Core>>> = Arc::default();
+        let on_identity = {
+            let (settings, slot, path) = (settings.clone(), core_slot.clone(), settings_path.clone());
+            Box::new(move |user: &User| {
+                let mut settings = settings.lock().unwrap_or_else(|p| p.into_inner());
+                settings.user = Some(user.clone());
+                if let Err(e) = settings.save(&path) {
+                    tracing::warn!("cannot save settings: {e}");
+                }
+                drop(settings);
+                if let Some(core) = slot.get().and_then(|weak| weak.upgrade()) {
+                    core.publish();
+                }
+            })
+        };
+        let host = Arc::new(Host::new(svc.clone(), on_identity));
+        let http = tuning
+            .http_client()?
+            .timeout(Duration::from_secs(120))
+            // Tokens travel in headers: never follow a redirect with them.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let (state, _) = watch::channel(DesktopState {
+            desktop: true,
+            connected: false,
+            server_url: None,
+            user: None,
+            local_folder: brains_dir.display().to_string(),
+            version: config.app_version.clone(),
+            language: "en".into(),
+            sync: SyncOverview::default(),
+        });
+        let core = Arc::new(Core {
+            config,
+            tuning,
+            svc,
+            host,
+            inner,
+            settings,
+            secrets,
+            http,
+            active: RwLock::new(None),
+            connected,
+            state,
+            ops: tokio::sync::Mutex::new(()),
+            layout: tokio::sync::RwLock::new(()),
+            secret: hex::encode(rand::random::<[u8; 32]>()),
+            addr,
+        });
+        let _ = core_slot.set(Arc::downgrade(&core));
+
+        // Resume the previous connection; offline, the replicas are usable
+        // and syncing starts when the server answers.
+        if core.settings().connected {
+            match core.secrets.get() {
+                Ok(Some(token)) => core.activate(token).await?,
+                Ok(None) => tracing::warn!("no stored token: the app starts disconnected"),
+                Err(e) => tracing::warn!("cannot read the stored token ({e}): the app starts disconnected"),
+            }
+        }
+
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let router = front::router(core.clone());
+        let server = tokio::spawn(async move {
+            let serving = axum::serve(listener, router).with_graceful_shutdown(async {
+                let _ = stopped.await;
+            });
+            if let Err(e) = serving.await {
+                tracing::error!("the local API stopped: {e}");
+            }
+        });
+        Ok(Desktop { core, stop, server })
+    }
+
+    /// URL the shell must open: `http://127.0.0.1:<port>/desktop/enter?secret=…`.
+    pub fn entry_url(&self) -> String {
+        format!("http://{}/desktop/enter?secret={}", self.core.addr, self.core.secret)
+    }
+
+    /// Address of the local API.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.core.addr
+    }
+
+    /// The current state, as `GET /api/v1/desktop/state` reports it.
+    pub fn state(&self) -> DesktopState {
+        self.core.compute_state()
+    }
+
+    /// Follows state changes (tray icon, badges).
+    pub fn subscribe(&self) -> watch::Receiver<DesktopState> {
+        self.core.state.subscribe()
+    }
+
+    /// Runs a sync pass now and waits for it to end.
+    pub async fn sync_now(&self) {
+        if let Some(active) = self.core.active() {
+            active.manager.sync_now().await;
+        }
+    }
+
+    /// Lets the passes in flight finish and save their state, then stops
+    /// the sync engine and the local API.
+    pub async fn shutdown(self) {
+        let _op = self.core.ops.lock().await;
+        self.core.deactivate().await;
+        let _ = self.stop.send(());
+        // Open connections (the interface's event stream) would keep a
+        // graceful stop waiting for ever.
+        let mut server = self.server;
+        if tokio::time::timeout(Duration::from_secs(2), &mut server).await.is_err() {
+            server.abort();
+        }
+    }
+}

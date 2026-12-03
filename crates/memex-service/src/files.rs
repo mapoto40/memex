@@ -78,6 +78,27 @@ fn split_name(name: &str) -> (&str, &str) {
     }
 }
 
+/// Hides the other end of a rename from someone who cannot read it: a file
+/// moved out of (or into) a folder the caller does not see must not reveal
+/// where it went (or came from).
+pub fn redact_change(access: &Access, mut change: Change) -> Change {
+    change.moved_from = change.moved_from.filter(|from| access.can_read(from));
+    change.moved_to = change.moved_to.filter(|to| access.can_read(to));
+    change
+}
+
+/// What a commit does besides applying its ops as the caller.
+#[derive(Debug, Default)]
+pub(crate) struct CommitOptions {
+    /// The changes are on disk already: record them, write nothing.
+    pub found: bool,
+    /// `(from, to)` of the renames among the ops, so that the log says a
+    /// file moved rather than that one vanished and another appeared.
+    pub moves: Vec<(String, String)>,
+    /// When the changes were made, if not now.
+    pub at: Option<i64>,
+}
+
 pub(crate) fn is_text_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [".md", ".markdown", ".txt", ".canvas"].iter().any(|ext| lower.ends_with(ext))
@@ -102,13 +123,25 @@ impl Service {
     }
 
     /// Applies ops to disk + history, records them, updates the search index
-    /// and broadcasts the changes. The caller has already authorized them.
+    /// and broadcasts the changes. The caller has already authorized them
+    /// and holds the brain's write lock.
     pub(crate) fn commit(
         &self,
         p: &Principal,
         brain: &Brain,
         ops: Vec<FileOp>,
         message: &str,
+    ) -> Result<Vec<Change>> {
+        self.commit_with(p, brain, ops, message, &CommitOptions::default())
+    }
+
+    pub(crate) fn commit_with(
+        &self,
+        p: &Principal,
+        brain: &Brain,
+        ops: Vec<FileOp>,
+        message: &str,
+        options: &CommitOptions,
     ) -> Result<Vec<Change>> {
         if ops.is_empty() {
             return Ok(Vec::new());
@@ -118,7 +151,11 @@ impl Service {
             Some(client) => format!("{message}\n\nVia: {} ({client})", p.via.as_str()),
             None => format!("{message}\n\nVia: {}", p.via.as_str()),
         };
-        let applied = vault.apply(&ops, &self.author(p), &message)?;
+        let applied = if options.found {
+            vault.record_found(&ops, &self.author(p), &message)?
+        } else {
+            vault.apply(&ops, &self.author(p), &message)?
+        };
         let new: Vec<NewChange> = ops
             .iter()
             .zip(&applied.blobs)
@@ -135,11 +172,30 @@ impl Service {
                     hash,
                     size,
                     blob_oid: blob.clone(),
-                    author_id: Some(p.user_id.clone()),
+                    // Someone known by name only (a change made on another
+                    // instance) has no account here.
+                    author_id: Some(p.user_id.clone()).filter(|id| !id.is_empty()),
                     author_name: p.user_name.clone(),
                     via: p.via.as_str().to_string(),
                     client: p.client.clone(),
                     commit_oid: Some(applied.commit.clone()),
+                    at: options.at,
+                    moved_from: match op {
+                        FileOp::Put { path, .. } => options
+                            .moves
+                            .iter()
+                            .find(|(_, to)| to == path.as_str())
+                            .map(|(from, _)| from.clone()),
+                        FileOp::Delete { .. } => None,
+                    },
+                    moved_to: match op {
+                        FileOp::Delete { path } => options
+                            .moves
+                            .iter()
+                            .find(|(from, _)| from == path.as_str())
+                            .map(|(_, to)| to.clone()),
+                        FileOp::Put { .. } => None,
+                    },
                 }
             })
             .collect();
@@ -276,7 +332,8 @@ impl Service {
         if !self.can_read_past(&brain, &access, &path)? {
             return Err(Error::not_found("file"));
         }
-        self.store.path_history(&brain.id, path.as_str(), limit.clamp(1, 500))
+        let changes = self.store.path_history(&brain.id, path.as_str(), limit.clamp(1, 500))?;
+        Ok(changes.into_iter().map(|c| redact_change(&access, c)).collect())
     }
 
     /// Content of `path` as it was at change `seq`.
@@ -320,7 +377,12 @@ impl Service {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let limit = limit.clamp(1, 500);
         let raw = self.store.recent_changes(&brain.id, (limit * 5) as i64)?;
-        Ok(raw.into_iter().filter(|c| access.can_read(&c.path)).take(limit).collect())
+        Ok(raw
+            .into_iter()
+            .filter(|c| access.can_read(&c.path))
+            .take(limit)
+            .map(|c| redact_change(&access, c))
+            .collect())
     }
 
     /// Changes after `since` the principal can see, oldest first, plus the
@@ -337,7 +399,9 @@ impl Service {
         let raw = self.store.changes_since(&brain.id, since, limit)?;
         let cursor =
             if (raw.len() as i64) < limit { brain.seq } else { raw.last().map(|c| c.seq).unwrap_or(since) };
-        Ok((raw.into_iter().filter(|c| access.can_read(&c.path)).collect(), cursor.max(since)))
+        let visible =
+            raw.into_iter().filter(|c| access.can_read(&c.path)).map(|c| redact_change(&access, c)).collect();
+        Ok((visible, cursor.max(since)))
     }
 
     // ----- writing ----------------------------------------------------
@@ -351,6 +415,10 @@ impl Service {
         mode: WriteMode,
     ) -> Result<WriteOutcome> {
         let (brain, access) = self.open_brain(p, brain_id)?;
+        // Held from the first look at the file to the end of the change:
+        // the decision below is made on what the index says now.
+        let lock = self.write_lock(&brain.id);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let path = NotePath::parse(path)?;
         if !access.can(&path, Action::Write) {
             return Err(forbidden_or_missing(&access, &path));
@@ -362,7 +430,24 @@ impl Service {
                 "file exceeds the 50 MB limit",
             ));
         }
-        let current = self.store.get_file(&brain.id, path.as_str())?;
+        let mut current = self.store.get_file(&brain.id, path.as_str())?;
+        if current.is_none() {
+            // A file put there outside of Memex and not reconciled yet (an
+            // editor, a sync pass still running): record it first, so that
+            // this write is judged against it like against any existing
+            // version, and so that it stays in the history.
+            let vault = self.vault(&brain)?;
+            if let Ok(found) = vault.read(&path) {
+                self.commit_with(
+                    &Self::external_principal(),
+                    &brain,
+                    vec![FileOp::Put { path: path.clone(), bytes: found }],
+                    "External changes",
+                    &CommitOptions { found: true, ..Default::default() },
+                )?;
+                current = self.store.get_file(&brain.id, path.as_str())?;
+            }
+        }
         let new_hash = content_hash(&bytes);
         let verb = if current.is_some() { "Update" } else { "Create" };
 
@@ -589,6 +674,10 @@ impl Service {
     /// files deleted.
     pub fn delete(&self, p: &Principal, brain_id: &str, path: &str, if_match: Option<&str>) -> Result<usize> {
         let (brain, access) = self.open_brain(p, brain_id)?;
+        // Held from the first look at the file to the end of the change:
+        // the decision below is made on what the index says now.
+        let lock = self.write_lock(&brain.id);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let path = NotePath::parse(path)?;
         if path.is_root() {
             return Err(Error::invalid("error-path-invalid", "the root cannot be deleted"));
@@ -628,6 +717,10 @@ impl Service {
     /// follow it.
     pub fn rename(&self, p: &Principal, brain_id: &str, from: &str, to: &str) -> Result<()> {
         let (brain, access) = self.open_brain(p, brain_id)?;
+        // Held from the first look at the file to the end of the change:
+        // the decision below is made on what the index says now.
+        let lock = self.write_lock(&brain.id);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let from = NotePath::parse(from)?;
         let to = NotePath::parse(to)?;
         if from.is_root() || to.is_root() || to.starts_with(&from) {
@@ -640,16 +733,20 @@ impl Service {
             return Err(Error::forbidden());
         }
         let vault = self.vault(&brain)?;
-        if self.store.get_file(&brain.id, to.as_str())?.is_some() || vault.is_dir(&to) {
+        // The disk is asked too: a file may be there that the index has not
+        // heard of yet, and a move must never replace it.
+        if self.store.get_file(&brain.id, to.as_str())?.is_some() || vault.is_dir(&to) || vault.is_file(&to) {
             return Err(Error::conflict("error-exists", "something with this name already exists"));
         }
         if self.store.get_file(&brain.id, from.as_str())?.is_some() {
             let bytes = vault.read(&from)?;
-            self.commit(
+            let moves = vec![(from.as_str().to_string(), to.as_str().to_string())];
+            self.commit_with(
                 p,
                 &brain,
                 vec![FileOp::Delete { path: from.clone() }, FileOp::Put { path: to.clone(), bytes }],
                 &format!("Move {from} to {to}"),
+                &CommitOptions { moves, ..Default::default() },
             )?;
             return Ok(());
         }
@@ -658,6 +755,7 @@ impl Service {
         }
         let files = self.writable_subtree(p, &brain, &access, &from)?;
         let mut ops = Vec::with_capacity(files.len() * 2);
+        let mut moves = Vec::with_capacity(files.len());
         for f in &files {
             let src = NotePath::parse(&f.path)?;
             let dst = src.rebase(&from, &to).ok_or_else(|| Error::internal("path outside moved folder"))?;
@@ -665,6 +763,7 @@ impl Service {
                 return Err(Error::forbidden());
             }
             let bytes = vault.read(&src)?;
+            moves.push((src.as_str().to_string(), dst.as_str().to_string()));
             ops.push(FileOp::Delete { path: src });
             ops.push(FileOp::Put { path: dst, bytes });
         }
@@ -676,7 +775,13 @@ impl Service {
             .filter_map(|e| NotePath::parse(&e.path).ok())
             .filter(|d| d.starts_with(&from))
             .collect();
-        self.commit(p, &brain, ops, &format!("Move folder {from} to {to}"))?;
+        self.commit_with(
+            p,
+            &brain,
+            ops,
+            &format!("Move folder {from} to {to}"),
+            &CommitOptions { moves, ..Default::default() },
+        )?;
         vault.create_dir(&to)?;
         for d in sub_dirs {
             if let Some(dst) = d.rebase(&from, &to) {

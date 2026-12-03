@@ -35,6 +35,7 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 | POST | `/auth/logout` | → 204 |
 | GET | `/me` | → `{user, can_create_brain, delegated}` |
 | PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user}`. Changing `email` requires `current_password`. |
+| DELETE | `/me` | `{password}` → 204. Deletes the caller's own account (see below). |
 | POST | `/me/password` | `{current, new}` → `{user}` (other sessions are closed) |
 | GET | `/me/authorizations` | → `{authorizations: [{id, client_id, client_name, scope, created_at, last_used, restrictions: [{brain_id, path, level}]}]}` — the "Connected AIs" |
 | DELETE | `/me/authorizations/{id}` | → 204, revokes every token of that client |
@@ -42,6 +43,13 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 | PUT | `/me/notifications` | `{contacts: {kind: address}, prefs: [{event, channel_id}]}` → 204 |
 
 `user` is `{id, email, name, role, locale, disabled, created_at}`.
+
+`DELETE /me` needs the current password (wrong → 403 `error-credentials`)
+and a first-party session. The account goes with its sessions, AI
+connections and tokens, grants, devices and notification preferences; the
+invitations it created are revoked. Notes it wrote stay, and the history
+keeps the author's name. The last active administrator is refused with 409
+`error-last-admin`.
 
 ## Invitations and password resets
 
@@ -80,7 +88,7 @@ A member may only attach grants on folders it owns; only admins can invite admin
 | DELETE | `/brains/{brain}/files/{path}` | file or folder (recursive). `?if_match=`. → `{deleted}` |
 | POST | `/brains/{brain}/move` | `{from, to}` → 204 (file or folder; grants follow) |
 | POST | `/brains/{brain}/folders` | `{path}` → 204 |
-| GET | `/brains/{brain}/history/{path}` | → `{changes: [{seq, path, op, hash, prev_hash, size, author_id, author_name, via, client, commit_oid, at}]}` newest first |
+| GET | `/brains/{brain}/history/{path}` | → `{changes: [{seq, path, op, hash, prev_hash, size, author_id, author_name, via, client, commit_oid, at, moved_from, moved_to}]}` newest first |
 | GET | `/brains/{brain}/links/{path}` | → `{outgoing, incoming, unresolved}` |
 | GET | `/brains/{brain}/search?q=&limit=&mode=` | → `{hits: [{path, title, snippet, score, match}], mode, semantic_available}`. See [Search](#search). |
 | GET | `/brains/{brain}/graph` | → `{nodes: [{path, title, degree}], edges: [{source, target}]}` |
@@ -88,6 +96,12 @@ A member may only attach grants on folders it owns; only admins can invite admin
 | GET | `/brains/{brain}/grants` | → `{grants: [{path, user_id, user_name, user_email, level}]}` on folders the caller owns |
 | PUT | `/brains/{brain}/grants` | `{path, user_id, level}` → 204 |
 | DELETE | `/brains/{brain}/grants?path=&user_id=` | → 204 |
+
+A rename is two changes in one commit: a `delete` of the old path with
+`moved_to`, and a `put` of the new one with `moved_from` (both `null` on
+any other change, and when the caller cannot read the other path).
+`author_id` is `null` for a change made on another instance and recorded
+here by a replica.
 
 ### Search
 

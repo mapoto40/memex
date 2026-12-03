@@ -82,6 +82,12 @@ pub struct Change {
     pub client: Option<String>,
     pub commit_oid: Option<String>,
     pub at: i64,
+    /// On the put of a rename: the path the file was moved from.
+    #[serde(default)]
+    pub moved_from: Option<String>,
+    /// On the delete of a rename: the path the file was moved to.
+    #[serde(default)]
+    pub moved_to: Option<String>,
 }
 
 /// Turns an arbitrary display name into a slug (`[a-z0-9-]`, 1..=48 chars).

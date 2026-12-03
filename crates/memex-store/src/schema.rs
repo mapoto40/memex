@@ -227,4 +227,11 @@ pub const MIGRATIONS: &[&str] = &[
     -- without reading a single vector.
     CREATE INDEX embeddings_state ON embeddings(brain_id, chunk, path, hash, model);
     "#,
+    // 3 — renames in the change log
+    r#"
+    -- Set on the two entries of a rename: the put says where the file came
+    -- from, the delete where it went. NULL for every other change.
+    ALTER TABLE changes ADD COLUMN moved_from TEXT;
+    ALTER TABLE changes ADD COLUMN moved_to TEXT;
+    "#,
 ];

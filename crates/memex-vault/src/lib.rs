@@ -191,6 +191,21 @@ impl Vault {
         Ok(Applied { commit, blobs })
     }
 
+    /// Records `ops` as one commit in the history **without touching the
+    /// brain folder**: for changes that are already on disk (files edited
+    /// outside of Memex). The bytes of a put are what the caller read from
+    /// the file; writing them back, as [`Vault::apply`] would, could undo an
+    /// edit made since they were read. Invariant: after this call the folder
+    /// is byte for byte what it was before it.
+    pub fn record_found(&self, ops: &[FileOp], author: &Author, message: &str) -> Result<Applied> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if ops.iter().any(|op| op.path().is_root()) {
+            return Err(Error::invalid("error-path-invalid", "the root is not a file"));
+        }
+        let (commit, blobs) = self.history.commit(ops, author, message)?;
+        Ok(Applied { commit, blobs })
+    }
+
     /// Reads a past version by git blob id.
     pub fn read_blob(&self, oid: &str) -> Result<Vec<u8>> {
         self.history.read_blob(oid)
@@ -297,6 +312,33 @@ mod tests {
         assert!(v.is_dir(&p("Clients")));
         v.remove_empty_dir(&p("Clients")).unwrap();
         assert!(!v.is_dir(&p("Clients")));
+    }
+
+    #[test]
+    fn recording_found_changes_leaves_the_folder_alone() {
+        let (_d, v) = vault();
+        v.apply(&[FileOp::Put { path: p("gone.md"), bytes: b"x".to_vec() }], &author(), "create").unwrap();
+        // The file changed on disk after the caller read it.
+        fs::write(v.root().join("a.md"), "newer on disk").unwrap();
+        let recorded = v
+            .record_found(
+                &[
+                    FileOp::Put { path: p("a.md"), bytes: b"as read earlier".to_vec() },
+                    FileOp::Put { path: p("not/on/disk.md"), bytes: b"y".to_vec() },
+                    FileOp::Delete { path: p("gone.md") },
+                ],
+                &author(),
+                "found",
+            )
+            .unwrap();
+        assert_eq!(v.read(&p("a.md")).unwrap(), b"newer on disk");
+        assert!(!v.root().join("not").exists());
+        assert_eq!(v.read(&p("gone.md")).unwrap(), b"x");
+        // The history has what was given.
+        assert_eq!(v.commit_count().unwrap(), 2);
+        assert_eq!(v.read_blob(recorded.blobs[0].as_ref().unwrap()).unwrap(), b"as read earlier");
+        assert_eq!(recorded.blobs[2], None);
+        assert!(v.record_found(&[FileOp::Delete { path: NotePath::root() }], &author(), "m").is_err());
     }
 
     #[test]

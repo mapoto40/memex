@@ -38,7 +38,7 @@ fn user(svc: &Service, name: &str, role: Role) -> Principal {
 /// A service with semantic search switched on and a test embedder, but no
 /// background worker: tests call `semantic_sync` and see exact counts.
 fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::tests::scratch();
     let svc = Arc::new(Service::open(dir.path()).unwrap());
     let admin = user(&svc, "admin", Role::Admin);
     let brain = svc.create_brain(&admin, "Agency").unwrap();

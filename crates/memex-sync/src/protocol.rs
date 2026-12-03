@@ -3,15 +3,42 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use memex_core::Level;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The caller's effective level on one folder (the root is the empty path).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccessEntry {
+    pub path: String,
+    pub level: Level,
+}
+
+/// Level on `path` according to a snapshot's access list: the entry with the
+/// longest matching folder wins, exactly as the server resolves grants.
+pub fn level_at(access: &[AccessEntry], path: &str) -> Level {
+    memex_core::perm::resolve(access.iter().map(|e| (e.path.as_str(), e.level)), path)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FileEntry {
     pub path: String,
     pub hash: String,
     pub size: i64,
+    /// Who last changed the file, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    /// UNIX time of that change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+impl FileEntry {
+    /// An entry without attribution.
+    pub fn new(path: &str, hash: &str, size: i64) -> FileEntry {
+        FileEntry { path: path.to_string(), hash: hash.to_string(), size, author_name: None, at: None }
+    }
 }
 
 /// Everything the caller can see in a brain, at sequence number `seq`.
@@ -25,6 +52,12 @@ pub struct Snapshot {
     /// Folders the caller can read (the roots of its local copy).
     pub roots: Vec<String>,
     pub files: Vec<FileEntry>,
+    /// The caller's effective level on every folder where it changes. A
+    /// replica mirrors it so that it does not offer edits the server would
+    /// refuse. Absent from servers older than this field: clients then fall
+    /// back to `roots`.
+    #[serde(default)]
+    pub access: Vec<AccessEntry>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,6 +75,26 @@ pub struct ChangeEntry {
     /// Content hash after the change (`None` for deletions).
     pub hash: Option<String>,
     pub size: i64,
+    /// Who made the change. This and the following fields let a replica
+    /// keep a history that reads like the server's; servers older than
+    /// them send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    /// Interface the change was made through (`web`, `mcp`, `sync`…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// AI client that made it, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// UNIX time of the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    /// On the put of a rename: the path the file was moved from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+    /// On the delete of a rename: the path the file was moved to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 /// Changes after a cursor, oldest first.
