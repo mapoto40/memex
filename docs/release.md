@@ -86,10 +86,10 @@ they trust what is compiled into them.
 
 Instances in `auto` mode install the release within six hours; instances in
 `notify` mode tell their administrators. There is no staged rollout: a tag
-reaches every instance. Pre-release tags (`v0.3.0-rc.1`) are published as
-normal releases by the workflow; mark them as pre-release on GitHub right
-away (the "latest release" feed used by instances ignores pre-releases), or
-do not push such tags.
+reaches every instance. A tag with a suffix (`v0.3.0-rc.1`) is
+published as a pre-release: the "latest release" feed ignores it, so
+instances and `install.sh` do not pick it up. To install one, set
+`MEMEX_VERSION` when running `install.sh`.
 
 ### Database migrations
 
