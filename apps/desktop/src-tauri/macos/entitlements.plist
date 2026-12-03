@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Entitlements of the macOS app, signed with the hardened runtime.
+
+  The app talks to the Memex server (client) and serves its interface to
+  its own window on 127.0.0.1 (server). Nothing else is requested: no JIT
+  or unsigned-memory exception (the webview's JIT runs in Apple's own
+  process), no access to the camera, the microphone or the address book.
+
+  The App Sandbox is deliberately absent: the notes folder is an ordinary
+  folder the user chooses (~/Memex by default) and shares with other
+  editors, which a sandboxed app cannot keep in sync without per-folder
+  bookmarks. The app is distributed with a Developer ID, not through the
+  Mac App Store, so the sandbox is not required.
+-->
+<dict>
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <key>com.apple.security.network.server</key>
+    <true/>
+</dict>
+</plist>

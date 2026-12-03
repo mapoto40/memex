@@ -1,0 +1,370 @@
+name: Desktop release
+
+# Builds the desktop app (Linux, macOS, Windows) for a release tag and
+# attaches the installers, and the updater's latest.json, to the GitHub
+# release that release.yml creates for the same tag.
+# See docs/desktop-release.md.
+#
+# Runs for releases only: a tag push, or by hand for a tag that already
+# exists (to rebuild the apps of a release, for example after adding the
+# signing secrets). Never on branches or pull requests: desktop-ci.yml
+# covers those, without bundling or signing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of an existing release to build the apps for (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# Two runs for one tag would upload over each other.
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # Same version as ci.yml: it must match the wasm-bindgen crate pinned by
+  # the web UI, and `cargo xtask ui` refuses any other.
+  WASM_BINDGEN_VERSION: 0.2.130
+  # The CLI that bundles the app. Pinned so that a new CLI release cannot
+  # change the installers of a tag that built yesterday.
+  TAURI_CLI_VERSION: 2.13.0
+
+jobs:
+  meta:
+    name: Release information
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
+
+      - name: Check the tag against the versions in the repository
+        id: meta
+        # Fails before any build starts if the tag, the workspace version
+        # and the app version disagree. The tag comes from the event: it
+        # is passed through the environment, never pasted into the script.
+        run: packaging/apps/release-meta.sh "$RELEASE_TAG" --check | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check that the app's lock file is up to date
+        # The builds use --locked. Finding out here takes seconds; finding
+        # out on four runners takes an hour.
+        run: cargo metadata --locked --format-version 1 --manifest-path apps/desktop/src-tauri/Cargo.toml > /dev/null
+
+  build:
+    name: Build ${{ matrix.os }} ${{ matrix.arch }}
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      # One platform failing must not cancel the others: their installers
+      # are still published. Only latest.json needs all of them.
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu runner: the binary then runs on
+          # every distribution with that glibc or a newer one.
+          - { os: linux, arch: x86_64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage" }
+          - { os: macos, arch: aarch64, runner: macos-14, target: aarch64-apple-darwin, bundles: "app,dmg" }
+          # Cross-compiled on the Apple Silicon runner: GitHub is retiring
+          # its Intel macOS runners.
+          - { os: macos, arch: x86_64, runner: macos-14, target: x86_64-apple-darwin, bundles: "app,dmg" }
+          - { os: windows, arch: x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc, bundles: "nsis" }
+    defaults:
+      run:
+        # Also on Windows, so that every step is written once.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.target }}
+          workspaces: |
+            .
+            crates/memex-ui
+            apps/desktop/src-tauri
+
+      - uses: actions/setup-python@v5
+        with:
+          # The runners do not agree on the name of the interpreter;
+          # after this step `python` works on all of them.
+          python-version: "3.12"
+
+      - name: Install the WebKitGTK build dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libsoup-3.0-dev libssl-dev libxdo-dev \
+            build-essential pkg-config patchelf file rpm xdg-utils
+
+      - name: Install wasm-bindgen and the Tauri CLI
+        run: |
+          cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+          cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+
+      - name: Build the web UI
+        # The interface is embedded in the app at compile time, exactly
+        # as in the server binary.
+        run: cargo xtask ui --release
+
+      - name: Write the App Store Connect API key (macOS)
+        if: matrix.os == 'macos'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          # notarytool wants the key as a file. Nothing is exported when
+          # the secret is absent: build-config.py then sees no API key.
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            umask 077
+            key="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+            echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+          fi
+
+      - name: Import the code-signing certificate (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          # signtool finds the certificate in the user's store by its
+          # thumbprint, so the password never appears on a command line.
+          if ($env:WINDOWS_CERTIFICATE) {
+            if (-not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+              Write-Output "::error::WINDOWS_CERTIFICATE is set but WINDOWS_CERTIFICATE_PASSWORD is not"
+              exit 1
+            }
+            $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            Remove-Item $pfx
+            "WINDOWS_CERTIFICATE_THUMBPRINT=$($certificate.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
+      - name: Decide how this build is signed
+        id: signing
+        # Every signing secret goes to this step only. The script exports
+        # the ones that exist to the following steps and writes the
+        # warnings of an unsigned build to the job summary; see its header
+        # for why the secrets are not given to the build step directly.
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+        run: python packaging/apps/build-config.py --os "${{ matrix.os }}" --output "$RUNNER_TEMP/tauri.release.json"
+
+      - name: Install the Azure Trusted Signing client (Windows)
+        # Only when the Azure secrets exist: the bundler then runs this
+        # tool on every executable it produces.
+        if: matrix.os == 'windows' && env.AZURE_CLIENT_ID != ''
+        run: cargo install trusted-signing-cli --locked
+
+      - name: Build and bundle the app
+        working-directory: apps/desktop/src-tauri
+        # The signing variables come from the environment prepared above.
+        # CI=true keeps the bundler from asking questions.
+        env:
+          CI: "true"
+        run: |
+          cargo tauri build \
+            --target "${{ matrix.target }}" \
+            --bundles "${{ matrix.bundles }}" \
+            --config "$RUNNER_TEMP/tauri.release.json" \
+            -- --locked
+
+      - name: Check the binary (Linux)
+        if: matrix.os == 'linux'
+        # The app needs a display, so it is not launched here; this at
+        # least catches a binary built from another version than the tag.
+        run: |
+          strings "apps/desktop/src-tauri/target/${{ matrix.target }}/release/memex-app" | grep -Fq "${{ needs.meta.outputs.version }}"
+
+      - name: Collect the installers
+        run: |
+          packaging/apps/collect.sh \
+            "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle" \
+            "${{ needs.meta.outputs.version }}" "${{ matrix.os }}" "${{ matrix.arch }}" dist
+          ls -l dist
+
+      - name: Verify the signature (macOS)
+        if: matrix.os == 'macos' && steps.signing.outputs.signed == 'true'
+        # What Gatekeeper will do on a user's Mac: fails here rather than
+        # there if the signature, the notarization or the stapling is off.
+        run: |
+          app="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Memex.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+      - name: Verify the signature (Windows)
+        if: matrix.os == 'windows' && steps.signing.outputs.signed == 'true'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter *-setup.exe | Select-Object -First 1
+          $signature = Get-AuthenticodeSignature $installer.FullName
+          if ($signature.Status -ne 'Valid') {
+            Write-Output "::error::the installer's signature is $($signature.Status)"
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          # Installers are compressed already.
+          compression-level: 0
+
+  publish:
+    name: Attach the installers to the release
+    needs: [meta, build]
+    # Also when a platform failed: the others are published. `always()`
+    # is needed for the job to run at all after a failed dependency.
+    if: ${{ always() && !cancelled() && needs.meta.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Wait for the release created by the server workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # See the script for why this workflow waits instead of creating
+        # the release itself.
+        run: packaging/apps/wait-release.sh "${{ needs.meta.outputs.tag }}" 90
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # --clobber: a re-run replaces the files of the previous attempt.
+        run: |
+          if ! ls dist/Memex_* > /dev/null 2>&1; then
+            echo "::error::no platform produced an installer; see the build jobs"
+            exit 1
+          fi
+          ls -l dist
+          gh release upload "${{ needs.meta.outputs.tag }}" dist/* --clobber
+
+  manifest:
+    name: Publish latest.json
+    needs: [meta, build, publish]
+    # `needs.build.result` is `success` only if every platform built.
+    # With a platform missing, latest.json is not touched: the release
+    # keeps none (or the one of a previous attempt), and the apps of the
+    # platforms that did build are not told about an update the others
+    # cannot get.
+    if: ${{ needs.build.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+        env:
+          # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
+          GIT_DEFAULT_HASH: sha256
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Assemble latest.json
+        id: assemble
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! ls dist/*.sig > /dev/null 2>&1; then
+            # Built without the updater key: there is nothing to list.
+            # build-config.py already warned in each build's summary.
+            echo "### No latest.json" >> "$GITHUB_STEP_SUMMARY"
+            echo "The builds carry no update signatures (TAURI_SIGNING_PRIVATE_KEY is not set), so no latest.json was published. Installed apps will not see this release." >> "$GITHUB_STEP_SUMMARY"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release view "${{ needs.meta.outputs.tag }}" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          python3 packaging/apps/latest-json.py \
+            --dir dist \
+            --tag "${{ needs.meta.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --require linux-x86_64,darwin-aarch64,darwin-x86_64,windows-x86_64
+          cat dist/latest.json
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the signatures against the key compiled into the app
+        if: steps.assemble.outputs.publish == 'true'
+        # Catches a release signed with a key other than the one in
+        # tauri.conf.json: no installed app could ever install it. The
+        # updater's keys and signatures are minisign's, base64-encoded.
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign
+          python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json"))["plugins"]["updater"]["pubkey"])' \
+            | base64 -d > "$RUNNER_TEMP/updater.pub"
+          for signature in dist/*.sig; do
+            base64 -d "$signature" > "$RUNNER_TEMP/bundle.minisig"
+            minisign -V -p "$RUNNER_TEMP/updater.pub" -m "${signature%.sig}" -x "$RUNNER_TEMP/bundle.minisig"
+          done
+
+      - name: Upload latest.json
+        if: steps.assemble.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Last step of the whole release: the installers it points to are
+        # already there. Installed apps read
+        # releases/latest/download/latest.json, and GitHub's "latest"
+        # never designates a pre-release: the file of a tag with a suffix
+        # is published for completeness and reaches nobody, exactly like
+        # the server's pre-releases.
+        run: gh release upload "${{ needs.meta.outputs.tag }}" dist/latest.json --clobber

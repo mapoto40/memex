@@ -1,0 +1,66 @@
+/* Shown while the local instance starts. Colors match the app's dark
+   theme and the window background, so nothing flashes in between. */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: #161617;
+  color: #c9c9cc;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+main {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.bar {
+  position: relative;
+  width: 120px;
+  height: 3px;
+  margin-top: 10px;
+  border-radius: 2px;
+  background: #2a2a2d;
+  overflow: hidden;
+}
+
+.bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: 2px;
+  background: #6cb6ff;
+  animation: slide 1.2s ease-in-out infinite;
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}

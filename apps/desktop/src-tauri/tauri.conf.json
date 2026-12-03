@@ -1,0 +1,87 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Memex",
+  "identifier": "io.github.mapoto40.memex",
+  "mainBinaryName": "memex-app",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; img-src 'self'; style-src 'self'",
+      "capabilities": [],
+      "assetProtocol": {
+        "enable": false
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage", "nsis", "app", "dmg"],
+    "createUpdaterArtifacts": false,
+    "category": "Productivity",
+    "shortDescription": "Shared notes that stay on your computer",
+    "longDescription": "Memex keeps the brains of your Memex server as ordinary folders of Markdown notes on this device, in step with the server, and shows them in the same interface as the web app, online or not.",
+    "publisher": "Memex",
+    "copyright": "Copyright (c) Memex contributors",
+    "homepage": "https://github.com/mapoto40/memex",
+    "license": "FSL-1.1-ALv2",
+    "licenseFile": "../../../LICENSE",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "hardenedRuntime": true,
+      "entitlements": "macos/entitlements.plist"
+    },
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "iOS": {
+      "minimumSystemVersion": "16.0"
+    },
+    "android": {
+      "minSdkVersion": 26
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_WITH_THE_UPDATER_PUBLIC_KEY",
+      "endpoints": ["https://github.com/mapoto40/memex/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    },
+    "deep-link": {
+      "desktop": {
+        "schemes": ["memex"]
+      },
+      "mobile": [
+        {
+          "scheme": ["memex"],
+          "appLink": false
+        }
+      ]
+    }
+  }
+}

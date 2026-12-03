@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Merged into the Info.plist of the macOS and iOS apps.
+
+  The window loads the interface from the local instance, over plain HTTP
+  on 127.0.0.1. App Transport Security refuses plain HTTP by default; this
+  key lifts it for local addresses only. Connections to the Memex server
+  stay subject to it.
+-->
+<dict>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

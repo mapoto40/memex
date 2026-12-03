@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Merged into the Info.plist of the iOS app, on top of Info.plist.
+
+  The first two keys show the app's Documents folder (the notes) in the
+  Files app, so that other editors can open them in place. The third
+  answers the export compliance question at each upload: the app only
+  uses the encryption of the operating system (HTTPS).
+
+  The memex:// scheme is added by the deep-link plugin from
+  tauri.conf.json.
+-->
+<dict>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+</dict>
+</plist>
