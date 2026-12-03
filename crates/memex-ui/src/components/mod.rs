@@ -1,9 +1,12 @@
 pub mod dialogs;
+pub mod diffview;
 pub mod editor;
 pub mod explorer;
 pub mod icons;
 pub mod info;
 pub mod palette;
 pub mod popover;
+pub mod searchmode;
 pub mod share;
+pub mod sync;
 pub mod ui;

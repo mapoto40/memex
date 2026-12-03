@@ -1,0 +1,259 @@
+// TEST DOUBLE of the desktop app's local instance — not product code.
+//
+// It answers the `/api/v1/desktop/*` contract from memory and proxies every
+// other request (WebSocket included) to a real Memex server, adding the
+// session it obtained when the UI "connected". The desktop end-to-end suite
+// uses it to exercise onboarding, the sync status and conflict resolution
+// until the real local instance exists.
+//
+// Extra endpoints, for the tests only:
+//   POST /__double/sync   merge the JSON body into the sync state and announce it
+//   GET  /__double/log    what the UI asked the "device" to do (open-folder…)
+'use strict';
+const http = require('http');
+const net = require('net');
+
+function start(upstream, opts = {}) {
+  const target = new URL(upstream);
+  const state = {
+    connected: false,
+    cookie: '',
+    user: null,
+    localFolder: opts.localFolder || '/home/demo/Memex',
+    version: '0.1.0-double',
+    offline: false,
+    sync: { status: 'idle', last_sync: null, error: null, brains: [] },
+  };
+  const log = [];
+  const sockets = new Set();
+
+  const now = () => Math.floor(Date.now() / 1000);
+  const json = (res, status, body) => {
+    const text = JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
+    res.end(text);
+  };
+  const fail = (res, status, code, message) => json(res, status, { error: { kind: 'invalid', code, message } });
+  const readBody = (req) => new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+  const view = () => ({
+    desktop: true,
+    connected: state.connected,
+    server_url: state.connected ? upstream : null,
+    user: state.user,
+    local_folder: state.localFolder,
+    version: state.version,
+    sync: state.sync,
+  });
+  // Unmasked text frame, server to client.
+  const frame = (text) => {
+    const payload = Buffer.from(text);
+    const head = payload.length < 126 ? Buffer.from([0x81, payload.length])
+      : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 255]);
+    return Buffer.concat([head, payload]);
+  };
+  const announce = () => {
+    const message = frame(JSON.stringify({ type: 'sync_state', sync: state.sync }));
+    for (const s of sockets) { try { s.write(message); } catch (_) {} }
+  };
+  const upstreamFetch = (path, init = {}) => fetch(upstream + path, {
+    ...init,
+    headers: { ...(init.headers || {}), cookie: state.cookie, origin: upstream },
+  });
+  const refreshBrains = async (status) => {
+    const res = await upstreamFetch('/api/v1/brains');
+    const brains = res.ok ? (await res.json()).brains : [];
+    state.sync.brains = brains.map((b) => {
+      const known = state.sync.brains.find((k) => k.id === b.id) || {};
+      return {
+        id: b.id, slug: b.slug, name: b.name, level: b.level,
+        status: status || known.status || 'idle',
+        pending: known.pending || 0,
+        last_sync: status === 'syncing' ? null : (known.last_sync || now()),
+        error: null,
+        conflicts: known.conflicts || [],
+      };
+    });
+  };
+  const finishSync = () => {
+    state.sync.status = state.offline ? 'offline' : 'idle';
+    state.sync.last_sync = now();
+    for (const b of state.sync.brains) { b.status = 'idle'; b.pending = 0; b.last_sync = now(); }
+    announce();
+  };
+
+  // A conflict is over once its copy is gone (resolved through the file endpoints).
+  async function prune() {
+    for (const b of state.sync.brains) {
+      const kept = [];
+      for (const c of b.conflicts || []) {
+        const path = c.conflict_path.split('/').map(encodeURIComponent).join('/');
+        const res = await upstreamFetch(`/api/v1/brains/${b.slug}/files/${path}`);
+        if (res.ok) kept.push(c);
+      }
+      b.conflicts = kept;
+    }
+  }
+
+  async function connect(body, res) {
+    let wanted;
+    try { wanted = new URL(body.server_url); } catch (_) { return fail(res, 400, 'error-invalid', 'server_url is not a URL'); }
+    // Only the upstream server exists in this little world.
+    if (wanted.host === 'not-memex.test') return fail(res, 502, 'error-server-not-memex', 'This address does not answer like a Memex server.');
+    if (wanted.host !== target.host) return fail(res, 502, 'error-network', `Cannot reach ${wanted.host}.`);
+    let login;
+    if (body.method === 'password') {
+      login = await fetch(upstream + '/api/v1/auth/login', {
+        method: 'POST', headers: { 'content-type': 'application/json', origin: upstream },
+        body: JSON.stringify({ email: body.email, password: body.password }),
+      });
+    } else if (body.method === 'invitation') {
+      login = await fetch(`${upstream}/api/v1/invite/${encodeURIComponent(body.invitation || '')}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', origin: upstream },
+        body: JSON.stringify({ email: body.email, name: body.name, password: body.password }),
+      });
+    } else {
+      return fail(res, 400, 'error-setup-done', 'This instance is already set up.');
+    }
+    if (!login.ok) {
+      res.writeHead(login.status, { 'content-type': 'application/json' });
+      return res.end(await login.text());
+    }
+    const account = (await login.json()).user;
+    state.cookie = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
+    state.user = { name: account.name, email: account.email };
+    state.connected = true;
+    // The first sync starts right away and takes a moment.
+    state.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
+    await refreshBrains('syncing');
+    for (const b of state.sync.brains) b.pending = 12;
+    setTimeout(finishSync, opts.firstSyncMs || 1500);
+    json(res, 200, view());
+  }
+
+  async function desktop(req, res, path) {
+    const raw = await readBody(req);
+    let body = {};
+    try { body = raw.length ? JSON.parse(raw.toString()) : {}; } catch (_) { return fail(res, 400, 'error-invalid', 'bad JSON'); }
+    if (path === 'state' && req.method === 'GET') {
+      await prune();
+      return json(res, 200, view());
+    }
+    if (req.method !== 'POST') return fail(res, 404, 'error-not-found', 'endpoint');
+    log.push({ call: path, body });
+    switch (path) {
+      case 'connect': return connect(body, res);
+      case 'disconnect':
+        Object.assign(state, { connected: false, cookie: '', user: null, sync: { status: 'idle', last_sync: null, error: null, brains: [] } });
+        for (const s of sockets) s.destroy();
+        return json(res, 200, view());
+      case 'sync':
+        if (!state.connected) return fail(res, 409, 'error-invalid', 'not connected');
+        if (!state.offline) {
+          state.sync.status = 'syncing';
+          await refreshBrains();
+          announce();
+          setTimeout(finishSync, 400);
+        }
+        return json(res, 200, view());
+      case 'open-folder': return json(res, 200, view());
+      case 'settings':
+        if (typeof body.local_folder === 'string') {
+          if (!body.local_folder.startsWith('/')) return fail(res, 400, 'error-path-invalid', 'This path is not valid.');
+          state.localFolder = body.local_folder;
+        }
+        return json(res, 200, view());
+      default: return fail(res, 404, 'error-not-found', 'endpoint');
+    }
+  }
+
+  // Features that live on the server: unreachable while offline.
+  const needsServer = (path) => /^\/api\/v1\/(users|invitations|admin|me\/authorizations|me\/notifications)/.test(path)
+    || /^\/api\/v1\/brains\/[^/]+\/grants/.test(path);
+
+  async function proxy(req, res) {
+    const body = await readBody(req);
+    const headers = { ...req.headers, host: target.host, origin: upstream, cookie: state.cookie };
+    delete headers.connection;
+    const out = http.request({ host: target.hostname, port: target.port, path: req.url, method: req.method, headers }, (up) => {
+      const h = { ...up.headers };
+      delete h['set-cookie'];
+      if (req.url.split('?')[0] === '/api/v1/status') {
+        // The local instance adds its own two fields to the status.
+        const chunks = [];
+        up.on('data', (c) => chunks.push(c));
+        up.on('end', () => {
+          let status = {};
+          try { status = JSON.parse(Buffer.concat(chunks).toString()); } catch (_) {}
+          json(res, 200, { ...status, desktop: true, connected: state.connected, setup_required: false });
+        });
+        return;
+      }
+      res.writeHead(up.statusCode, h);
+      up.pipe(res);
+    });
+    out.on('error', () => fail(res, 503, 'error-network', 'The server cannot be reached.'));
+    out.end(body);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const path = req.url.split('?')[0];
+    try {
+      if (path === '/__double/sync' && req.method === 'POST') {
+        const patch = JSON.parse((await readBody(req)).toString() || '{}');
+        if (typeof patch.offline === 'boolean') {
+          state.offline = patch.offline;
+          state.sync.status = patch.offline ? 'offline' : 'idle';
+        }
+        if (patch.status) state.sync.status = patch.status;
+        if ('error' in patch) state.sync.error = patch.error;
+        for (const b of patch.brains || []) {
+          const known = state.sync.brains.find((k) => k.slug === b.slug);
+          if (known) Object.assign(known, b);
+        }
+        announce();
+        return json(res, 200, view());
+      }
+      if (path === '/__double/log') return json(res, 200, log);
+      if (path.startsWith('/api/v1/desktop/')) return await desktop(req, res, path.slice('/api/v1/desktop/'.length));
+      if (path.startsWith('/api/v1/') && path !== '/api/v1/status') {
+        if (!state.connected) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
+        if (state.offline && needsServer(path)) return fail(res, 503, 'error-network', 'The server cannot be reached.');
+      }
+      return await proxy(req, res);
+    } catch (e) {
+      fail(res, 500, 'error-internal', String(e));
+    }
+  });
+
+  // The event stream: piped to the server, and kept so sync states can be injected.
+  server.on('upgrade', (req, socket, head) => {
+    if (!state.connected) return socket.destroy();
+    const up = net.connect(Number(target.port), target.hostname, () => {
+      const headers = { ...req.headers, host: target.host, origin: upstream, cookie: state.cookie };
+      const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), '', ''];
+      up.write(lines.join('\r\n'));
+      if (head && head.length) up.write(head);
+      up.pipe(socket);
+      socket.pipe(up);
+      sockets.add(socket);
+    });
+    const close = () => { sockets.delete(socket); socket.destroy(); up.destroy(); };
+    up.on('error', close);
+    socket.on('error', close);
+    socket.on('close', close);
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      url: `http://127.0.0.1:${server.address().port}`,
+      state,
+      close: () => { for (const s of sockets) s.destroy(); server.close(); },
+    }));
+  });
+}
+
+module.exports = { start };

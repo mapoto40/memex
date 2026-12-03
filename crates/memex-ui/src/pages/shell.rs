@@ -8,13 +8,14 @@ use crate::components::icons::{icon, Logo};
 use crate::components::info::InfoColumn;
 use crate::components::palette::Palette;
 use crate::components::popover::Popover;
-use crate::components::ui::{Avatar, Empty, Skeleton};
+use crate::components::ui::{Avatar, Dialog, Empty, Skeleton};
 use crate::i18n::{self, t, tr};
 use crate::logic::paths;
 use crate::pages;
 use crate::state::{self, app, nav, url_for, Modal, Theme};
 use crate::util;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
 /// Path of the note or folder being shown (`""` elsewhere).
@@ -25,6 +26,9 @@ pub fn active_path_untracked() -> String {
     }
 }
 
+/// Pull distance (CSS pixels) from which releasing refreshes.
+const PULL_THRESHOLD: f64 = 60.0;
+
 /// What the main card shows.
 #[derive(Debug, Clone, PartialEq)]
 enum Main {
@@ -34,6 +38,7 @@ enum Main {
     Folder(String),
     File(String),
     Missing(String),
+    History(String),
     Activity,
     Graph,
     Search,
@@ -89,7 +94,11 @@ pub fn Shell() -> impl IntoView {
                     Main::Folder(path)
                 }
             } else {
+                let query = state.route.get().1;
+                let history = util::query_pairs(&query).iter().any(|(k, _)| k == "history" || k == "v");
                 match state.tree.with(|t| t.iter().find(|e| e.path == path).map(|e| e.is_dir)) {
+                    // The history of a path is shown whether or not a file is still there.
+                    Some(false) | None if history => Main::History(path),
                     Some(true) => Main::Folder(path),
                     Some(false) => Main::File(path),
                     None => Main::Missing(path),
@@ -98,6 +107,8 @@ pub fn Shell() -> impl IntoView {
         }
         Page::Graph { .. } => Main::Graph,
         Page::Search => Main::Search,
+        // "This device" only exists in the desktop app, which the status tells.
+        Page::Settings(_) if state.status.with(|s| s.is_none()) => Main::Loading,
         Page::Settings(tab) => Main::Settings(tab),
         Page::Admin(tab) => Main::Admin(tab),
         Page::Root if state.brains_loaded.get() && state.brains.with(|b| b.is_empty()) => Main::NoBrains,
@@ -139,6 +150,18 @@ pub fn Shell() -> impl IntoView {
         }
     })));
 
+    // Mobile: collapsing title and pull-to-refresh on the screens that list notes.
+    let scrolled = RwSignal::new(false);
+    let pull = RwSignal::new(0.0f64);
+    let pull_from = StoredValue::new(None::<i32>);
+    let refreshing = RwSignal::new(false);
+    let can_refresh = move || matches!(main.get_untracked(), Main::Folder(_) | Main::Activity);
+    Effect::new(move |_| {
+        main.track();
+        scrolled.set(false);
+        state.needs_connection.set(false);
+    });
+
     let content = move || {
         match main.get() {
         Main::Loading => view! { <div class="note"><Skeleton lines=6 /></div> }.into_any(),
@@ -152,6 +175,7 @@ pub fn Shell() -> impl IntoView {
         Main::Folder(path) => view! { <pages::folder::FolderView dir=path /> }.into_any(),
         Main::File(path) => view! { <pages::note::FileView path=path /> }.into_any(),
         Main::Missing(path) => view! { <pages::note::MissingNote path=path /> }.into_any(),
+        Main::History(path) => view! { <pages::history::HistoryView path=path /> }.into_any(),
         Main::Activity => view! { <pages::folder::ActivityView /> }.into_any(),
         Main::Graph => view! { <pages::graph::GraphView /> }.into_any(),
         Main::Search => view! { <pages::search::SearchView /> }.into_any(),
@@ -161,9 +185,10 @@ pub fn Shell() -> impl IntoView {
     };
 
     let show_right = move || {
-        state.right_open.get() && matches!(main.get(), Main::File(_) | Main::Folder(_) | Main::Activity)
+        state.right_open.get()
+            && matches!(main.get(), Main::File(_) | Main::Folder(_) | Main::Activity | Main::History(_))
     };
-    let is_file = Signal::derive(move || matches!(main.get(), Main::File(_)));
+    let is_file = Signal::derive(move || matches!(main.get(), Main::File(_) | Main::History(_)));
     let flush = move || matches!(main.get(), Main::Graph);
 
     view! {
@@ -185,8 +210,54 @@ pub fn Shell() -> impl IntoView {
         <Show
             when=move || !state.mobile.get()
             fallback=move || view! {
-                <div class="m-shell">
-                    <main class="m-body">{content}</main>
+                <div class="m-shell" class:scrolled=move || scrolled.get()>
+                    <main
+                        class="m-body"
+                        on:scroll=move |e| {
+                            let top = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|el| el.scroll_top()).unwrap_or(0);
+                            if scrolled.get_untracked() != (top > 56) {
+                                scrolled.set(top > 56);
+                            }
+                        }
+                        on:touchstart=move |e| {
+                            let at_top = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|el| el.scroll_top() <= 0).unwrap_or(false);
+                            let y = e.touches().get(0).map(|t| t.client_y()).unwrap_or(0);
+                            pull_from.set_value((at_top && can_refresh()).then_some(y));
+                        }
+                        on:touchmove=move |e| {
+                            if let Some(start) = pull_from.get_value() {
+                                let y = e.touches().get(0).map(|t| t.client_y()).unwrap_or(start);
+                                let distance = (f64::from(y - start) * 0.5).clamp(0.0, 84.0);
+                                if (pull.get_untracked() - distance).abs() > 1.0 {
+                                    pull.set(distance);
+                                }
+                            }
+                        }
+                        on:touchend=move |_| {
+                            pull_from.set_value(None);
+                            if pull.get_untracked() >= PULL_THRESHOLD {
+                                refreshing.set(true);
+                                spawn_local(async move {
+                                    state.load_brains().await;
+                                    state.load_tree().await;
+                                    refreshing.set(false);
+                                });
+                            }
+                            pull.set(0.0);
+                        }
+                    >
+                        <div
+                            class="ptr"
+                            class:ready=move || { PULL_THRESHOLD <= pull.get() }
+                            class:busy=move || refreshing.get()
+                            style=move || format!("height:{}px", if refreshing.get() { 44.0 } else { pull.get() })
+                            role="status"
+                            aria-hidden=move || { if refreshing.get() || 0.0 < pull.get() { "false" } else { "true" } }
+                        >
+                            {icon("refresh")}
+                        </div>
+                        {content}
+                    </main>
                     <MobileTabs />
                 </div>
             }
@@ -220,6 +291,12 @@ pub fn Shell() -> impl IntoView {
         </Show>
         <TreeMenu />
         <ModalHost />
+        <Show when=move || state.sync_open.get()>
+            <Dialog title=Signal::derive(|| t("ui-sync-title")) on_close=move |_| state.sync_open.set(false)>
+                <crate::components::sync::SyncPanel />
+                <a class="link-btn" href="/settings/device" on:click=move |_| state.sync_open.set(false)>{tr("ui-settings-device")}</a>
+            </Dialog>
+        </Show>
         <Show when=move || state.palette.get()>
             <Palette />
         </Show>

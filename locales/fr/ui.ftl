@@ -203,10 +203,7 @@ ui-presence-editing = { $name } écrit…
 ui-toast-merged = Quelqu’un d’autre a modifié cette note : les deux modifications ont été fusionnées.
 ui-toast-conflict = Ta modification chevauche celle de quelqu’un d’autre. Ta version a été enregistrée dans une copie.
 ui-toast-conflict-open = Ouvrir la copie
-ui-version-banner = Version du { $when } par { $who } ({ $ago })
-ui-version-banner-plain = Tu regardes une version antérieure.
 ui-version-restore = Restaurer cette version
-ui-version-back = Revenir à la version actuelle
 ui-version-restored = Version restaurée.
 ui-viewer-pdf = Document PDF
 ui-viewer-unknown = Pas d’aperçu pour ce type de fichier
@@ -418,3 +415,156 @@ ui-theme = Thème
 ui-theme-dark = Thème sombre
 ui-theme-light = Thème clair
 ui-theme-hint = Le thème sombre est celui par défaut. Ton choix est mémorisé sur cet appareil.
+
+# --- History and diff ---
+ui-history-open = Ouvrir l’historique
+ui-history-of = Historique de « { $name } »
+ui-history-versions = Versions
+ui-history-count = { $n ->
+        [one] { $n } version
+       *[other] { $n } versions
+    }
+ui-history-unavailable = Aucun historique disponible
+ui-history-unavailable-hint = Rien n’a été enregistré à cet emplacement, ou tu n’y as pas accès. Seuls les propriétaires d’un dossier peuvent lire l’historique d’un fichier qui n’existe plus.
+ui-today = Aujourd’hui
+ui-via-web = web
+ui-via-mcp = connexion IA
+ui-via-sync = synchronisation
+ui-via-cli = ligne de commande
+ui-via-other = autre
+ui-via-client = via { $client }
+ui-version-current = actuelle
+ui-version-created = création
+ui-version-nothing = Rien (avant que le fichier existe)
+ui-compare-from = De
+ui-compare-to = à
+ui-compare-current = Comparer avec la version actuelle
+ui-diff-layout = Disposition de la comparaison
+ui-diff-unified = Unifiée
+ui-diff-split = Côte à côte
+ui-diff-unchanged = { $n ->
+        [one] Afficher { $n } ligne inchangée
+       *[other] Afficher { $n } lignes inchangées
+    }
+ui-diff-stats = { $added } ajoutées, { $removed } supprimées
+ui-diff-same = Ces deux versions sont identiques.
+ui-diff-newline = Seul le saut de ligne final diffère.
+ui-diff-truncated = La comparaison est trop longue pour être affichée en entier.
+ui-diff-binary = Ce fichier n’est pas du texte : ses versions peuvent être téléchargées ou restaurées, pas comparées.
+ui-diff-text = Texte
+ui-restore-title = Restaurer cette version ?
+ui-restore-explain = Le contenu de cette version devient la version la plus récente du fichier. Rien n’est effacé : l’historique garde toutes les versions, y compris l’actuelle.
+
+# --- Search modes and semantic search ---
+ui-search-mode = Mode de recherche
+ui-search-mode-hybrid = Hybride
+ui-search-mode-keyword = Mots exacts
+ui-search-mode-semantic = Par le sens
+ui-search-by-meaning = par le sens
+ui-search-try-semantic = Essayer « Par le sens »
+ui-admin-semantic = Recherche sémantique
+ui-semantic-explain = Retrouve les notes par leur sens, pas seulement par les mots qu’elles contiennent. Le modèle tourne sur ton serveur : rien n’est envoyé ailleurs.
+ui-semantic-enable = Activer la recherche sémantique
+ui-semantic-model-meta = { $size } · { $dimensions } dimensions · licence { $license }
+ui-semantic-installed = installé
+ui-semantic-not-installed = non installé
+ui-semantic-downloading = Téléchargement du modèle…
+ui-semantic-verifying = Vérification du modèle…
+ui-semantic-install-failed = Le modèle n’a pas pu être installé :
+ui-semantic-indexing = Indexation : { $done } notes sur { $total }
+ui-semantic-indexed = { $done } notes indexées sur { $total } ({ $chunks } passages)
+ui-semantic-reindex = Reconstruire l’index
+ui-semantic-reindex-confirm = Reconstruire tout l’index sémantique ? La recherche par le sens est incomplète pendant l’opération.
+ui-semantic-reindex-started = Indexation lancée.
+ui-semantic-purge = Supprimer l’index et le modèle
+ui-semantic-purge-confirm = Supprimer l’index sémantique et le modèle téléchargé ? Les notes ne sont pas touchées.
+ui-semantic-purged = Index et modèle supprimés.
+ui-semantic-purge-hint = La suppression libère l’espace disque. Les notes et la recherche par mots exacts ne sont pas concernées.
+ui-semantic-unavailable = Indisponible sur ce serveur
+ui-semantic-unavailable-hint = Cette version du serveur n’inclut pas la recherche sémantique.
+
+# --- Desktop and mobile app ---
+ui-back = Retour
+ui-continue = Continuer
+ui-change = Modifier…
+ui-connect-steps = Étapes
+ui-connect-welcome = Bienvenue dans Memex
+ui-connect-welcome-hint = Cette application garde une copie de tes notes sur cet appareil et la synchronise avec ton serveur Memex. Quelques questions et c’est prêt.
+ui-connect-start = Commencer
+ui-connect-server-title = Où se trouve ton serveur Memex ?
+ui-connect-server-hint = Son adresse, comme tu la tapes dans un navigateur. Tu peux aussi coller un lien d’invitation.
+ui-connect-server = Adresse du serveur
+ui-connect-server-invalid = Cela ne ressemble pas à une adresse de serveur.
+ui-connect-insecure = Cette adresse n’est pas chiffrée (http). Ton mot de passe et tes notes circuleraient en clair : ne continue que sur un réseau de confiance.
+ui-connect-invitation-found = Lien d’invitation reconnu : l’étape suivante est préremplie.
+ui-connect-signin-title = Comment te connectes-tu ?
+ui-connect-have-account = J’ai un compte
+ui-connect-have-account-hint = Connecte-toi avec ton e-mail et ton mot de passe.
+ui-connect-have-invitation = J’ai un lien d’invitation
+ui-connect-have-invitation-hint = Crée ton compte à partir du lien reçu.
+ui-connect-new-server = J’installe un nouveau serveur
+ui-connect-new-server-hint = Crée le premier administrateur avec la clé affichée par l’installeur.
+ui-connect-invitation = Lien ou code d’invitation
+ui-connect-setup-key = Clé d’installation
+ui-connect-setup-key-hint = Affichée par l’installeur, et dans le journal du serveur.
+ui-connect-submit = Se connecter
+ui-connect-connecting = Connexion…
+ui-connect-folder-title = Où ranger tes notes sur cet appareil ?
+ui-connect-folder-hint = Les notes sont de simples fichiers Markdown dans ce dossier : tu peux les ouvrir avec d’autres outils, comme Obsidian.
+ui-connect-sync-title = Récupération de tes notes…
+ui-connect-sync-done = Tout est là
+ui-connect-sync-hint = La première synchronisation copie tes brains sur cet appareil. Tu peux commencer avant la fin.
+ui-connect-sync-none = Pas encore de brain.
+ui-connect-open = Ouvrir mon brain
+ui-connect-open-early = Ouvrir pendant la synchronisation
+ui-sync-title = Synchronisation
+ui-sync-idle = À jour
+ui-sync-syncing = Synchronisation…
+ui-sync-offline = Hors ligne
+ui-sync-error = Erreur de synchronisation
+ui-sync-waiting = En attente de la première synchronisation
+ui-sync-pending = { $n ->
+        [one] { $n } modification à envoyer
+       *[other] { $n } modifications à envoyer
+    }
+ui-sync-conflicts = { $n ->
+        [one] { $n } conflit
+       *[other] { $n } conflits
+    }
+ui-sync-offline-banner = Tu es hors ligne — les modifications sont enregistrées sur cet ordinateur et seront synchronisées au retour de la connexion.
+ui-sync-now = Synchroniser maintenant
+ui-sync-open-folder = Ouvrir le dossier
+ui-sync-last = Dernière synchronisation { $when }
+ui-sync-never = Jamais synchronisé
+ui-conflicts = Conflits
+ui-conflicts-hint = Le même passage a été modifié ici et sur le serveur. Ta version a été gardée dans une copie.
+ui-conflict-resolve = Résoudre
+ui-conflict-title = Conflit dans « { $name } »
+ui-conflict-explain = À gauche : la version du serveur. À droite : la tienne, gardée dans une copie. Choisis ce que la note devient.
+ui-conflict-theirs = Sur le serveur
+ui-conflict-mine = La mienne
+ui-conflict-keep-mine = Garder la mienne
+ui-conflict-keep-theirs = Garder la leur
+ui-conflict-keep-both = Garder les deux
+ui-conflict-open-copy = Ouvrir ma copie
+ui-conflict-resolved = Conflit résolu.
+ui-conflict-copy-suffix = ma version
+ui-needs-connection = Connexion nécessaire.
+ui-needs-connection-hint = Cet écran dialogue avec le serveur. Il refonctionnera au retour de la connexion ; tes notes restent disponibles entre-temps.
+ui-settings-device = Cet appareil
+ui-device-server = Serveur
+ui-device-folder = Dossier des notes
+ui-device-version = Version de l’application
+ui-device-update-checking = Recherche de mises à jour…
+ui-device-disconnect = Déconnecter cet appareil
+ui-device-disconnect-hint = Arrête la synchronisation et déconnecte cette application du serveur.
+ui-device-disconnect-explain = Cet appareil ne sera plus synchronisé. Rien ne change sur le serveur.
+ui-device-remove-data = Supprimer aussi les notes de cet ordinateur
+ui-device-remove-warning = La copie locale de tes notes sera supprimée. Les modifications pas encore synchronisées seront perdues.
+ui-format = Mise en forme
+ui-format-heading = Titre
+ui-format-bold = Gras
+ui-format-italic = Italique
+ui-format-list = Liste
+ui-format-task = Tâche
+ui-format-link = Lien vers une note

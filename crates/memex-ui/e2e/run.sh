@@ -6,6 +6,10 @@
 #   SKIP_BUILD=1 ./run.sh   reuse the existing dist/ and server binary
 #   PROFILE=debug ./run.sh  build the UI without --release (faster to build)
 #
+# After the main suite, the `desktop` and `semantic` suites run against the
+# same server; parts that need a backend which is not there are reported as
+# "skipped: backend not available".
+#
 # Each language gets a fresh server on a free port with a temporary data
 # directory; the setup key is read from the server log.
 set -euo pipefail
@@ -49,6 +53,14 @@ for lang in $LANGS; do
     status=1
     echo "-- server log (tail) --" >&2
     tail -n 30 "$work/server.log" >&2
+  else
+    # Suites for optional backends reuse the data left by the main suite.
+    # Each one probes for its backend and says so when it has to skip.
+    for extra in desktop semantic; do
+      if ! BASE="http://127.0.0.1:$port" UI_LANG="$lang" WORK="$work" node "$HERE/$extra.js"; then
+        status=1
+      fi
+    done
   fi
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true

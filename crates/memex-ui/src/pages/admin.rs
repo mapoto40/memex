@@ -17,11 +17,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{json, Map, Value};
 
-const ADMIN_TABS: [(&str, &str, &str); 7] = [
+pub const ADMIN_TABS: [(&str, &str, &str); 8] = [
     ("members", "ui-admin-members", "users"),
     ("invitations", "ui-admin-invitations", "mail"),
     ("brains", "ui-brains", "brain"),
     ("notifications", "ui-admin-channels", "bell"),
+    ("semantic", "ui-admin-semantic", "sparkle"),
     ("updates", "ui-admin-updates", "refresh"),
     ("settings", "ui-admin-instance", "settings"),
     ("audit", "ui-admin-audit", "audit"),
@@ -42,6 +43,7 @@ pub fn Admin(tab: String) -> impl IntoView {
             "invitations" => view! { <Invitations /> }.into_any(),
             "brains" => view! { <BrainsAdmin /> }.into_any(),
             "notifications" => view! { <Channels /> }.into_any(),
+            "semantic" => view! { <crate::pages::semantic::Semantic /> }.into_any(),
             "updates" => view! { <Updates /> }.into_any(),
             "settings" => view! { <InstanceSettings /> }.into_any(),
             "audit" => view! { <AuditLog /> }.into_any(),
@@ -58,6 +60,7 @@ pub fn Admin(tab: String) -> impl IntoView {
             <div class="page-head">
                 <h1>{move || if is_admin { t("ui-administration") } else { t("ui-members-sharing") }}</h1>
             </div>
+            <crate::components::ui::NeedsConnection />
             <nav class="subnav" aria-label=tr("ui-administration")>
                 {tabs.into_iter().map(|(id, label, ico)| {
                     let active = current == *id;

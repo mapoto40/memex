@@ -118,7 +118,7 @@ pub fn HistoryCard(#[prop(into)] path: Signal<String>) -> impl IntoView {
         });
     });
     let shown_version =
-        move || util::query_param(&state.route.get().1, "v").and_then(|v| v.parse::<i64>().ok());
+        move || util::query_param(&state.route.get().1, "history").and_then(|v| v.parse::<i64>().ok());
     view! {
         <section class="info-card card" aria-label=tr("ui-history")>
             <h3 class="info-title">{tr("ui-history")}</h3>
@@ -138,7 +138,7 @@ pub fn HistoryCard(#[prop(into)] path: Signal<String>) -> impl IntoView {
                                 .map(|c| {
                                     let seq = c.seq;
                                     let deleted = c.op == "delete";
-                                    let href = if seq == latest || deleted { base.clone() } else { format!("{base}?v={seq}") };
+                                    let href = if seq == latest { base.clone() } else { format!("{base}?history={seq}") };
                                     let at = c.at;
                                     view! {
                                         <a
@@ -160,6 +160,9 @@ pub fn HistoryCard(#[prop(into)] path: Signal<String>) -> impl IntoView {
                                 {move || ta("ui-show-all", &[("n", &total.to_string())])}
                             </button>
                         })}
+                        <a class="info-more" data-action="open-history" style="display:block" href=crate::pages::history::history_url(&state.slug.get_untracked(), &path.get_untracked(), None, None)>
+                            {tr("ui-history-open")}
+                        </a>
                     }
                         .into_any()
                 }

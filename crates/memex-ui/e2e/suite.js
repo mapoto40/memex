@@ -2,17 +2,14 @@
 // Started by run.sh with BASE, SETUP_KEY, UI_LANG and WORK in the environment.
 'use strict';
 const { chromium } = require('playwright');
-const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
+const { suite, assert, eventually, sleep, enc, listen, LANG, WORK, SHOTS, PASSWORD, M } = require('./lib');
+
 const BASE = process.env.BASE;
 const KEY = process.env.SETUP_KEY;
-const LANG = process.env.UI_LANG || 'en';
-const WORK = process.env.WORK || require('os').tmpdir();
-const SHOTS = path.join(__dirname, 'screenshots');
-const PASSWORD = 'correct horse battery';
 
 // Visible texts that the tests rely on, per language.
 const T = {
@@ -40,114 +37,7 @@ const T = {
   },
 }[LANG];
 
-// ----- tiny test runner ------------------------------------------------------------
-const results = [];
-let failed = false;
-const pages = [];
-async function test(name, fn) {
-  if (failed) { results.push({ name, status: 'skipped' }); return; }
-  const started = Date.now();
-  try {
-    await fn();
-    results.push({ name, status: 'passed' });
-    console.log(`  ok   ${name} (${Date.now() - started} ms)`);
-  } catch (e) {
-    failed = true;
-    results.push({ name, status: 'failed' });
-    console.log(`  FAIL ${name}\n       ${String(e && e.stack || e).split('\n').slice(0, 6).join('\n       ')}`);
-    for (const [i, p] of pages.entries()) {
-      try { await p.screenshot({ path: path.join(WORK, `failure-${LANG}-${i}.png`) }); } catch (_) {}
-      try { fs.copyFileSync(path.join(WORK, `failure-${LANG}-${i}.png`), path.join(SHOTS, `_failure-${LANG}-${i}.png`)); } catch (_) {}
-    }
-  }
-}
-function assert(cond, message) { if (!cond) throw new Error('assertion failed: ' + message); }
-async function eventually(fn, message, timeout = 8000) {
-  const end = Date.now() + timeout;
-  let last;
-  for (;;) {
-    try { const v = await fn(); if (v) return v; last = v; } catch (e) { last = e; }
-    if (Date.now() > end) throw new Error(`timed out: ${message} (last: ${last})`);
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
-
-// ----- helpers ---------------------------------------------------------------------
-const consoleErrors = [];
-function watch(page, label) {
-  pages.push(page);
-  page.on('console', (m) => {
-    if (m.type() !== 'error') return;
-    const text = m.text();
-    // The browser logs failed requests itself; expected ones are asserted on in the tests.
-    if (/Failed to load resource/.test(text)) return;
-    consoleErrors.push(`[${label}] ${text}`);
-  });
-  page.on('pageerror', (e) => consoleErrors.push(`[${label}] pageerror: ${e.message}`));
-  page.on('dialog', (d) => { page.__dialogs = (page.__dialogs || 0) + 1; if (page.__accept) d.accept(); else d.dismiss(); });
-}
-async function newContext(browser, opts = {}) {
-  const ctx = await browser.newContext({
-    viewport: { width: 1440, height: 900 }, colorScheme: 'dark', locale: LANG === 'fr' ? 'fr-FR' : 'en-US', ...opts,
-  });
-  return ctx;
-}
-function api(ctx) {
-  const headers = { origin: BASE };
-  const check = async (r) => {
-    if (!r.ok()) throw new Error(`${r.url()} -> ${r.status()} ${await r.text()}`);
-    const text = await r.text();
-    try { return JSON.parse(text); } catch (_) { return text; }
-  };
-  return {
-    get: async (p) => check(await ctx.request.get(BASE + '/api/v1' + p)),
-    raw: async (p) => ctx.request.get(BASE + '/api/v1' + p),
-    post: async (p, data) => check(await ctx.request.post(BASE + '/api/v1' + p, { data, headers })),
-    put: async (p, data) => check(await ctx.request.put(BASE + '/api/v1' + p, { data, headers })),
-    del: async (p) => check(await ctx.request.delete(BASE + '/api/v1' + p, { headers })),
-    write: async (slug, file, body, query = '') =>
-      check(await ctx.request.put(`${BASE}/api/v1/brains/${slug}/files/${enc(file)}${query}`, {
-        data: body, headers: { ...headers, 'content-type': 'application/octet-stream' },
-      })),
-    read: async (slug, file) => (await ctx.request.get(`${BASE}/api/v1/brains/${slug}/files/${enc(file)}`)).text(),
-  };
-}
-const row = (page, p) => page.locator(`.tree [data-path="${p}"]`);
-async function menuItem(page, icon) {
-  // Menu items are identified by their position-independent content: use the text of the current language.
-  return page.locator('.menu .menu-item', { hasText: icon });
-}
-const M = {
-  en: { newNote: 'New note', newFolder: 'New folder', upload: 'Upload files', rename: 'Rename', moveTo: 'Move to…', del: 'Delete', share: 'Share…', signOut: 'Sign out' },
-  fr: { newNote: 'Nouvelle note', newFolder: 'Nouveau dossier', upload: 'Importer des fichiers', rename: 'Renommer', moveTo: 'Déplacer vers…', del: 'Supprimer', share: 'Partager…', signOut: 'Se déconnecter' },
-}[LANG];
-async function contextMenu(page, p, label) {
-  await row(page, p).click({ button: 'right' });
-  await (await menuItem(page, label)).click();
-}
-async function saved(page) {
-  await eventually(async () => (await page.locator('.dirty-dot').count()) === 0 && (await page.locator('.save-state').innerText()).trim() === '', 'note saved');
-}
-// Puts the open note in editing or reading mode, whatever the remembered preference.
-async function mode(page, wanted) {
-  const button = page.locator('[data-action=toggle-edit]');
-  await button.waitFor();
-  const editing = (await button.getAttribute('aria-pressed')) === 'true';
-  if (editing !== (wanted === 'edit')) await button.click();
-  await page.locator(wanted === 'edit' ? '.cm-content' : '.md').waitFor({ state: 'attached' });
-}
-async function shot(page, name) {
-  fs.mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: path.join(SHOTS, `${name}-${LANG}.png`) });
-}
-function listen(handler) {
-  return new Promise((resolve) => {
-    const server = http.createServer(handler);
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
-  });
-}
+const { test, watch, newContext, api, row, menuItem, contextMenu, saved, mode, shot, finish, pages, consoleErrors } = suite('web', BASE);
 
 // ----- the suite -------------------------------------------------------------------
 (async () => {
@@ -383,6 +273,15 @@ function listen(handler) {
     await admin.locator('.activity a[href="/search"]').click();
     await admin.locator('.search-page input').fill('boutique');
     await admin.locator('[data-list=hits] .hit', { hasText: 'Brief — Boulangerie Martin' }).locator('mark').first().waitFor();
+    // Search modes only exist when the server offers semantic search.
+    const caps = await A.get(`/brains/${SLUG}/search?q=boutique`);
+    if (!caps.semantic_available) {
+      assert((await admin.locator('[data-mode-switch]').count()) === 0, 'no mode switch on a keyword-only server');
+      assert((await admin.locator('[data-badge=meaning]').count()) === 0, 'no "by meaning" badge');
+      await admin.locator('.search-page input').fill('zzzzqqqq');
+      await admin.locator('.search-page .empty').waitFor();
+      assert((await admin.locator('[data-action=try-semantic]').count()) === 0, 'no hint towards a mode that does not exist');
+    }
   });
 
   await test('graph: renders on a canvas, hover highlights, click opens the note', async () => {
@@ -532,21 +431,86 @@ function listen(handler) {
     await mode(guest, 'read');
   });
 
-  await test('history: open an old version and restore it', async () => {
-    await admin.goto(`${BASE}/b/${SLUG}/${enc('Clients/Boulangerie Martin/contrat.md')}`);
+  await test('history: timeline, diff, compare two versions, restore', async () => {
+    const C = 'Clients/Boulangerie Martin/contrat.md';
+    const first = '# Contrat\n\nForfait signé, paiement en trois fois. Voir [[brief]].\n';
+    assert((await A.read(SLUG, C)) === first, 'the note is as it was created');
+    await A.write(SLUG, C, '# Contrat\n\nForfait signé, paiement en quatre fois. Voir [[brief]].\n\nClause ajoutée.\n');
+    await A.write(SLUG, C, '---\nstatut: signé\n---\n# Contrat\n\nForfait signé, paiement en quatre fois. Voir [[brief]].\n\nClause ajoutée.\n');
+    await admin.goto(`${BASE}/b/${SLUG}/${enc(C)}`);
     await mode(admin, 'read');
-    await admin.locator('h1.note-title', { hasText: 'Contrat' }).waitFor();
-    await A.write(SLUG, 'Clients/Boulangerie Martin/contrat.md', '# Contrat\n\nNouvelle version du contrat.\n');
-    await admin.locator('.md', { hasText: 'Nouvelle version du contrat.' }).waitFor();
-    const entries = admin.locator('[data-list=history] a');
-    await eventually(async () => (await entries.count()) >= 2, 'two history entries');
-    await entries.nth(1).click();
-    await admin.waitForURL('**/contrat.md?v=*');
-    await admin.locator('.md', { hasText: 'Forfait signé' }).waitFor();
-    await admin.getByRole('button', { name: T.restore }).click();
-    await admin.waitForURL((u) => !u.search);
-    await admin.locator('.md', { hasText: 'Forfait signé' }).waitFor();
-    assert((await A.read(SLUG, 'Clients/Boulangerie Martin/contrat.md')).includes('Forfait signé'), 'restored on the server');
+    await admin.locator('dl.props .pill', { hasText: 'signé' }).waitFor();
+    // From the right column to the history view.
+    await admin.locator('.info-card [data-action=open-history]').click();
+    await admin.waitForURL('**/contrat.md?history');
+    const items = admin.locator('[data-list=timeline] .tl-item');
+    await eventually(async () => (await items.count()) === 3, 'three versions in the timeline');
+    assert((await items.nth(0).locator('.pill.ok').count()) === 1, 'the newest version is marked as current');
+    assert((await items.nth(2).locator('.pill.neutral').count()) === 1, 'the oldest version is marked as the creation');
+    assert((await admin.locator('[data-list=timeline] .tl-day').count()) >= 1, 'versions are grouped by day');
+    const seqs = await items.evaluateAll((els) => els.map((e) => Number(e.dataset.seq)));
+    // Default: the newest version against the one before — only the front matter was added.
+    await admin.locator('[data-diff=changed]').waitFor();
+    assert((await admin.locator('.diff-part').count()) === 1, 'only the properties changed');
+    assert((await admin.locator('.diff-row.add').allInnerTexts()).join('\n').includes('statut: signé'), 'added front matter lines');
+    assert((await admin.locator('[data-stat=added]').innerText()) === '+3' && (await admin.locator('[data-stat=removed]').innerText()) === '−0', 'counts');
+    // The middle version: word-level highlighting inside the changed line.
+    await items.nth(1).click();
+    await admin.waitForURL(`**/contrat.md?history=${seqs[1]}`);
+    await eventually(async () => (await admin.locator('.diff-row.add .w').allInnerTexts()).includes('quatre'), 'the changed word is highlighted');
+    assert((await admin.locator('.diff-row.del .w').allInnerTexts()).includes('trois'), 'the removed word is highlighted');
+    assert((await admin.locator('[data-stat=added]').innerText()) === '+3' && (await admin.locator('[data-stat=removed]').innerText()) === '−1', 'counts of the second diff');
+    await admin.locator('[data-action=diff-unified]').click();
+    assert((await admin.locator('.diff-pair').count()) === 0, 'unified view');
+    await shot(admin, 'history-unified');
+    await admin.locator('[data-action=diff-split]').click();
+    await admin.locator('.diff.split .diff-pair').first().waitFor();
+    await shot(admin, 'history-split');
+    await admin.locator('[data-action=diff-unified]').click();
+    // Any two versions: the oldest against the newest.
+    await admin.locator('[data-select=to]').selectOption(String(seqs[0]));
+    await admin.locator('[data-select=from]').selectOption(String(seqs[2]));
+    await admin.waitForURL(`**/contrat.md?history=${seqs[0]}&base=${seqs[2]}`);
+    await eventually(async () => (await admin.locator('.diff-part').count()) === 2, 'properties and text both changed');
+    // "Compare with current" from an old version.
+    await items.nth(2).click();
+    await admin.waitForURL(`**/contrat.md?history=${seqs[2]}`);
+    await admin.locator('[data-diff=changed] .diff-row.add', { hasText: 'trois fois' }).waitFor(); // against nothing: all added
+    await admin.locator('[data-action=compare-current]').click();
+    await admin.waitForURL(`**/contrat.md?history=${seqs[0]}&base=${seqs[2]}`);
+    // Restore the first version: confirmation with the diff, then a NEW version.
+    await items.nth(2).click();
+    await admin.locator('[data-action=restore]').click();
+    const dialog = admin.locator('.dialog');
+    await dialog.locator('.diff-row.del', { hasText: 'Clause ajoutée.' }).waitFor();
+    await dialog.locator('[data-action=restore-confirm]').click();
+    await admin.waitForURL((u) => !u.search && u.pathname.endsWith('contrat.md'));
+    await admin.locator('.md', { hasText: 'trois fois' }).waitFor();
+    assert((await A.read(SLUG, C)) === first, 'restored on the server');
+    const history = (await A.get(`/brains/${SLUG}/history/${enc(C)}`)).changes;
+    assert(history.length === 4, 'restoring adds a version, it does not rewrite history: ' + history.length);
+    // From the note menu, and unified view remembered across visits.
+    await admin.locator('.note-tools .icon-btn').last().click();
+    await (await menuItem(admin, M.history)).click();
+    await admin.waitForURL('**/contrat.md?history');
+    await eventually(async () => (await items.count()) === 4, 'four versions now');
+    // A file that is not text: versions, no diff.
+    await admin.goto(`${BASE}/b/${SLUG}/Clients/logo.png?history`);
+    await admin.locator('[data-diff=binary]').waitFor();
+    assert((await admin.locator('[data-list=timeline] .tl-item').count()) === 1, 'one version of the image');
+    // A deleted file: its owner still reads the history; an editor of the folder does not.
+    await A.write(SLUG, 'Clients/ephemere.md', 'Une note de passage.\n');
+    await A.del(`/brains/${SLUG}/files/Clients/ephemere.md`);
+    await admin.goto(`${BASE}/b/${SLUG}/Clients/ephemere.md`);
+    await admin.locator('.empty [data-action=open-history]').click();
+    await admin.locator('[data-list=timeline] .tl-item .pill.danger').waitFor(); // the deletion is shown
+    assert((await admin.locator('[data-list=timeline] .tl-item').count()) === 2, 'creation and deletion');
+    await admin.locator('.diff-row.del', { hasText: 'Une note de passage.' }).waitFor();
+    await guest.goto(`${BASE}/b/${SLUG}/Clients/ephemere.md?history`);
+    await guest.locator('[data-history] .empty').waitFor();
+    assert((await guest.locator('[data-list=timeline]').count()) === 0, 'no history for someone who does not own the folder');
+    await guest.goto(`${BASE}/b/${SLUG}/${enc(BRIEF)}`);
+    await mode(guest, 'read');
   });
 
   let token, callback;
@@ -904,14 +868,18 @@ function listen(handler) {
     pages.splice(pages.indexOf(page), 1);
   });
 
-  await test('mobile: home, folder and note screens (iPhone-sized viewport)', async () => {
-    const ctx = await newContext(browser, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, storageState: await adminCtx.storageState() });
+  await test('mobile: the five screens (iPhone-sized viewport)', async () => {
+    const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
+    const ctx = await newContext(browser, { ...phone, storageState: await adminCtx.storageState() });
     const page = await ctx.newPage();
     watch(page, 'mobile');
     await page.addInitScript((l) => localStorage.setItem('memex.lang', l), LANG);
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    // Home
     await page.goto(`${BASE}/b/${SLUG}`);
     await page.locator('.m-title h1', { hasText: 'Mon agence' }).waitFor();
     assert((await page.locator('.shell').count()) === 0, 'no desktop shell on a phone');
+    assert((await page.locator('meta[name=viewport]').getAttribute('content')).includes('viewport-fit=cover'), 'safe areas are used');
     const tabs = page.locator('.m-tabbar a');
     assert((await tabs.allInnerTexts()).join('|') === [T.home, T.graph, T.more].join('|'), 'bottom tab bar: ' + (await tabs.allInnerTexts()));
     await page.locator('.resume', { hasText: T.resume }).waitFor();
@@ -919,9 +887,14 @@ function listen(handler) {
     await page.getByText(T.folders, { exact: true }).waitFor();
     await page.locator('.ai-line', { hasText: 'Claude' }).waitFor(); // "Claude changed N notes today"
     assert(/\d+ notes?/.test(await page.locator('.folder-sub').innerText()), 'note count');
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no horizontal scrolling');
+    assert(await fits(), 'no horizontal scrolling');
+    // Touch targets are at least 44 px.
+    const small = await page.evaluate(() => [...document.querySelectorAll('.m-tabbar a, .list-row, .m-top .icon-btn, .m-top .avatar-btn')]
+      .filter((e) => e.getBoundingClientRect().height < 44 && e.getBoundingClientRect().height > 0).map((e) => e.className + ':' + e.getBoundingClientRect().height));
+    assert(small.length === 0, 'touch targets under 44 px: ' + small.join(', '));
     await sleep(300);
     await shot(page, 'mobile-home');
+    // Folder
     await page.locator('[data-list=folders] a', { hasText: 'Clients' }).tap();
     await page.waitForURL('**/Clients');
     await page.locator('.segmented').waitFor();
@@ -929,32 +902,113 @@ function listen(handler) {
     await page.locator('[data-list=recent] .excerpt').first().waitFor();
     await sleep(300);
     await shot(page, 'mobile-folder');
+    // Context actions come as a bottom sheet.
+    await page.locator('.m-top .icon-btn').first().tap();
+    const sheet = page.locator('.menu');
+    await sheet.locator('.menu-item', { hasText: M.newNote }).waitFor();
+    await sleep(250);
+    const box = await sheet.boundingBox();
+    assert(Math.abs(box.y + box.height - 844) < 2 && box.width === 390, 'the menu is a full-width bottom sheet: ' + JSON.stringify(box));
+    await page.keyboard.press('Escape');
+    // Note
     await page.locator('[data-list=recent] a', { hasText: 'Brief — Boulangerie Martin' }).first().tap();
     await page.waitForURL('**/brief.md');
+    await mode(page, 'read'); // reading first
     await page.locator('h1.note-title', { hasText: 'Brief' }).waitFor();
     await page.locator('dl.props').waitFor();
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'the note fits the screen');
+    assert(await fits(), 'the note fits the screen');
     await sleep(300);
     await shot(page, 'mobile-note');
-    // Touch: actions are reachable without hover (the "…" menu), and the editor opens.
+    // Backlinks and history in a sheet.
+    await page.locator('[data-action=note-info]').tap();
+    await page.locator('[data-sheet=note-info] [data-list=incoming] a').first().waitFor();
+    await page.locator('[data-sheet=note-info] [data-action=open-history]').waitFor();
+    await sleep(250);
+    await shot(page, 'mobile-note-sheet');
+    await page.keyboard.press('Escape');
+    // The "…" menu, then the editor with its formatting bar.
     await page.locator('.note-tools .icon-btn').last().tap();
     await page.locator('.menu .menu-item', { hasText: M.rename }).waitFor();
     await page.keyboard.press('Escape');
     await mode(page, 'edit');
+    const bar = page.locator('.format-bar');
+    await bar.waitFor();
+    assert((await bar.locator('.format-btn').count()) === 6, 'heading, bold, italic, list, task, link');
+    await page.locator('.cm-content').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('\nmot');
+    await page.keyboard.press('Shift+Control+ArrowLeft');
+    await bar.locator('[data-format=bold]').tap();
+    await eventually(async () => (await page.locator('.cm-content').innerText()).includes('**mot**'), 'bold wraps the selection');
+    await bar.locator('[data-format=task]').tap();
+    await eventually(async () => (await page.locator('.cm-content').innerText()).includes('- [ ] **mot**'), 'task prefix');
+    await sleep(200);
+    await shot(page, 'mobile-editor');
+    // Undo the edit so the note stays as the other tests expect it.
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    await saved(page);
     await mode(page, 'read');
+    // History on a phone.
+    await page.goto(`${BASE}/b/${SLUG}/${enc('Clients/Boulangerie Martin/contrat.md')}?history`);
+    await page.locator('[data-list=timeline] .tl-item').first().waitFor();
+    assert(await fits(), 'the history fits the screen');
+    await shot(page, 'mobile-history');
+    await page.goto(`${BASE}/b/${SLUG}/${enc(BRIEF)}`);
     await page.locator('.m-top a.back').tap();
     await page.waitForURL('**/Boulangerie%20Martin');
+    // Graph: one scrolling legend row, tap selects, the card opens.
     await tabs.nth(1).tap();
     await page.waitForURL('**/graph');
-    await eventually(async () => Number(await page.locator('.graph canvas').getAttribute('data-nodes')) >= 2, 'graph on mobile');
-    await sleep(1500);
+    const canvas = page.locator('.graph canvas');
+    await eventually(async () => Number(await canvas.getAttribute('data-nodes')) >= 2, 'graph on mobile');
+    await eventually(async () => (await canvas.getAttribute('data-settled')) === 'true', 'settled', 20000);
+    const legend = await page.locator('.graph-legend').evaluate((el) => ({ wrap: getComputedStyle(el).flexWrap, overflow: getComputedStyle(el).overflowX, height: el.getBoundingClientRect().height }));
+    assert(legend.wrap === 'nowrap' && legend.overflow === 'auto' && legend.height < 44, 'the legend is one scrolling row: ' + JSON.stringify(legend));
+    const select = await page.locator('.graph-tools .select').boundingBox();
+    assert(select.width > 300, 'the folder filter has room: ' + select.width);
+    const area = await canvas.boundingBox();
+    let hit = false;
+    for (let y = area.y + 130; y < area.y + area.height - 120 && !hit; y += 14) {
+      for (let x = area.x + 16; x < area.x + area.width - 16 && !hit; x += 14) {
+        await page.touchscreen.tap(x, y);
+        hit = (await page.locator('[data-graph-card]').count()) > 0;
+      }
+    }
+    assert(hit, 'a tap selects a note');
+    assert(new URL(page.url()).pathname.endsWith('/graph'), 'a tap does not navigate');
+    await sleep(300);
     await shot(page, 'mobile-graph');
+    await page.locator('[data-action=open-selected]').tap();
+    await page.waitForURL((u) => u.pathname.endsWith('.md'));
+    // More: grouped lists, and the administration section for administrators.
     await tabs.nth(2).tap();
     await page.waitForURL('**/settings/more');
-    await page.locator('.list-row', { hasText: M.signOut }).waitFor();
+    await page.locator('[data-screen=more] .account-card').waitFor();
+    await page.locator('[data-action=sign-out]', { hasText: M.signOut }).waitFor();
+    assert((await page.locator('[data-list=admin] .list-row').count()) === 8, 'every administration screen is listed for an admin');
+    assert((await page.locator('[data-list=brains] .list-row').count()) >= 1, 'brain switcher');
     await shot(page, 'mobile-more');
+    await page.locator('[data-list=admin] a[href="/admin/semantic"]').tap();
+    await page.locator('[data-panel=semantic]').waitFor();
     await ctx.close();
     pages.splice(pages.indexOf(page), 1);
+
+    // Someone who is not an administrator: no administration section at all, and guarded routes.
+    const other = await newContext(browser, { ...phone, storageState: await guestCtx.storageState() });
+    const gp = await other.newPage();
+    watch(gp, 'mobile-guest');
+    await gp.goto(`${BASE}/settings/more`);
+    await gp.locator('[data-screen=more] .account-card').waitFor();
+    assert((await gp.locator('[data-list=admin]').count()) === 0, 'no administration section for a guest');
+    assert((await gp.locator('a[href^="/admin"]').count()) === 0, 'no link to administration screens');
+    await gp.goto(`${BASE}/admin/semantic`);
+    await gp.locator('.page').waitFor();
+    assert((await gp.locator('[data-panel=semantic], [data-table=audit], [data-table=members]').count()) === 0, 'admin routes are guarded');
+    await other.close();
+    pages.splice(pages.indexOf(gp), 1);
   });
 
   await test('sign out, forgot password, and no console errors', async () => {
@@ -972,8 +1026,5 @@ function listen(handler) {
   });
 
   await browser.close();
-  const passed = results.filter((r) => r.status === 'passed').length;
-  const bad = results.filter((r) => r.status !== 'passed');
-  console.log(`\n${LANG}: ${passed}/${results.length} passed` + (bad.length ? ` — ${bad.map((r) => `${r.name} [${r.status}]`).join('; ')}` : ''));
-  process.exit(bad.length ? 1 : 0);
+  process.exit(finish());
 })().catch((e) => { console.error(e); process.exit(1); });

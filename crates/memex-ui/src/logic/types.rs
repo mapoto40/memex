@@ -64,6 +64,12 @@ pub struct Status {
     pub public_url: String,
     #[serde(default)]
     pub languages: Vec<Language>,
+    /// Served by the desktop or mobile app from a local instance.
+    #[serde(default)]
+    pub desktop: bool,
+    /// Desktop only: the local instance is linked to a server.
+    #[serde(default)]
+    pub connected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -247,12 +253,78 @@ pub struct SearchHit {
     pub title: String,
     #[serde(default)]
     pub snippet: String,
+    /// `keyword`, `semantic` or `both`; absent on servers without semantic search.
+    #[serde(default, rename = "match")]
+    pub match_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
 pub struct SearchHits {
     #[serde(default)]
     pub hits: Vec<SearchHit>,
+    /// The mode the server used; absent on servers without semantic search.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub semantic_available: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct SemanticModel {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub dimensions: u32,
+    #[serde(default)]
+    pub size_bytes: i64,
+    #[serde(default)]
+    pub license: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct SemanticInstall {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub progress: Option<f64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct SemanticIndex {
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub notes_indexed: u64,
+    #[serde(default)]
+    pub notes_total: u64,
+    #[serde(default)]
+    pub chunks: u64,
+}
+
+/// `GET /admin/semantic`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct SemanticStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub model: Option<SemanticModel>,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub install: SemanticInstall,
+    #[serde(default)]
+    pub index: SemanticIndex,
+}
+
+impl SemanticStatus {
+    /// Something is in progress: keep polling.
+    pub fn busy(&self) -> bool {
+        matches!(self.install.state.as_str(), "downloading" | "verifying") || self.index.state == "indexing"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -645,6 +717,10 @@ pub enum ServerEvent {
         url: String,
     },
     Resync,
+    /// Desktop app only: the state of the sync with the server changed.
+    SyncState {
+        sync: super::desktop::SyncState,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -688,6 +764,46 @@ mod tests {
             serde_json::from_str::<ServerEvent>(r#"{"type":"new_thing","x":1}"#).unwrap(),
             ServerEvent::Unknown
         );
+    }
+
+    #[test]
+    fn optional_capabilities_default_to_absent() {
+        // A plain web server: no desktop fields, keyword-only search.
+        let s: Status = serde_json::from_str(r#"{"version":"0.1.0","setup_required":false}"#).unwrap();
+        assert!(!s.desktop && !s.connected);
+        let h: SearchHits =
+            serde_json::from_str(r#"{"hits":[{"path":"a.md","title":"A","snippet":"x","score":1.0}]}"#)
+                .unwrap();
+        assert_eq!((h.mode, h.semantic_available, h.hits[0].match_kind.clone()), (None, None, None));
+        let h: SearchHits = serde_json::from_str(
+            r#"{"hits":[{"path":"a.md","title":"A","snippet":"x","score":0.4,"match":"semantic"}],"mode":"hybrid","semantic_available":true}"#,
+        )
+        .unwrap();
+        assert_eq!(h.hits[0].match_kind.as_deref(), Some("semantic"));
+        assert_eq!(h.semantic_available, Some(true));
+        let s: Status = serde_json::from_str(r#"{"desktop":true,"connected":false}"#).unwrap();
+        assert!(s.desktop && !s.connected);
+        let e: ServerEvent = serde_json::from_str(
+            r#"{"type":"sync_state","sync":{"status":"offline","last_sync":null,"error":null,"brains":[]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(e, ServerEvent::SyncState { sync } if sync.is_offline()));
+    }
+
+    #[test]
+    fn semantic_status() {
+        let s: SemanticStatus = serde_json::from_str(
+            r#"{"enabled":true,"model":{"id":"m","name":"Model","dimensions":384,"size_bytes":120000000,"license":"MIT"},"installed":false,
+               "install":{"state":"downloading","progress":0.42,"error":null},"index":{"state":"idle","notes_indexed":0,"notes_total":10,"chunks":0}}"#,
+        )
+        .unwrap();
+        assert!(s.busy());
+        assert_eq!(s.install.progress, Some(0.42));
+        let s: SemanticStatus =
+            serde_json::from_str(r#"{"enabled":false,"model":null,"installed":false}"#).unwrap();
+        assert!(!s.busy() && s.model.is_none());
+        let s: SemanticStatus = serde_json::from_str(r#"{"enabled":true,"installed":true,"index":{"state":"indexing","notes_indexed":3,"notes_total":9,"chunks":20}}"#).unwrap();
+        assert!(s.busy());
     }
 
     #[test]

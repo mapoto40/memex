@@ -187,6 +187,25 @@ fn handle(state: AppState, event: ServerEvent) {
                 );
             }
         }
+        ServerEvent::SyncState { sync } => {
+            let was_syncing = state
+                .desktop
+                .with_untracked(|d| d.as_ref().map(|d| d.sync.status == "syncing").unwrap_or(false));
+            let finished = was_syncing && sync.status != "syncing";
+            let offline = sync.is_offline();
+            state.desktop.update(|d| {
+                if let Some(d) = d {
+                    d.sync.apply(sync);
+                }
+            });
+            if !offline && state.needs_connection.get_untracked() {
+                state.needs_connection.set(false);
+            }
+            // A finished sync may have brought brains or files we have not been told about.
+            if finished {
+                resync(state);
+            }
+        }
         ServerEvent::Unknown => {}
     }
 }

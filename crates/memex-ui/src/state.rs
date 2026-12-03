@@ -2,7 +2,9 @@
 
 use crate::api::{self, ApiError};
 use crate::i18n;
+use crate::logic::desktop::DesktopState;
 use crate::logic::paths;
+use crate::logic::search::Mode as SearchMode;
 use crate::logic::tree;
 use crate::logic::types::*;
 use crate::util;
@@ -118,6 +120,15 @@ pub struct AppState {
     pub route: RwSignal<(String, String)>,
     /// Bumped when the list of connected AIs may have changed.
     pub auth_rev: RwSignal<u32>,
+    /// Desktop app: state of the local instance (`None` on a plain server).
+    pub desktop: RwSignal<Option<DesktopState>>,
+    /// Desktop app: a screen asked the server for something while offline.
+    pub needs_connection: RwSignal<bool>,
+    /// Whether the server offers semantic search (unknown until a search answered).
+    pub semantic: RwSignal<Option<bool>>,
+    pub search_mode: RwSignal<SearchMode>,
+    /// Desktop app: the sync panel is open.
+    pub sync_open: RwSignal<bool>,
 }
 
 type Navigate = Rc<dyn Fn(&str, bool)>;
@@ -130,6 +141,7 @@ thread_local! {
 }
 
 const K_THEME: &str = "memex.theme";
+const K_SEARCH_MODE: &str = "memex.search.mode";
 const K_BRAIN: &str = "memex.brain";
 const K_EDIT: &str = "memex.edit";
 const K_RIGHT: &str = "memex.right";
@@ -186,6 +198,11 @@ pub fn init() -> AppState {
         last_note: RwSignal::new(String::new()),
         route: RwSignal::new((util::location_path(), util::location_search())),
         auth_rev: RwSignal::new(0),
+        desktop: RwSignal::new(None),
+        needs_connection: RwSignal::new(false),
+        semantic: RwSignal::new(None),
+        search_mode: RwSignal::new(SearchMode::parse(&util::store_get(K_SEARCH_MODE).unwrap_or_default())),
+        sync_open: RwSignal::new(false),
     };
     APP.with(|a| a.set(Some(state)));
     apply_theme(theme);
@@ -276,9 +293,47 @@ impl AppState {
 
     pub async fn load_status(&self) {
         if let Ok(status) = api::get::<Status>("/status").await {
+            let desktop = status.desktop;
             self.public_url.set(status.public_url.clone());
             self.status.set(Some(status));
+            if desktop {
+                self.load_desktop().await;
+            }
         }
+    }
+
+    /// Desktop app: reads the state of the local instance. A plain server
+    /// answers 404, which simply leaves the desktop features off.
+    pub async fn load_desktop(&self) {
+        if let Ok(state) = api::get::<DesktopState>("/desktop/state").await {
+            self.set_desktop(state);
+        }
+    }
+
+    pub fn set_desktop(&self, desktop: DesktopState) {
+        let connected = desktop.connected;
+        self.status.update(|s| {
+            if let Some(s) = s {
+                s.connected = connected;
+            }
+        });
+        if !desktop.sync.is_offline() {
+            self.needs_connection.set(false);
+        }
+        self.desktop.set(Some(desktop));
+    }
+
+    pub fn is_desktop(&self) -> bool {
+        self.status.with(|s| s.as_ref().map(|s| s.desktop).unwrap_or(false))
+    }
+
+    pub fn is_desktop_untracked(&self) -> bool {
+        self.status.with_untracked(|s| s.as_ref().map(|s| s.desktop).unwrap_or(false))
+    }
+
+    pub fn set_search_mode(&self, mode: SearchMode) {
+        self.search_mode.set(mode);
+        util::store_set(K_SEARCH_MODE, mode.as_str());
     }
 
     pub async fn load_brains(&self) {
@@ -618,6 +673,14 @@ impl AppState {
 
     /// Shows an API error (a lost session is handled by the redirect to login).
     pub fn error(&self, e: &ApiError) {
+        // Desktop app, offline: screens that need the server show one inline
+        // notice instead of a toast per failed request.
+        if e.status == 503 && e.code == "error-network" && self.is_desktop_untracked() {
+            if !self.needs_connection.get_untracked() {
+                self.needs_connection.set(true);
+            }
+            return;
+        }
         if !e.is_unauthorized() {
             self.error_text(e.text());
         }

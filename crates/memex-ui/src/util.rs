@@ -176,3 +176,38 @@ pub fn is_mac() -> bool {
         .map(|p| p.starts_with("Mac") || p.starts_with("iP"))
         .unwrap_or(false)
 }
+
+/// Calls a command of the desktop/mobile shell, when the page runs inside it.
+/// Returns `None` in a plain browser.
+pub fn shell_invoke(command: &str, args: &JsValue) -> Option<js_sys::Promise> {
+    let window = window()?;
+    let tauri =
+        js_sys::Reflect::get(&window, &JsValue::from_str("__TAURI__")).ok().filter(|v| v.is_object())?;
+    let core = js_sys::Reflect::get(&tauri, &JsValue::from_str("core")).ok().filter(|v| v.is_object())?;
+    let invoke = js_sys::Reflect::get(&core, &JsValue::from_str("invoke"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    invoke.call2(&core, &JsValue::from_str(command), args).ok()?.dyn_into::<js_sys::Promise>().ok()
+}
+
+/// True inside the desktop/mobile shell.
+pub fn in_shell() -> bool {
+    window()
+        .and_then(|w| js_sys::Reflect::get(&w, &JsValue::from_str("__TAURI__")).ok())
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+}
+
+/// Opens a URL outside the app: through the shell when there is one (the
+/// app window must never navigate away), else in a new tab.
+pub fn open_external(url: &str) {
+    let args = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&args, &JsValue::from_str("url"), &JsValue::from_str(url));
+    if shell_invoke("open_external", &args).is_some() {
+        return;
+    }
+    if let Some(w) = window() {
+        let _ = w.open_with_url_and_target_and_features(url, "_blank", "noopener");
+    }
+}

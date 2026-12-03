@@ -43,11 +43,14 @@ browser refresh is enough. `dist/` is build output and is not committed.
 crates/memex-ui/
   src/logic/      pure logic, unit-tested natively: Markdown rendering and sanitization,
                   wiki-link resolution, front matter, tree, fuzzy matching, relative times,
-                  path encoding, graph layout, API types
+                  path encoding, graph layout, text diff, search modes, desktop sync state,
+                  API types
   src/api.rs      REST client (docs/api.md)        src/state.rs     global signals
   src/realtime.rs WebSocket + polling fallback     src/i18n.rs      reactive translations
-  src/app.rs      routing, session gate            src/components/  explorer, editor, palette…
-  src/pages/      shell, note, folder, graph, search, settings, admin, auth, consent
+  src/app.rs      routing, session gate            src/components/  explorer, editor, palette,
+                                                                    diff view, sync panel…
+  src/pages/      shell, note, history, folder, graph, search, settings, admin, semantic,
+                  auth, consent, connect (desktop onboarding)
   static/         index.html, app.css (design tokens as CSS variables), icons, editor.js
   editor/         the CodeMirror 6 bundle (JavaScript sources)
   e2e/            Playwright end-to-end tests
@@ -106,15 +109,47 @@ crates/memex-ui/e2e/run.sh                       # end-to-end, English then Fren
 ```
 
 `e2e/run.sh` builds the UI and the server, starts a fresh server on a free port with a
-temporary data directory for each language, reads the setup key from its log, runs
-`e2e/suite.js` headless (Playwright + Chromium, which must be installed) and stops the server.
+temporary data directory for each language, reads the setup key from its log, runs the suites
+headless (Playwright + Chromium, which must be installed) and stops the server.
 `LANGS=fr`, `SKIP_BUILD=1` and `PROFILE=debug` shorten the loop while developing. Screenshots
 of the main screens are written to `e2e/screenshots/` (desktop 1440×900 and phone, both
 languages).
+
+Three suites run in turn, sharing `e2e/lib.js`:
+
+- `suite.js` — the web UI against the real server;
+- `desktop.js` — the desktop mode. The local instance of the desktop app is played by
+  `desktop-double.js`, a test double that answers `/api/v1/desktop/*` and proxies everything
+  else to the test server. Set `DESKTOP_BASE=http://127.0.0.1:<port>` to run against a real
+  local instance instead (the steps that force sync states are then skipped);
+- `semantic.js` — hybrid search. The screens are first exercised against canned answers that
+  follow the API contract, then against the real server when it reports semantic search;
+  otherwise that part prints `skipped: backend not available`.
+
+## Optional capabilities
+
+The same build serves three situations and discovers which one it is in:
+
+- **Desktop and mobile app.** `GET /api/v1/status` carries `desktop: true`; the UI then reads
+  `/api/v1/desktop/state`, shows the onboarding (`/connect`) until the device is linked to a
+  server, the sync status in the footer, the conflict resolution and *Settings → This device*.
+  On a plain server none of this exists. Inside the shell (`window.__TAURI__`), links that
+  leave the app and the update check go through the shell's commands.
+- **Semantic search.** The mode switch (hybrid / exact words / by meaning) appears once a
+  search answer says `semantic_available: true`; no `mode` parameter is sent before that.
+- **Phones.** Below 720 px the layout switches to Home / Graph / More with bottom sheets,
+  safe-area padding, pull-to-refresh and a formatting bar above the keyboard.
+
+## History and diff
+
+The history view (`?history` on a file URL) compares any two versions. The diff is computed in
+the browser (`src/logic/diff.rs`: Myers line diff, word-level detail inside changed lines, the
+front matter compared apart). Restoring writes the old content as a new version.
 
 ## Screens
 
 | | |
 |---|---|
-| ![Consent screen](screenshots/consent.png) | ![Command palette](screenshots/palette.png) |
-| ![Graph](screenshots/graph.png) | ![Phone: home](screenshots/mobile-home.png) |
+| ![History and diff](screenshots/history.png) | ![Search modes](screenshots/search.png) |
+| ![Graph](screenshots/graph.png) | ![Desktop onboarding](screenshots/connect.png) |
+| ![Conflict resolution](screenshots/conflict.png) | ![Phone: home](screenshots/mobile-home.png) ![Phone: note](screenshots/mobile-note.png) |

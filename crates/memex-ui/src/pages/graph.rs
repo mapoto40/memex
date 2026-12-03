@@ -295,7 +295,23 @@ impl View {
                 }
             }
         }
-        let placed = place_labels(candidates, 260);
+        // Labels also keep clear of the other nodes, once those are big enough to matter.
+        let mut obstacles: Vec<LabelBox> = Vec::new();
+        for i in 0..n {
+            let r = self.radius(i) * self.scale;
+            if r >= 2.5 && visible(i) {
+                let (sx, sy) = (self.sim.x[i] * self.scale + self.tx, self.sim.y[i] * self.scale + self.ty);
+                obstacles.push(LabelBox {
+                    node: i,
+                    x: sx - r,
+                    y: sy - r,
+                    w: 2.0 * r,
+                    h: 2.0 * r,
+                    priority: 0.0,
+                });
+            }
+        }
+        let placed = place_labels(candidates, &obstacles, 260);
         ctx.set_font(LABEL_FONT);
         ctx.set_text_align("center");
         ctx.set_text_baseline("top");
@@ -342,6 +358,7 @@ pub fn GraphView() -> impl IntoView {
     let hovering = RwSignal::new(None::<String>);
     let shown = RwSignal::new((0usize, 0usize));
     let settled = RwSignal::new(false);
+    let selected = RwSignal::new(None::<(String, String)>);
 
     Effect::new(move |_| {
         let slug = state.slug.get();
@@ -737,10 +754,34 @@ pub fn GraphView() -> impl IntoView {
                 v.last = (p.1, p.2);
             }
         });
-        if let Some(path) = open {
-            state.go(&path);
-        } else {
-            kick();
+        match open {
+            // A tap on a phone selects (there is no hover to preview with); the card below opens.
+            Some(path) if state.mobile.get_untracked() => {
+                let mut title = String::new();
+                view_state.update_value(|v| {
+                    if let Some(v) = v {
+                        let index = v.nodes.iter().position(|n| n.path == path);
+                        title = index.map(|i| v.nodes[i].title.clone()).unwrap_or_default();
+                        v.hover = index;
+                    }
+                });
+                hovering.set(Some(path.clone()));
+                selected.set(Some((path, title)));
+                kick();
+            }
+            Some(path) => state.go(&path),
+            None => {
+                if selected.get_untracked().is_some() {
+                    view_state.update_value(|v| {
+                        if let Some(v) = v {
+                            v.hover = None;
+                        }
+                    });
+                    hovering.set(None);
+                    selected.set(None);
+                }
+                kick();
+            }
         }
     };
 
@@ -819,6 +860,10 @@ pub fn GraphView() -> impl IntoView {
                 on:pointerup=pointer_up
                 on:pointercancel=pointer_up
                 on:pointerleave=move |_| {
+                    // A node selected by a tap stays highlighted.
+                    if selected.get_untracked().is_some() {
+                        return;
+                    }
                     let mut changed = false;
                     view_state.update_value(|v| {
                         if let Some(v) = v {
@@ -865,6 +910,18 @@ pub fn GraphView() -> impl IntoView {
                     <p class="empty-hint">{tr("ui-graph-empty-hint")}</p>
                 </div>
             </Show>
+            {move || selected.get().map(|(path, title)| {
+                let href = url_for(&state.slug.get_untracked(), &path);
+                view! {
+                    <div class="graph-card card" data-graph-card role="status">
+                        <span class="grow names">
+                            <strong>{title}</strong>
+                            <small>{paths::parent(&path).to_string()}</small>
+                        </span>
+                        <a class="btn primary" href=href data-action="open-selected">{tr("ui-open")}</a>
+                    </div>
+                }
+            })}
             <div class="graph-legend" role="group" aria-label=tr("ui-graph-legend")>
                 {move || {
                     let is_dark = dark();

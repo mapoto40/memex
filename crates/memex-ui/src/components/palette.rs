@@ -4,6 +4,7 @@ use crate::api;
 use crate::components::explorer::{can_write_somewhere, default_dir};
 use crate::components::icons::icon;
 use crate::components::info::icon_for_path;
+use crate::components::searchmode::{note_capability, search_path, ModeSwitch};
 use crate::i18n::{self, t, ta, tr};
 use crate::logic::fuzzy;
 use crate::logic::paths;
@@ -60,6 +61,13 @@ fn commands(state: AppState) -> Vec<Item> {
             let dir = default_dir(state, &active);
             out.push(command("note", t("ui-new-note"), Action::Modal(Modal::NewNote { dir: dir.clone() })));
             out.push(command("folder", t("ui-new-folder"), Action::Modal(Modal::NewFolder { dir })));
+        }
+        if state.entry_untracked(&active).map(|e| !e.is_dir).unwrap_or(false) {
+            out.push(command(
+                "history",
+                t("ui-history-open"),
+                Action::Go(crate::pages::history::history_url(&slug, &active, None, None)),
+            ));
         }
         out.push(command("graph", t("ui-open-graph"), Action::Go(format!("{}/graph", url_for(&slug, "")))));
         out.push(command("search", t("ui-open-search"), Action::Go("/search".into())));
@@ -156,6 +164,7 @@ pub fn Palette() -> impl IntoView {
     // Full-text search, debounced.
     Effect::new(move |_| {
         let q = query.get();
+        state.search_mode.track();
         util::clear_timeout(timer.get_value());
         let text = q.trim().to_string();
         if text.chars().count() < 2 || text.starts_with('>') {
@@ -168,12 +177,10 @@ pub fn Palette() -> impl IntoView {
             move || {
                 let slug = state.slug.get_untracked();
                 spawn_local(async move {
-                    let url = format!(
-                        "/brains/{}/search?q={}&limit=8",
-                        paths::encode_segment(&slug),
-                        util::encode_query(&text)
-                    );
-                    let res = api::get::<SearchHits>(&url).await;
+                    let res = api::get::<SearchHits>(&search_path(&slug, &text, 8)).await;
+                    if let Ok(h) = &res {
+                        note_capability(h);
+                    }
                     if query.try_get_untracked().map(|q| q.trim() == text).unwrap_or(false) {
                         hits.set(res.map(|h| h.hits).unwrap_or_default());
                         searching.set(false);
@@ -242,7 +249,11 @@ pub fn Palette() -> impl IntoView {
                         h.title.clone()
                     },
                     marks: Vec::new(),
-                    detail: paths::parent(&h.path).to_string(),
+                    detail: if crate::logic::search::by_meaning_only(h.match_kind.as_deref()) {
+                        format!("{} · {}", t("ui-search-by-meaning"), paths::parent(&h.path))
+                    } else {
+                        paths::parent(&h.path).to_string()
+                    },
                     snippet: Some(h.snippet.clone()),
                     action: Action::Go(url_for(&slug, &h.path)),
                 });
@@ -392,6 +403,7 @@ pub fn Palette() -> impl IntoView {
                         <p class="info-empty" style="padding:6px 10px">{tr("ui-searching")}</p>
                     </Show>
                 </div>
+                <div class="palette-modes"><ModeSwitch /></div>
                 <div class="palette-foot" aria-hidden="true">
                     <span><kbd>"↑↓"</kbd> " " {tr("ui-palette-navigate")}</span>
                     <span><kbd>"↵"</kbd> " " {tr("ui-palette-open")}</span>

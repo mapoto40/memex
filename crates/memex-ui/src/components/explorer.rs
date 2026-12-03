@@ -403,13 +403,20 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
                 </Show>
             </div>
             <footer class="explorer-foot">
-                <div class="sync" role="status">
-                    <span class="dot" class:ok=move || state.online.get() class:off=move || !state.online.get()></span>
-                    <span>
-                        {move || if state.online.get() { t("ui-synced") } else { t("ui-offline") }} " · v"
-                        {move || state.seq.get()}
-                    </span>
-                </div>
+                <Show
+                    when=move || state.desktop.with(|d| d.as_ref().map(|d| d.connected).unwrap_or(false))
+                    fallback=move || view! {
+                        <div class="sync" role="status">
+                            <span class="dot" class:ok=move || state.online.get() class:off=move || !state.online.get()></span>
+                            <span>
+                                {move || if state.online.get() { t("ui-synced") } else { t("ui-offline") }} " · v"
+                                {move || state.seq.get()}
+                            </span>
+                        </div>
+                    }
+                >
+                    <crate::components::sync::SyncButton on_click=Callback::new(move |_| state.sync_open.set(true)) />
+                </Show>
                 <div class="host mono" title=move || state.public_url.get()>{host}</div>
             </footer>
             <div
@@ -515,6 +522,9 @@ pub fn TreeMenu() -> impl IntoView {
             }></div>
             <div class="menu" role="menu" aria-label=move || if is_root { t("ui-files") } else { ta("ui-actions-for", &[("name", paths::file_name(&p.get_value()))]) } style=format!("left:{x}px;top:{y}px")>
                 {(!is_root).then(|| item("file", "ui-open", false, Box::new(move || state.go(&p.get_value()))))}
+                {(!menu.is_dir).then(|| item("history", "ui-history", false, Box::new(move || {
+                    nav(&crate::pages::history::history_url(&state.slug.get_untracked(), &p.get_value(), None, None));
+                })))}
                 {(menu.is_dir && write).then(|| {
                     view! {
                         {item("note", "ui-new-note", false, modal(Modal::NewNote { dir: path.clone() }))}

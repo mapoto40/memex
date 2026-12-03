@@ -206,6 +206,9 @@ pub fn render(body: &str, ctx: &RenderCtx) -> String {
     let mut closers: Vec<&'static str> = Vec::new();
     // While inside an image: (is wiki, destination, collected alt text, nesting depth).
     let mut pending_image: Option<(bool, String, String, usize)> = None;
+    // While inside a heading: (index of its start event, text so far).
+    let mut heading: Option<(usize, String)> = None;
+    let mut slugs = Slugs::default();
 
     for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
         if let Some((wiki, dest, alt, depth)) = pending_image.as_mut() {
@@ -223,7 +226,27 @@ pub fn render(body: &str, ctx: &RenderCtx) -> String {
             }
             continue;
         }
+        if let Some((_, text)) = heading.as_mut() {
+            match &event {
+                Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => text.push_str(t),
+                Event::SoftBreak | Event::HardBreak => text.push(' '),
+                _ => {}
+            }
+        }
         match event {
+            Event::Start(Tag::Heading { level, classes, attrs, .. }) => {
+                heading = Some((events.len(), String::new()));
+                events.push(Event::Start(Tag::Heading { level, id: None, classes, attrs }));
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                // Headings get a stable id so `[[note#heading]]` can scroll to them.
+                if let Some((start, text)) = heading.take() {
+                    if let Some(Event::Start(Tag::Heading { id, .. })) = events.get_mut(start) {
+                        *id = Some(CowStr::from(slugs.next(&text)));
+                    }
+                }
+                events.push(Event::End(TagEnd::Heading(level)));
+            }
             // Raw HTML is shown, never interpreted.
             Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
             Event::Start(Tag::HtmlBlock) => events.push(Event::Start(Tag::Paragraph)),
@@ -262,6 +285,53 @@ pub fn render(body: &str, ctx: &RenderCtx) -> String {
     let mut out = String::with_capacity(body.len() * 3 / 2);
     html::push_html(&mut out, events.into_iter());
     out
+}
+
+/// Prefix of heading ids: note content must not be able to claim an id the
+/// app itself uses.
+pub const HEADING_PREFIX: &str = "h-";
+
+/// Slug of a heading: lowercase, letters and digits kept (any script),
+/// everything else collapsed to single hyphens.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.trim().chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "section".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Id of the heading with this text (`[[note#Heading text]]`), ignoring duplicates.
+pub fn heading_id(text: &str) -> String {
+    format!("{HEADING_PREFIX}{}", slug(text))
+}
+
+/// Hands out heading ids, numbering repeated headings (`h-plan`, `h-plan-2`).
+#[derive(Default)]
+pub struct Slugs {
+    seen: std::collections::HashMap<String, usize>,
+}
+
+impl Slugs {
+    pub fn next(&mut self, text: &str) -> String {
+        let base = heading_id(text);
+        let count = self.seen.entry(base.clone()).or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            base
+        } else {
+            format!("{base}-{count}")
+        }
+    }
 }
 
 /// Toggles the task marker (`[ ]` / `[x]`) located at byte `offset` of `source`.
@@ -541,6 +611,25 @@ mod tests {
         let res = resolver();
         let ctx = RenderCtx { brain: "b", note_path: "a.md", resolver: &res, offset: 0, editable: false };
         assert!(render("- [ ] x", &ctx).contains(" disabled>"));
+    }
+
+    #[test]
+    fn headings_get_stable_ids() {
+        assert_eq!(slug("Livrables"), "livrables");
+        assert_eq!(slug("  Plan d'action — 2025 !  "), "plan-d-action-2025");
+        assert_eq!(slug("Équipe & Idées"), "équipe-idées");
+        assert_eq!(slug("日本語 の 見出し"), "日本語-の-見出し");
+        assert_eq!(slug("!!!"), "section");
+        assert_eq!(slug(""), "section");
+        assert_eq!(heading_id("Plan B"), "h-plan-b");
+        let html = r("## Plan\n\ntext\n\n### Plan\n\n## `Code` et *style*\n\n## <b>x</b> \"q\"\n");
+        assert!(html.contains("<h2 id=\"h-plan\">Plan</h2>"), "{html}");
+        assert!(html.contains("<h3 id=\"h-plan-2\">Plan</h3>"), "{html}");
+        assert!(html.contains("<h2 id=\"h-code-et-style\">"), "{html}");
+        // Ids are built from letters and digits only: nothing to escape or to break out with.
+        assert!(html.contains("<h2 id=\"h-b-x-b-q\">"), "{html}");
+        let mut slugs = Slugs::default();
+        assert_eq!([slugs.next("A"), slugs.next("a"), slugs.next("A!")], ["h-a", "h-a-2", "h-a-3"]);
     }
 
     #[test]

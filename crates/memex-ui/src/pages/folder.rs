@@ -376,6 +376,7 @@ pub fn FolderView(dir: String) -> impl IntoView {
                 {if is_root {
                     view! {
                         <div class="m-top" style="padding-left:0;padding-right:0">
+                            <span class="m-top-title">{title}</span>
                             <Logo size=26 mono=true />
                             <span class="grow"></span>
                             <Show when=move || level.get().can_write()>
@@ -399,6 +400,7 @@ pub fn FolderView(dir: String) -> impl IntoView {
                 } else {
                     view! {
                         <div class="m-top" style="padding-left:0;padding-right:0">
+                            <span class="m-top-title">{title}</span>
                             <a class="back grow" href=parent_href.clone()>
                                 {icon("chevron-left")}
                                 <span>{parent_label}</span>

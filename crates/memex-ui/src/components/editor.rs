@@ -36,6 +36,8 @@ extern "C" {
     #[wasm_bindgen(method, js_name = setNotes)]
     fn set_notes(this: &EditorHandle, notes: &JsValue);
     #[wasm_bindgen(method)]
+    fn exec(this: &EditorHandle, command: &str);
+    #[wasm_bindgen(method)]
     fn focus(this: &EditorHandle);
     #[wasm_bindgen(method)]
     fn destroy(this: &EditorHandle);
@@ -208,6 +210,43 @@ pub fn Editor(
             }
         >
             <div class="editor-host" node_ref=host></div>
+            // Phones have no keyboard shortcuts: the common marks sit above the keyboard.
+            <Show when=move || state.mobile.get() && ready.get()>
+                <div class="format-bar" role="toolbar" aria-label=crate::i18n::tr("ui-format")>
+                    {[
+                        ("heading", "ui-format-heading", "H"),
+                        ("bold", "ui-format-bold", "B"),
+                        ("italic", "ui-format-italic", "I"),
+                        ("list", "ui-format-list", "•"),
+                        ("task", "ui-format-task", "☐"),
+                        ("link", "ui-format-link", "[[ ]]"),
+                    ]
+                        .into_iter()
+                        .map(|(command, label, glyph)| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="format-btn"
+                                    data-format=command
+                                    aria-label=crate::i18n::tr(label)
+                                    title=crate::i18n::tr(label)
+                                    // Keep the focus (and the keyboard) in the editor.
+                                    on:pointerdown=move |e| e.prevent_default()
+                                    on:click=move |_| {
+                                        live.with_value(|l| {
+                                            if let Some(l) = l {
+                                                l.handle.exec(command);
+                                            }
+                                        });
+                                    }
+                                >
+                                    {glyph}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </Show>
         </Show>
     }
 }

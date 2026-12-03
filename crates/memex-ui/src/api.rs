@@ -195,6 +195,14 @@ pub async fn read_text(brain: &str, path: &str, seq: Option<i64>) -> Result<Load
     Ok(Loaded { text, hash })
 }
 
+/// Raw bytes of a file version (to restore a file that is not text).
+pub async fn read_bytes(brain: &str, path: &str, seq: i64) -> Result<JsValue, ApiError> {
+    let u = format!("{}?seq={seq}", file_url(brain, path));
+    let res = check(Request::get(&u).cache(web_sys::RequestCache::NoStore).send().await).await?;
+    let bytes = res.binary().await.map_err(|_| ApiError::network())?;
+    Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
+}
+
 /// Writes a file. `query` is e.g. `mode=merge&base=<hash>`.
 pub async fn write(brain: &str, path: &str, body: JsValue, query: &str) -> Result<WriteResult, ApiError> {
     let mut u = file_url(brain, path);

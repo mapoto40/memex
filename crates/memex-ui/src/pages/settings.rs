@@ -32,11 +32,13 @@ pub fn save_locale(code: &str) {
     });
 }
 
-const TABS: [(&str, &str, &str); 4] = [
+const TABS: [(&str, &str, &str); 5] = [
     ("profile", "ui-settings-profile", "user"),
     ("notifications", "ui-settings-notifications", "bell"),
     ("connected", "ui-connected-ais", "sparkle"),
     ("appearance", "ui-settings-appearance", "palette"),
+    // Desktop and mobile app only.
+    ("device", "ui-settings-device", "device"),
 ];
 
 #[component]
@@ -50,6 +52,7 @@ pub fn Settings(tab: String) -> impl IntoView {
         "notifications" => view! { <Notifications /> }.into_any(),
         "connected" => view! { <Connected /> }.into_any(),
         "appearance" => view! { <Appearance /> }.into_any(),
+        "device" if state.is_desktop_untracked() => view! { <Device /> }.into_any(),
         _ => view! { <Profile /> }.into_any(),
     };
     view! {
@@ -60,8 +63,9 @@ pub fn Settings(tab: String) -> impl IntoView {
                 </div>
             </Show>
             <div class="page-head"><h1>{tr("ui-settings")}</h1></div>
+            <crate::components::ui::NeedsConnection />
             <nav class="subnav" aria-label=tr("ui-settings")>
-                {TABS.iter().map(|(id, label, ico)| {
+                {TABS.iter().filter(|t| t.0 != "device" || state.is_desktop_untracked()).map(|(id, label, ico)| {
                     let active = current == *id || (*id == "profile" && !TABS.iter().any(|t| t.0 == current));
                     view! {
                         <a href=format!("/settings/{id}") class:active=active aria-current=active.then_some("page")>
@@ -76,7 +80,7 @@ pub fn Settings(tab: String) -> impl IntoView {
     .into_any()
 }
 
-/// The mobile "More" tab: everything that is not Home or Graph.
+/// The mobile "More" tab: everything that is not Home or Graph, in grouped lists.
 #[component]
 fn More() -> impl IntoView {
     let state = app();
@@ -84,56 +88,239 @@ fn More() -> impl IntoView {
     let row = |href: String, ico: &'static str, label: &'static str| {
         view! {
             <a class="list-row" href=href>
-                <span class="folder-ico" style="color:var(--muted)">{icon(ico)}</span>
-                <span class="title" style="font-weight:500">{tr(label)}</span>
+                <span class="row-ico">{icon(ico)}</span>
+                <span class="title">{tr(label)}</span>
                 <span class="meta">{icon("chevron-right")}</span>
             </a>
         }
     };
     view! {
-        <section class="folder">
-            <div class="m-top" style="padding-left:0;padding-right:0"></div>
+        <section class="folder more" data-screen="more">
+            <div class="m-top"><span class="m-top-title">{tr("ui-more")}</span></div>
             <div class="folder-title"><h1>{tr("ui-more")}</h1></div>
-            <p class="folder-sub">
-                {move || state.me().map(|m| format!("{} · {}", m.user.name, m.user.email)).unwrap_or_default()}
-            </p>
-            <div class="list">
+            <a class="account-card" href="/settings/profile">
+                {move || view! { <crate::components::ui::Avatar name=state.me().map(|m| m.user.name).unwrap_or_default() /> }}
+                <span class="grow names">
+                    <strong>{move || state.me().map(|m| m.user.name).unwrap_or_default()}</strong>
+                    <small>{move || state.me().map(|m| m.user.email).unwrap_or_default()}</small>
+                </span>
+                {icon("chevron-right")}
+            </a>
+            <h2 class="section-label">{tr("ui-brains")}</h2>
+            <div class="list" data-list="brains">
+                {move || {
+                    let current = state.slug.get();
+                    state.brains.get().into_iter().map(|b| {
+                        let on = b.slug == current;
+                        view! {
+                            <a class="list-row" href=url_for(&b.slug, "")>
+                                <span class="row-ico">{icon("brain")}</span>
+                                <span class="title">{b.name.clone()}</span>
+                                <span class="meta">{on.then(|| view! { <span style="color:var(--accent-text);display:grid">{icon("check")}</span> })}</span>
+                            </a>
+                        }
+                    }).collect_view()
+                }}
+                <Show when=move || state.me().map(|m| m.can_create_brain).unwrap_or(false)>
+                    <button class="list-row" type="button" on:click=move |_| state.modal.set(Some(crate::state::Modal::NewBrain))>
+                        <span class="row-ico">{icon("plus")}</span>
+                        <span class="title">{tr("ui-new-brain")}</span>
+                    </button>
+                </Show>
+            </div>
+            <div class="list" data-list="tools">
                 {row("/search".into(), "search", "ui-search")}
                 {move || row(format!("{}?view=activity", url_for(&state.slug.get(), "")), "history", "ui-activity")}
                 {row("/settings/connected".into(), "sparkle", "ui-connected-ais")}
-                <Show when=move || !guest()>{row("/admin/members".into(), "users", "ui-members-sharing")}</Show>
-                <Show when=move || state.is_admin()>{row("/admin/settings".into(), "shield", "ui-administration")}</Show>
+                <Show when=move || !guest() && !state.is_admin()>{row("/admin/members".into(), "users", "ui-members-sharing")}</Show>
             </div>
-            <div class="list">
-                {row("/settings/profile".into(), "user", "ui-settings-profile")}
+            <h2 class="section-label">{tr("ui-settings")}</h2>
+            <div class="list" data-list="settings">
                 {row("/settings/notifications".into(), "bell", "ui-settings-notifications")}
                 {row("/settings/appearance".into(), "palette", "ui-settings-appearance")}
-            </div>
-            <div class="list">
-                <button class="list-row" type="button" on:click=move |_| state.toggle_theme()>
-                    <span class="folder-ico" style="color:var(--muted)">{move || icon(if state.theme.get() == Theme::Dark { "sun" } else { "moon" })}</span>
-                    <span class="title" style="font-weight:500">{move || if state.theme.get() == Theme::Dark { t("ui-theme-light") } else { t("ui-theme-dark") }}</span>
+                <Show when=move || state.is_desktop()>{row("/settings/device".into(), "device", "ui-settings-device")}</Show>
+                <button class="list-row" type="button" data-action="toggle-theme" on:click=move |_| state.toggle_theme()>
+                    <span class="row-ico">{move || icon(if state.theme.get() == Theme::Dark { "sun" } else { "moon" })}</span>
+                    <span class="title">{move || if state.theme.get() == Theme::Dark { t("ui-theme-light") } else { t("ui-theme-dark") }}</span>
                 </button>
                 {memex_i18n::LANGS.iter().map(|(code, name)| view! {
                     <button class="list-row" type="button" lang=*code on:click=move |_| {
                         i18n::set_locale(code);
                         save_locale(code);
                     }>
-                        <span class="folder-ico" style="color:var(--muted)">{icon("globe")}</span>
-                        <span class="title" style="font-weight:500">{*name}</span>
+                        <span class="row-ico">{icon("globe")}</span>
+                        <span class="title">{*name}</span>
                         <Show when=move || i18n::locale() == *code>
                             <span class="meta" style="color:var(--accent-text)">{icon("check")}</span>
                         </Show>
                     </button>
                 }).collect_view()}
             </div>
+            // Administrators only: the section does not exist for anyone else.
+            <Show when=move || state.is_admin()>
+                <h2 class="section-label">{tr("ui-administration")}</h2>
+                <div class="list" data-list="admin">
+                    {crate::pages::admin::ADMIN_TABS.iter().map(|(id, label, ico)| row(format!("/admin/{id}"), ico, label)).collect_view()}
+                </div>
+            </Show>
             <div class="list">
-                <button class="list-row" type="button" on:click=move |_| state.sign_out()>
-                    <span class="folder-ico" style="color:var(--danger)">{icon("logout")}</span>
-                    <span class="title" style="font-weight:500;color:var(--danger)">{tr("ui-sign-out")}</span>
+                <button class="list-row" type="button" data-action="sign-out" on:click=move |_| state.sign_out()>
+                    <span class="row-ico" style="color:var(--danger)">{icon("logout")}</span>
+                    <span class="title" style="color:var(--danger)">{tr("ui-sign-out")}</span>
                 </button>
             </div>
         </section>
+    }
+}
+
+/// "This device": the link between this app and its server.
+#[component]
+fn Device() -> impl IntoView {
+    let state = app();
+    let folder = RwSignal::new(
+        state.desktop.with_untracked(|d| d.as_ref().map(|d| d.local_folder.clone()).unwrap_or_default()),
+    );
+    let editing = RwSignal::new(false);
+    let disconnecting = RwSignal::new(false);
+    let remove_data = RwSignal::new(false);
+    let typed = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let can_update = util::in_shell();
+    spawn_local(async move { state.load_desktop().await });
+
+    let desktop = move || state.desktop.get().unwrap_or_default();
+    let host = move || crate::logic::paths::host_of(&desktop().server_url.unwrap_or_default()).to_string();
+    let save_folder = move |e: SubmitEvent| {
+        e.prevent_default();
+        let wanted = folder.get_untracked().trim().to_string();
+        spawn_local(async move {
+            match api::send::<_, crate::logic::desktop::DesktopState>(
+                "POST",
+                "/desktop/settings",
+                &json!({ "local_folder": wanted }),
+            )
+            .await
+            {
+                Ok(d) => {
+                    folder.set(d.local_folder.clone());
+                    state.set_desktop(d);
+                    editing.set(false);
+                    state.success(tu("ui-saved"));
+                }
+                Err(e) => state.error(&e),
+            }
+        });
+    };
+    let disconnect = move |e: SubmitEvent| {
+        e.prevent_default();
+        let remove = remove_data.get_untracked();
+        // Deleting the local notes asks for the server name, typed.
+        if remove && typed.get_untracked().trim() != host() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match api::exec("POST", "/desktop/disconnect", Some(&json!({ "remove_local_data": remove })))
+                .await
+            {
+                Ok(()) => {
+                    crate::realtime::disconnect();
+                    state.brains.set(Vec::new());
+                    state.brains_loaded.set(false);
+                    state.load_status().await;
+                    state.load_desktop().await;
+                    crate::state::nav_replace("/connect");
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
+            busy.set(false);
+        });
+    };
+    let check_updates = move |_| {
+        if util::shell_invoke("check_for_updates", &wasm_bindgen::JsValue::UNDEFINED).is_some() {
+            state.info(tu("ui-device-update-checking"));
+        }
+    };
+
+    view! {
+        <div class="panel" data-panel="device">
+            <h2>{tr("ui-settings-device")}</h2>
+            <dl class="kv">
+                <dt>{tr("ui-device-server")}</dt>
+                <dd class="mono" data-field="server">{move || desktop().server_url.unwrap_or_default()}</dd>
+                <dt>{tr("ui-account")}</dt>
+                <dd>{move || crate::components::sync::device_summary(&desktop()).1}</dd>
+                <dt>{tr("ui-device-folder")}</dt>
+                <dd>
+                    <Show
+                        when=move || editing.get()
+                        fallback=move || view! {
+                            <span class="mono" data-field="folder">{move || desktop().local_folder}</span> " "
+                            <button class="btn small" type="button" data-action="change-folder" on:click=move |_| {
+                                folder.set(desktop().local_folder);
+                                editing.set(true);
+                            }>{tr("ui-change")}</button>
+                        }
+                    >
+                        <form class="row" on:submit=save_folder>
+                            <input class="grow mono" type="text" name="local_folder" aria-label=tr("ui-device-folder") bind:value=folder />
+                            <button class="btn small primary" type="submit">{tr("ui-save")}</button>
+                            <button class="btn small" type="button" on:click=move |_| editing.set(false)>{tr("ui-cancel")}</button>
+                        </form>
+                    </Show>
+                </dd>
+                <dt>{tr("ui-device-version")}</dt>
+                <dd>
+                    <span class="mono">{move || desktop().version}</span> " "
+                    {can_update.then(|| view! {
+                        <button class="btn small" type="button" data-action="check-updates" on:click=check_updates>{tr("ui-update-check")}</button>
+                    })}
+                </dd>
+            </dl>
+        </div>
+        <div class="panel" data-panel="sync">
+            <h2>{tr("ui-sync-title")}</h2>
+            <crate::components::sync::SyncPanel />
+        </div>
+        <div class="panel">
+            <h2>{tr("ui-device-disconnect")}</h2>
+            <p class="muted">{tr("ui-device-disconnect-hint")}</p>
+            <div class="row">
+                <button class="btn danger" type="button" data-action="disconnect" on:click=move |_| {
+                    remove_data.set(false);
+                    typed.set(String::new());
+                    error.set(None);
+                    disconnecting.set(true);
+                }>{tr("ui-device-disconnect")}</button>
+            </div>
+        </div>
+        <Show when=move || disconnecting.get()>
+            <crate::components::ui::Dialog title=Signal::derive(|| t("ui-device-disconnect")) on_close=move |_| disconnecting.set(false)>
+                <form class="form" on:submit=disconnect>
+                    <p>{tr("ui-device-disconnect-explain")}</p>
+                    <label class="check">
+                        <input type="checkbox" name="remove_local_data" bind:checked=remove_data />
+                        <span>{tr("ui-device-remove-data")}</span>
+                    </label>
+                    <Show when=move || remove_data.get()>
+                        <p class="notice warn">{tr("ui-device-remove-warning")}</p>
+                        <label class="field">
+                            <span class="field-label">{move || ta("ui-brain-delete-type", &[("name", &host())])}</span>
+                            <input type="text" name="confirm-host" autocomplete="off" bind:value=typed />
+                        </label>
+                    </Show>
+                    <FormError error=error />
+                    <div class="dialog-actions">
+                        <button class="btn" type="button" on:click=move |_| disconnecting.set(false)>{tr("ui-cancel")}</button>
+                        <button class="btn danger" type="submit" data-action="disconnect-confirm"
+                            disabled=move || busy.get() || (remove_data.get() && typed.get().trim() != host())>
+                            {tr("ui-device-disconnect")}
+                        </button>
+                    </div>
+                </form>
+            </crate::components::ui::Dialog>
+        </Show>
     }
 }
 

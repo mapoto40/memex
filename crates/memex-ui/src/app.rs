@@ -22,6 +22,8 @@ pub enum Page {
     Invite(String),
     Reset(String),
     Consent,
+    /// Desktop app: link this device to a server.
+    Connect,
     Root,
     /// A note or a folder of a brain (`path` is decoded; empty for the root).
     Brain {
@@ -49,6 +51,7 @@ impl Page {
             "invite" => Page::Invite(seg(1).to_string()),
             "reset-password" => Page::Reset(seg(1).to_string()),
             "oauth" => Page::Consent,
+            "connect" => Page::Connect,
             "search" => Page::Search,
             "graph" => Page::GraphOfLast,
             "settings" => {
@@ -68,7 +71,7 @@ impl Page {
     }
 
     fn needs_session(&self) -> bool {
-        !matches!(self, Page::Login | Page::Setup | Page::Invite(_) | Page::Reset(_))
+        !matches!(self, Page::Login | Page::Setup | Page::Invite(_) | Page::Reset(_) | Page::Connect)
     }
 
     fn in_shell(&self) -> bool {
@@ -84,6 +87,7 @@ enum Area {
     Invite(String),
     Reset(String),
     Consent,
+    Connect,
     Shell,
 }
 
@@ -101,6 +105,8 @@ pub fn App() -> impl IntoView {
         }
     });
     on_cleanup(move || on_resize.remove());
+
+    track_keyboard();
 
     // Warn before leaving with unsaved changes.
     let on_unload = window_event_listener(ev::beforeunload, move |e| {
@@ -154,6 +160,15 @@ fn Routed() -> impl IntoView {
     // Session gate and first-time setup.
     Effect::new(move |_| {
         let page = page.get();
+        // Desktop app not linked to a server yet: onboarding comes before anything else.
+        let (desktop, connected) =
+            state.status.with(|s| s.as_ref().map(|s| (s.desktop, s.connected)).unwrap_or((false, true)));
+        if desktop && !connected {
+            if page != Page::Connect {
+                state::nav_replace("/connect");
+            }
+            return;
+        }
         let setup_required = state.status.with(|s| s.as_ref().map(|s| s.setup_required).unwrap_or(false));
         if setup_required {
             if page != Page::Setup {
@@ -192,6 +207,7 @@ fn Routed() -> impl IntoView {
         Page::Invite(token) => Area::Invite(token),
         Page::Reset(token) => Area::Reset(token),
         Page::Consent => Area::Consent,
+        Page::Connect => Area::Connect,
         _ => Area::Shell,
     });
     let signed_in = Memo::new(move |_| matches!(state.session.get(), Session::SignedIn(_)));
@@ -202,9 +218,37 @@ fn Routed() -> impl IntoView {
         Area::Invite(token) => view! { <pages::auth::Invite token=token /> }.into_any(),
         Area::Reset(token) => view! { <pages::auth::Reset token=token /> }.into_any(),
         Area::Consent if signed_in.get() => view! { <pages::consent::Consent /> }.into_any(),
+        Area::Connect => view! { <pages::connect::Connect /> }.into_any(),
         Area::Shell if signed_in.get() => view! { <pages::shell::Shell /> }.into_any(),
         _ => view! { <BootScreen /> }.into_any(),
     }
+}
+
+/// Phones: publishes the height taken by the on-screen keyboard as the CSS
+/// variable `--kb`, so the editor and its toolbar stay above it.
+fn track_keyboard() {
+    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsCast;
+    let Some(window) = util::window() else { return };
+    let Ok(viewport) = js_sys::Reflect::get(&window, &JsValue::from_str("visualViewport")) else { return };
+    let Ok(target) = viewport.clone().dyn_into::<web_sys::EventTarget>() else { return };
+    let update = Closure::<dyn FnMut()>::new(move || {
+        let number = |obj: &JsValue, key: &str| {
+            js_sys::Reflect::get(obj, &JsValue::from_str(key)).ok().and_then(|v| v.as_f64())
+        };
+        let Some(window) = util::window() else { return };
+        let inner = window.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let visible =
+            number(&viewport, "height").unwrap_or(inner) + number(&viewport, "offsetTop").unwrap_or(0.0);
+        let keyboard = (inner - visible).max(0.0);
+        if let Some(root) = util::document().and_then(|d| d.document_element()) {
+            let _ = root.set_attribute("style", &format!("--kb:{keyboard:.0}px"));
+            let _ = root.class_list().toggle_with_force("kb-open", keyboard > 120.0);
+        }
+    });
+    let _ = target.add_event_listener_with_callback("resize", update.as_ref().unchecked_ref());
+    let _ = target.add_event_listener_with_callback("scroll", update.as_ref().unchecked_ref());
+    update.forget();
 }
 
 /// Client-side navigation for plain `<a href>` links to our own pages.
@@ -234,6 +278,13 @@ fn install_link_handler() {
             .and_then(|el| el.dyn_into::<web_sys::HtmlAnchorElement>().ok());
         let Some(a) = anchor else { return };
         let rel = a.get_attribute("rel").unwrap_or_default();
+        let leaves_app = !a.target().is_empty() || a.origin() != util::origin();
+        if leaves_app && !a.has_attribute("download") && util::in_shell() {
+            // Inside the desktop shell the window must stay on the app.
+            ev.prevent_default();
+            util::open_external(&a.href());
+            return;
+        }
         if !a.target().is_empty()
             || a.has_attribute("download")
             || rel.split_whitespace().any(|r| r == "external")

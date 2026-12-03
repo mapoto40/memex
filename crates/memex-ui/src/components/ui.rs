@@ -26,6 +26,14 @@ pub fn Dialog(
     // Focus the first field once the dialog is in the page.
     util::set_timeout(
         || {
+            // Someone already typing in the dialog keeps the focus.
+            let inside = util::document()
+                .and_then(|d| d.active_element())
+                .and_then(|el| el.closest(".dialog").ok().flatten())
+                .is_some();
+            if inside {
+                return;
+            }
             util::focus_selector(".dialog [data-autofocus], .dialog input:not([type=hidden]), .dialog select, .dialog button.primary")
         },
         30,
@@ -211,6 +219,19 @@ pub fn FormError(error: RwSignal<Option<String>>) -> impl IntoView {
     view! {
         <Show when=move || error.get().is_some()>
             <p class="form-error" role="alert">{move || error.get().unwrap_or_default()}</p>
+        </Show>
+    }
+}
+
+/// Desktop app, offline: one calm notice for screens that need the server.
+#[component]
+pub fn NeedsConnection() -> impl IntoView {
+    let state = app();
+    view! {
+        <Show when=move || state.needs_connection.get()>
+            <p class="notice warn" role="status" data-notice="needs-connection">
+                <strong>{tr("ui-needs-connection")}</strong> " " {tr("ui-needs-connection-hint")}
+            </p>
         </Show>
     }
 }

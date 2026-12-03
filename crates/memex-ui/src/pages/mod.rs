@@ -1,9 +1,12 @@
 pub mod admin;
 pub mod auth;
+pub mod connect;
 pub mod consent;
 pub mod folder;
 pub mod graph;
+pub mod history;
 pub mod note;
 pub mod search;
+pub mod semantic;
 pub mod settings;
 pub mod shell;

@@ -98,6 +98,11 @@ fn paths(name: &str) -> &'static str {
         "image" => {
             r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>"#
         }
+        "device" => r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#,
+        "info" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.5"/>"#,
+        "wifi-off" => {
+            r#"<path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 4-2.5M19 13a10 10 0 0 0-5-2.800M2 9a15 15 0 0 1 4.5-3M22 9a15 15 0 0 0-10-4"/><circle cx="12" cy="20" r="1"/>"#
+        }
         "command" => {
             r#"<path d="M9 9h6v6H9zM9 9V6.5A2.5 2.5 0 1 0 6.5 9zM15 9V6.5A2.5 2.5 0 1 1 17.5 9zM9 15v2.5A2.5 2.5 0 1 1 6.5 15zM15 15v2.5a2.5 2.5 0 1 0 2.5-2.5z"/>"#
         }

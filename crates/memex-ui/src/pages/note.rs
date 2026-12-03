@@ -5,12 +5,10 @@ use crate::api;
 use crate::components::editor::Editor;
 use crate::components::icons::icon;
 use crate::components::ui::{Empty, Skeleton};
-use crate::i18n::{relative_time, t, ta, tr, tu, tua};
+use crate::i18n::{t, ta, tr, tu, tua};
 use crate::logic::frontmatter::{self, Display, FrontMatter};
 use crate::logic::markdown::{self, RenderCtx};
 use crate::logic::paths::{self, FileKind};
-use crate::logic::timefmt;
-use crate::logic::types::*;
 use crate::logic::wikilink::{self, Resolver};
 use crate::realtime::{presence_key, PRESENCE_SECS};
 use crate::state::{app, nav, url_for, ContextMenu, ToastKind};
@@ -27,6 +25,11 @@ thread_local! {
 
 fn scroll_to_heading(heading: &str) {
     let Some(doc) = util::document() else { return };
+    // Headings carry an id derived from their text; older links may use the text as typed.
+    if let Some(el) = doc.get_element_by_id(&markdown::heading_id(heading)) {
+        el.scroll_into_view();
+        return;
+    }
     let Ok(list) = doc.query_selector_all(".md h1, .md h2, .md h3, .md h4, .md h5, .md h6") else { return };
     let wanted = heading.trim().to_lowercase();
     for i in 0..list.length() {
@@ -66,7 +69,22 @@ fn FileHeader(path: String, children: Children) -> impl IntoView {
         }));
     };
     let tools = children();
+    let info_open = RwSignal::new(false);
     view! {
+        <Show when=move || info_open.get()>
+            <crate::components::ui::Dialog title=Signal::derive(|| t("ui-details")) on_close=move |_| info_open.set(false)>
+                <div class="sheet-cards" data-sheet="note-info" on:click=move |e| {
+                    // Following a link closes the sheet.
+                    let on_link = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|el| el.closest("a").ok().flatten()).is_some();
+                    if on_link {
+                        info_open.set(false);
+                    }
+                }>
+                    <crate::components::info::LinksCard path=Signal::derive(move || p.get_value()) />
+                    <crate::components::info::HistoryCard path=Signal::derive(move || p.get_value()) />
+                </div>
+            </crate::components::ui::Dialog>
+        </Show>
         <Show
             when=move || state.mobile.get()
             fallback={
@@ -85,9 +103,16 @@ fn FileHeader(path: String, children: Children) -> impl IntoView {
                 {icon("chevron-left")}
                 <span>{back_label.clone()}</span>
             </a>
+            <span class="m-top-title">{paths::title_of(&p.get_value()).to_string()}</span>
         </Show>
         <div class="note-tools">
             {tools}
+            // Phones have no right column: links and history open in a sheet.
+            <Show when=move || state.mobile.get()>
+                <button class="icon-btn" type="button" aria-haspopup="dialog" aria-label=tr("ui-details") data-action="note-info" on:click=move |_| info_open.set(true)>
+                    {icon("info")}
+                </button>
+            </Show>
             <button class="icon-btn" type="button" aria-haspopup="menu" aria-label=tr("ui-more-actions") title=tr("ui-more-actions") on:click=more>
                 {icon("more")}
             </button>
@@ -136,6 +161,10 @@ pub fn MissingNote(path: String) -> impl IntoView {
     view! {
         <Empty icon_name="note" title=Signal::derive(|| t("ui-note-missing")) hint=Signal::derive(move || p.get_value())>
             {can_create.then(|| view! { <button class="btn primary" type="button" on:click=create>{tr("ui-create-note")}</button> })}
+            // Owners can still read the history of a path whose file is gone.
+            <a class="btn" data-action="open-history" href=crate::pages::history::history_url(&state.slug.get_untracked(), &p.get_value(), None, None)>
+                {tr("ui-history")}
+            </a>
             <a class="btn" href=url_for(&state.slug.get_untracked(), "")>{tr("ui-go-home")}</a>
         </Empty>
     }
@@ -255,9 +284,7 @@ pub fn NoteView(path: String) -> impl IntoView {
 
     let level = Memo::new(move |_| state.entry(&path.get_value()).map(|e| e.level).unwrap_or_default());
     let can_write = Memo::new(move |_| level.get().can_write());
-    let version =
-        Memo::new(move |_| util::query_param(&state.route.get().1, "v").and_then(|v| v.parse::<i64>().ok()));
-    let editing = Memo::new(move |_| state.edit_mode.get() && can_write.get() && version.get().is_none());
+    let editing = Memo::new(move |_| state.edit_mode.get() && can_write.get());
     let resolver = Memo::new(move |_| {
         state.tree.with(|t| Resolver::new(t.iter().filter(|e| !e.is_dir).map(|e| e.path.as_str())))
     });
@@ -451,7 +478,7 @@ pub fn NoteView(path: String) -> impl IntoView {
         let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
         if let Ok(input) = target.clone().dyn_into::<web_sys::HtmlInputElement>() {
             if let Some(off) = input.get_attribute("data-off").and_then(|o| o.parse::<usize>().ok()) {
-                if !can_write.get_untracked() || version.get_untracked().is_some() {
+                if !can_write.get_untracked() {
                     e.prevent_default();
                     return;
                 }
@@ -481,7 +508,7 @@ pub fn NoteView(path: String) -> impl IntoView {
     };
 
     let rendered = Memo::new(move |_| {
-        let editable = can_write.get() && version.get().is_none();
+        let editable = can_write.get();
         text.with(|src| render_note(src, &slug.get_value(), &path.get_value(), &resolver.get(), editable))
     });
 
@@ -514,7 +541,7 @@ pub fn NoteView(path: String) -> impl IntoView {
                             }
                         }}
                     </span>
-                    <Show when=move || can_write.get() && version.get().is_none()>
+                    <Show when=move || can_write.get()>
                         <button
                             class="icon-btn"
                             class:on=move || editing.get()
@@ -542,9 +569,7 @@ pub fn NoteView(path: String) -> impl IntoView {
                 Load::Loading => view! { <Skeleton lines=6 /> }.into_any(),
                 Load::Failed(message) => view! { <p class="form-error" role="alert">{message}</p> }.into_any(),
                 Load::Ready => {
-                    if let Some(seq) = version.get() {
-                        view! { <VersionView path=path.get_value() seq=seq can_restore=can_write.get() /> }.into_any()
-                    } else if editing.get() {
+                    if editing.get() {
                         let label = title_for_edit.clone();
                         view! {
                             <h1 class="note-title">{label.clone()}</h1>
@@ -607,88 +632,6 @@ fn create_missing(from: &str, target: &str) {
             Err(e) => state.error(&e),
         }
     });
-}
-
-/// Read-only view of an old version, with "Restore this version".
-#[component]
-fn VersionView(path: String, seq: i64, can_restore: bool) -> impl IntoView {
-    let state = app();
-    let slug = state.slug.get_untracked();
-    let content = RwSignal::new(None::<Result<String, String>>);
-    let change = RwSignal::new(None::<Change>);
-    let busy = RwSignal::new(false);
-    let p = StoredValue::new(path.clone());
-    let s = StoredValue::new(slug.clone());
-    {
-        let (slug, path) = (slug.clone(), path.clone());
-        spawn_local(async move {
-            match api::read_text(&slug, &path, Some(seq)).await {
-                Ok(loaded) => content.set(Some(Ok(loaded.text))),
-                Err(e) => content.set(Some(Err(e.text()))),
-            }
-            let url = format!(
-                "/brains/{}/history/{}?limit=200",
-                paths::encode_segment(&slug),
-                paths::encode_path(&path)
-            );
-            if let Ok(h) = api::get::<Changes>(&url).await {
-                change.set(h.changes.into_iter().find(|c| c.seq == seq));
-            }
-        });
-    }
-    let restore = move |_| {
-        let Some(Some(Ok(old))) = content.try_get_untracked() else { return };
-        busy.set(true);
-        let (slug, path) = (s.get_value(), p.get_value());
-        spawn_local(async move {
-            match api::write_text(&slug, &path, &old, "").await {
-                Ok(_) => {
-                    state.success(tu("ui-version-restored"));
-                    state.load_tree().await;
-                    nav(&url_for(&slug, &path));
-                }
-                Err(e) => state.error(&e),
-            }
-            busy.set(false);
-        });
-    };
-    let resolver = Memo::new(move |_| {
-        state.tree.with(|t| Resolver::new(t.iter().filter(|e| !e.is_dir).map(|e| e.path.as_str())))
-    });
-    view! {
-        <div class="banner" role="status">
-            {icon("clock")}
-            <span class="grow">
-                {move || match change.get() {
-                    Some(c) => ta(
-                        "ui-version-banner",
-                        &[("when", &timefmt::absolute(c.at, util::tz_offset())), ("who", c.actor()), ("ago", &relative_time(state.now.get().max(c.at), c.at))],
-                    ),
-                    None => t("ui-version-banner-plain"),
-                }}
-            </span>
-            {can_restore.then(|| view! {
-                <button class="btn small primary" type="button" disabled=move || busy.get() || !matches!(content.get(), Some(Ok(_))) on:click=restore>
-                    {tr("ui-version-restore")}
-                </button>
-            })}
-            <a class="btn small" href=url_for(&slug, &path)>{tr("ui-version-back")}</a>
-        </div>
-        <h1 class="note-title">{paths::title_of(&path).to_string()}</h1>
-        {move || match content.get() {
-            None => view! { <Skeleton lines=5 /> }.into_any(),
-            Some(Err(message)) => view! { <p class="form-error" role="alert">{message}</p> }.into_any(),
-            Some(Ok(source)) => {
-                let r = render_note(&source, &s.get_value(), &p.get_value(), &resolver.get(), false);
-                let res = resolver.get();
-                view! {
-                    {r.front.as_ref().filter(|f| !f.properties.is_empty()).map(|f| properties(&p.get_value(), &res, f))}
-                    <div class="md" inner_html=r.html></div>
-                }
-                    .into_any()
-            }
-        }}
-    }
 }
 
 /// Images, PDF, audio, video, plain text; anything else gets a download card.

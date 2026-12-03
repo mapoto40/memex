@@ -206,10 +206,7 @@ ui-presence-editing = { $name } is writing…
 ui-toast-merged = Someone else changed this note: both edits were merged.
 ui-toast-conflict = Your edit overlaps a change made by someone else. Your version was saved as a copy.
 ui-toast-conflict-open = Open the copy
-ui-version-banner = Version of { $when } by { $who } ({ $ago })
-ui-version-banner-plain = You are looking at an earlier version.
 ui-version-restore = Restore this version
-ui-version-back = Back to the current version
 ui-version-restored = Version restored.
 ui-viewer-pdf = PDF document
 ui-viewer-unknown = No preview for this type of file
@@ -421,3 +418,156 @@ ui-theme = Theme
 ui-theme-dark = Dark theme
 ui-theme-light = Light theme
 ui-theme-hint = Dark is the default. Your choice is remembered on this device.
+
+# --- History and diff ---
+ui-history-open = Open the history
+ui-history-of = History of “{ $name }”
+ui-history-versions = Versions
+ui-history-count = { $n ->
+        [one] { $n } version
+       *[other] { $n } versions
+    }
+ui-history-unavailable = No history available
+ui-history-unavailable-hint = Nothing was recorded at this path, or you may not see it. Only the owners of a folder can read the history of a file that is no longer there.
+ui-today = Today
+ui-via-web = web
+ui-via-mcp = AI connection
+ui-via-sync = sync
+ui-via-cli = command line
+ui-via-other = other
+ui-via-client = via { $client }
+ui-version-current = current
+ui-version-created = created
+ui-version-nothing = Nothing (before the file existed)
+ui-compare-from = From
+ui-compare-to = to
+ui-compare-current = Compare with the current version
+ui-diff-layout = Layout of the comparison
+ui-diff-unified = Unified
+ui-diff-split = Side by side
+ui-diff-unchanged = { $n ->
+        [one] Show { $n } unchanged line
+       *[other] Show { $n } unchanged lines
+    }
+ui-diff-stats = { $added } added, { $removed } removed
+ui-diff-same = These two versions are identical.
+ui-diff-newline = Only the final line break differs.
+ui-diff-truncated = The comparison is too long to show in full.
+ui-diff-binary = This file is not text: its versions can be downloaded or restored, not compared.
+ui-diff-text = Text
+ui-restore-title = Restore this version?
+ui-restore-explain = The content of this version becomes the newest version of the file. Nothing is erased: the history keeps every version, including the current one.
+
+# --- Search modes and semantic search ---
+ui-search-mode = Search mode
+ui-search-mode-hybrid = Hybrid
+ui-search-mode-keyword = Exact words
+ui-search-mode-semantic = By meaning
+ui-search-by-meaning = by meaning
+ui-search-try-semantic = Try “By meaning”
+ui-admin-semantic = Semantic search
+ui-semantic-explain = Finds notes by what they mean, not only by the words they contain. The model runs on your server: nothing is sent elsewhere.
+ui-semantic-enable = Enable semantic search
+ui-semantic-model-meta = { $size } · { $dimensions } dimensions · license { $license }
+ui-semantic-installed = installed
+ui-semantic-not-installed = not installed
+ui-semantic-downloading = Downloading the model…
+ui-semantic-verifying = Verifying the model…
+ui-semantic-install-failed = The model could not be installed:
+ui-semantic-indexing = Indexing: { $done } of { $total } notes
+ui-semantic-indexed = { $done } of { $total } notes indexed ({ $chunks } passages)
+ui-semantic-reindex = Rebuild the index
+ui-semantic-reindex-confirm = Rebuild the whole semantic index? Search by meaning is incomplete while it runs.
+ui-semantic-reindex-started = Indexing started.
+ui-semantic-purge = Delete the index and the model
+ui-semantic-purge-confirm = Delete the semantic index and the downloaded model? Notes are not touched.
+ui-semantic-purged = Index and model deleted.
+ui-semantic-purge-hint = Deleting frees the disk space. Notes and exact-word search are not affected.
+ui-semantic-unavailable = Not available on this server
+ui-semantic-unavailable-hint = This version of the server does not include semantic search.
+
+# --- Desktop and mobile app ---
+ui-back = Back
+ui-continue = Continue
+ui-change = Change…
+ui-connect-steps = Steps
+ui-connect-welcome = Welcome to Memex
+ui-connect-welcome-hint = This app keeps a copy of your notes on this device and keeps it in sync with your Memex server. A few questions and you are set.
+ui-connect-start = Get started
+ui-connect-server-title = Where is your Memex server?
+ui-connect-server-hint = Its address, as you type it in a browser. You can also paste an invitation link.
+ui-connect-server = Server address
+ui-connect-server-invalid = This does not look like a server address.
+ui-connect-insecure = This address is not encrypted (http). Your password and your notes would travel in the clear: only continue on a network you trust.
+ui-connect-invitation-found = Invitation link recognized: the next step is filled in for you.
+ui-connect-signin-title = How do you sign in?
+ui-connect-have-account = I have an account
+ui-connect-have-account-hint = Sign in with your e-mail and password.
+ui-connect-have-invitation = I have an invitation link
+ui-connect-have-invitation-hint = Create your account from the link you received.
+ui-connect-new-server = I am setting up a new server
+ui-connect-new-server-hint = Create the first administrator with the key shown by the installer.
+ui-connect-invitation = Invitation link or code
+ui-connect-setup-key = Setup key
+ui-connect-setup-key-hint = Printed by the installer, and in the server log.
+ui-connect-submit = Connect
+ui-connect-connecting = Connecting…
+ui-connect-folder-title = Where should your notes live on this device?
+ui-connect-folder-hint = Notes are plain Markdown files in this folder: you can open them with other tools, such as Obsidian.
+ui-connect-sync-title = Bringing your notes here…
+ui-connect-sync-done = Everything is here
+ui-connect-sync-hint = The first sync copies your brains to this device. You can start before it is finished.
+ui-connect-sync-none = No brain yet.
+ui-connect-open = Open my brain
+ui-connect-open-early = Open while it syncs
+ui-sync-title = Sync
+ui-sync-idle = Up to date
+ui-sync-syncing = Syncing…
+ui-sync-offline = Offline
+ui-sync-error = Sync error
+ui-sync-waiting = Waiting for the first sync
+ui-sync-pending = { $n ->
+        [one] { $n } change to send
+       *[other] { $n } changes to send
+    }
+ui-sync-conflicts = { $n ->
+        [one] { $n } conflict
+       *[other] { $n } conflicts
+    }
+ui-sync-offline-banner = You are offline — changes are saved on this computer and will sync when the connection is back.
+ui-sync-now = Sync now
+ui-sync-open-folder = Open folder
+ui-sync-last = Last sync { $when }
+ui-sync-never = Never synced
+ui-conflicts = Conflicts
+ui-conflicts-hint = The same passage was changed here and on the server. Your version was kept in a copy.
+ui-conflict-resolve = Resolve
+ui-conflict-title = Conflict in “{ $name }”
+ui-conflict-explain = Left: the version on the server. Right: yours, kept in a copy. Choose what the note becomes.
+ui-conflict-theirs = On the server
+ui-conflict-mine = Mine
+ui-conflict-keep-mine = Keep mine
+ui-conflict-keep-theirs = Keep theirs
+ui-conflict-keep-both = Keep both
+ui-conflict-open-copy = Open my copy
+ui-conflict-resolved = Conflict resolved.
+ui-conflict-copy-suffix = my version
+ui-needs-connection = Needs a connection.
+ui-needs-connection-hint = This screen talks to the server. It will work again when you are back online; your notes stay available meanwhile.
+ui-settings-device = This device
+ui-device-server = Server
+ui-device-folder = Notes folder
+ui-device-version = App version
+ui-device-update-checking = Checking for updates…
+ui-device-disconnect = Disconnect this device
+ui-device-disconnect-hint = Stops syncing and signs this app out of the server.
+ui-device-disconnect-explain = This device will stop syncing. Nothing changes on the server.
+ui-device-remove-data = Also delete the notes from this computer
+ui-device-remove-warning = The local copy of your notes will be deleted. Changes that were not synced yet are lost.
+ui-format = Formatting
+ui-format-heading = Heading
+ui-format-bold = Bold
+ui-format-italic = Italic
+ui-format-list = List
+ui-format-task = Task
+ui-format-link = Link to a note

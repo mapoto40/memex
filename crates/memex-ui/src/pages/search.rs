@@ -2,9 +2,11 @@
 
 use crate::api;
 use crate::components::icons::icon;
+use crate::components::searchmode::{note_capability, search_path, ModeSwitch};
 use crate::components::ui::Empty;
 use crate::i18n::{t, ta, tr};
 use crate::logic::paths;
+use crate::logic::search::{by_meaning_only, mode_used, suggest_semantic, Mode};
 use crate::logic::types::*;
 use crate::state::{self, app, url_for};
 use crate::util;
@@ -20,9 +22,13 @@ pub fn SearchView() -> impl IntoView {
     let busy = RwSignal::new(false);
     let timer = StoredValue::new(0i32);
 
+    let used = RwSignal::new(Mode::Keyword);
+    let retry = RwSignal::new(0u32);
     Effect::new(move |_| {
         let q = query.get().trim().to_string();
         let slug = state.slug.get();
+        state.search_mode.track();
+        retry.track();
         util::clear_timeout(timer.get_value());
         if q.is_empty() || slug.is_empty() {
             hits.set(None);
@@ -34,15 +40,23 @@ pub fn SearchView() -> impl IntoView {
             move || {
                 state::nav_replace(&format!("/search?q={}", util::encode_query(&q)));
                 spawn_local(async move {
-                    let url = format!(
-                        "/brains/{}/search?q={}&limit=50",
-                        paths::encode_segment(&slug),
-                        util::encode_query(&q)
-                    );
-                    let res = api::get::<SearchHits>(&url).await;
+                    let res = api::get::<SearchHits>(&search_path(&slug, &q, 50)).await;
                     if query.try_get_untracked().map(|now| now.trim() == q).unwrap_or(false) {
                         match res {
-                            Ok(h) => hits.set(Some(h.hits)),
+                            Ok(h) => {
+                                let first_answer = state.semantic.get_untracked().is_none();
+                                note_capability(&h);
+                                used.set(mode_used(h.mode.as_deref()));
+                                // The capability was unknown, so no mode was sent: ask again
+                                // in the chosen mode now that the server offers it.
+                                if first_answer
+                                    && h.semantic_available == Some(true)
+                                    && state.search_mode.get_untracked() != mode_used(h.mode.as_deref())
+                                {
+                                    retry.update(|n| *n += 1);
+                                }
+                                hits.set(Some(h.hits))
+                            }
                             Err(e) => {
                                 state.error(&e);
                                 hits.set(Some(Vec::new()));
@@ -74,6 +88,7 @@ pub fn SearchView() -> impl IntoView {
                 {icon("search")}
                 <input type="search" placeholder=tr("ui-search-placeholder") aria-label=tr("ui-search") bind:value=query />
             </div>
+            <ModeSwitch />
             <p class="muted" role="status" style="min-height:1.5em">
                 {move || {
                     if busy.get() {
@@ -89,7 +104,13 @@ pub fn SearchView() -> impl IntoView {
             {move || match hits.get() {
                 None => ().into_any(),
                 Some(list) if list.is_empty() => view! {
-                    <Empty icon_name="search" title=Signal::derive(|| t("ui-search-none")) hint=Signal::derive(|| t("ui-search-none-hint")) />
+                    <Empty icon_name="search" title=Signal::derive(|| t("ui-search-none")) hint=Signal::derive(|| t("ui-search-none-hint"))>
+                        <Show when=move || suggest_semantic(0, used.get(), state.semantic.get() == Some(true))>
+                            <button class="btn" type="button" data-action="try-semantic" on:click=move |_| state.set_search_mode(Mode::Semantic)>
+                                {tr("ui-search-try-semantic")}
+                            </button>
+                        </Show>
+                    </Empty>
                 }
                     .into_any(),
                 Some(list) => view! {
@@ -98,7 +119,10 @@ pub fn SearchView() -> impl IntoView {
                             let title = if h.title.is_empty() { paths::title_of(&h.path).to_string() } else { h.title.clone() };
                             view! {
                                 <a class="hit" href=url_for(&state.slug.get_untracked(), &h.path)>
-                                    <span class="title">{title}</span>
+                                    <span class="title">
+                                        {title}
+                                        {by_meaning_only(h.match_kind.as_deref()).then(|| view! { <span class="pill accent meaning" data-badge="meaning">{tr("ui-search-by-meaning")}</span> })}
+                                    </span>
                                     <span class="path">{h.path.clone()}</span>
                                     // The API returns an escaped snippet with <mark> around matches.
                                     <span class="snippet" inner_html=h.snippet.clone()></span>

@@ -434,9 +434,12 @@ pub fn node_radius(degree: usize) -> f32 {
 
 // ----- folder colors -------------------------------------------------------------
 
-/// Hues of the folder palette. Blue (the accent, reserved for the current
-/// note) is left out; neighbors are far enough apart to be told from each other.
-const HUES: [u16; 8] = [30, 160, 268, 338, 52, 96, 305, 8];
+/// Hues of the folder palette, most distinct first: with a handful of
+/// folders only the first ones are in use. Blue (the accent, reserved for
+/// the current note) is left out.
+const HUES: [u16; 16] = [30, 160, 268, 338, 52, 96, 305, 8, 182, 240, 76, 286, 130, 354, 18, 322];
+/// Beyond one color per hue, the hues are reused at other lightness levels.
+const TIERS: usize = 3;
 
 /// Top-level folder of a note path (`""` for notes at the root).
 pub fn top_folder(path: &str) -> &str {
@@ -458,21 +461,21 @@ fn name_hash(name: &str) -> u32 {
 
 /// Assigns a palette slot to every folder: derived from the folder name, so
 /// a folder keeps its color from one visit to the next; two folders that
-/// hash to the same slot are separated (in alphabetical order) while free
-/// slots remain.
+/// hash to the same hue are separated (in alphabetical order) while free
+/// hues remain, then the hues are reused at another lightness.
 pub fn folder_slots(folders: &[&str]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..folders.len()).collect();
     order.sort_by_key(|&i| folders[i].to_lowercase());
-    let mut taken = [false; HUES.len()];
+    let n = HUES.len();
+    let mut taken = [false; HUES.len() * TIERS];
     let mut slots = vec![0; folders.len()];
     for i in order {
-        let mut slot = name_hash(folders[i]) as usize % HUES.len();
-        for _ in 0..HUES.len() {
-            if !taken[slot] {
-                break;
-            }
-            slot = (slot + 1) % HUES.len();
-        }
+        let start = name_hash(folders[i]) as usize % n;
+        let free = (0..TIERS)
+            .flat_map(|tier| (0..n).map(move |k| tier * n + (start + k) % n))
+            .find(|slot| !taken[*slot]);
+        // More folders than colors: share the color the name asks for.
+        let slot = free.unwrap_or(start);
         taken[slot] = true;
         slots[i] = slot;
     }
@@ -481,16 +484,26 @@ pub fn folder_slots(folders: &[&str]) -> Vec<usize> {
 
 /// CSS color of a palette slot, readable on the dark or the light theme.
 pub fn slot_color(slot: usize, dark: bool) -> String {
-    let hue = HUES[slot % HUES.len()];
+    let index = slot % HUES.len();
+    let tier = (slot / HUES.len()) % TIERS;
+    let hue = HUES[index];
     // Yellows and greens look brighter than violets at equal lightness.
-    let bright = (40..=180).contains(&hue);
+    let bright = (40..=190).contains(&hue);
     let (s, l) = match (dark, bright) {
         (true, true) => (58, 60),
         (true, false) => (72, 72),
         (false, true) => (62, 34),
         (false, false) => (58, 46),
     };
-    format!("hsl({hue} {s}% {l}%)")
+    // The second half of the hues sits between the first ones: a lighter,
+    // softer shade keeps neighbors apart. Reused hues change shade again.
+    let (s, l): (i32, i32) = match (tier, index >= HUES.len() / 2) {
+        (0, false) => (s, l),
+        (0, true) => (s - 14, l + if dark { 10 } else { 12 }),
+        (1, _) => (s - 28, l + if dark { -14 } else { 20 }),
+        _ => (s + 14, l + if dark { -24 } else { -12 }),
+    };
+    format!("hsl({hue} {}% {}%)", s.clamp(20, 95), l.clamp(22, 86))
 }
 
 // ----- labels ---------------------------------------------------------------------
@@ -508,20 +521,33 @@ pub struct LabelBox {
 }
 
 /// Chooses the labels to draw: in priority order, skipping any label whose
-/// box overlaps one that is already placed. Returns the kept boxes, most
-/// important first. A coarse grid keeps this linear in practice.
-pub fn place_labels(mut candidates: Vec<LabelBox>, max: usize) -> Vec<LabelBox> {
+/// box overlaps one that is already placed, or an `obstacle` (the box of
+/// another node; a label never collides with its own node, `obstacle.node`).
+/// Returns the kept boxes, most important first. A coarse grid keeps this
+/// linear in practice.
+pub fn place_labels(mut candidates: Vec<LabelBox>, obstacles: &[LabelBox], max: usize) -> Vec<LabelBox> {
     candidates.sort_by(|a, b| {
         b.priority.partial_cmp(&a.priority).unwrap_or(std::cmp::Ordering::Equal).then(a.node.cmp(&b.node))
     });
     const CELL: f32 = 64.0;
-    let mut grid: std::collections::HashMap<(i32, i32), Vec<usize>> = std::collections::HashMap::new();
-    let mut placed: Vec<LabelBox> = Vec::new();
+    type Grid = std::collections::HashMap<(i32, i32), Vec<usize>>;
     let cells = |b: &LabelBox| {
         let (c0, c1) = ((b.x / CELL).floor() as i32, ((b.x + b.w) / CELL).floor() as i32);
         let (r0, r1) = ((b.y / CELL).floor() as i32, ((b.y + b.h) / CELL).floor() as i32);
         (c0..=c1).flat_map(move |c| (r0..=r1).map(move |r| (c, r)))
     };
+    let hits =
+        |a: &LabelBox, b: &LabelBox| a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    let mut blocked: Grid = Grid::new();
+    for (k, o) in obstacles.iter().enumerate() {
+        if o.x.is_finite() && o.y.is_finite() && o.w.is_finite() && o.h.is_finite() {
+            for cell in cells(o) {
+                blocked.entry(cell).or_default().push(k);
+            }
+        }
+    }
+    let mut grid: Grid = Grid::new();
+    let mut placed: Vec<LabelBox> = Vec::new();
     for b in candidates {
         if placed.len() >= max {
             break;
@@ -530,12 +556,10 @@ pub fn place_labels(mut candidates: Vec<LabelBox>, max: usize) -> Vec<LabelBox> 
             continue;
         }
         let overlaps = cells(&b).any(|cell| {
-            grid.get(&cell).is_some_and(|list| {
-                list.iter().any(|&k| {
-                    let p = &placed[k];
-                    b.x < p.x + p.w && p.x < b.x + b.w && b.y < p.y + p.h && p.y < b.y + b.h
+            grid.get(&cell).is_some_and(|list| list.iter().any(|&k| hits(&b, &placed[k])))
+                || blocked.get(&cell).is_some_and(|list| {
+                    list.iter().any(|&k| obstacles[k].node != b.node && hits(&b, &obstacles[k]))
                 })
-            })
         });
         if overlaps {
             continue;
@@ -872,16 +896,62 @@ mod tests {
         // A folder alone gets the slot of its name, whatever else exists.
         assert_eq!(folder_slots(&["Clients"])[0], name_hash("Clients") as usize % HUES.len());
         assert_eq!(folder_slots(&["clients"]), folder_slots(&["Clients"]));
-        // More folders than colors still works.
-        let many: Vec<String> = (0..25).map(|i| format!("f{i}")).collect();
+        // Sixteen folders all get a hue of their own; more reuse hues at another shade.
+        let many: Vec<String> = (0..40).map(|i| format!("folder {i}")).collect();
         let refs: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert!(folder_slots(&refs).iter().all(|s| *s < HUES.len()));
+        let first: Vec<usize> = folder_slots(&refs[..16]);
+        assert!(first.iter().all(|s| *s < HUES.len()), "{first:?}");
+        let mut hues = first.clone();
+        hues.sort();
+        hues.dedup();
+        assert_eq!(hues.len(), 16);
+        let all = folder_slots(&refs);
+        let mut colors: Vec<String> = all.iter().map(|s| slot_color(*s, true)).collect();
+        colors.sort();
+        colors.dedup();
+        assert_eq!(colors.len(), 40, "every folder has its own color");
+        let crowd: Vec<String> = (0..60).map(|i| format!("f{i}")).collect();
+        let refs: Vec<&str> = crowd.iter().map(String::as_str).collect();
+        assert!(folder_slots(&refs).iter().all(|s| *s < HUES.len() * TIERS));
         assert!(folder_slots(&[]).is_empty());
-        // Colors: valid CSS, different per theme, never the accent hue.
+        // Colors: valid CSS, different per theme and per shade, never the accent hue.
         assert!(slot_color(0, true).starts_with("hsl("));
         assert_ne!(slot_color(0, true), slot_color(0, false));
+        assert_ne!(slot_color(3, true), slot_color(3 + HUES.len(), true));
+        assert_ne!(slot_color(3, false), slot_color(3 + 2 * HUES.len(), false));
         assert!(HUES.iter().all(|h| !(195..=225).contains(h)));
-        assert_eq!(slot_color(3, true), slot_color(3 + HUES.len(), true));
+        let mut unique = HUES.to_vec();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), HUES.len());
+    }
+
+    #[test]
+    fn labels_avoid_other_nodes_but_not_their_own() {
+        let node = |node: usize, x: f32, y: f32| LabelBox {
+            node,
+            x: x - 5.0,
+            y: y - 5.0,
+            w: 10.0,
+            h: 10.0,
+            priority: 0.0,
+        };
+        // Label of node 0 sits just under node 0; node 1 is in the way of label 2.
+        let obstacles = [node(0, 50.0, 4.0), node(1, 230.0, 12.0), node(2, 230.0, -20.0)];
+        let placed = place_labels(
+            vec![
+                label(0, 0.0, 8.0, 100.0, 1.0),
+                label(2, 200.0, 8.0, 60.0, 5.0),
+                label(3, 400.0, 8.0, 60.0, 0.1),
+            ],
+            &obstacles,
+            10,
+        );
+        let ids: Vec<usize> = placed.iter().map(|b| b.node).collect();
+        assert_eq!(ids, [0, 3], "label 2 would cover node 1");
+        // Broken obstacles are ignored.
+        let bad = [LabelBox { node: 9, x: f32::NAN, y: 0.0, w: 1.0, h: 1.0, priority: 0.0 }];
+        assert_eq!(place_labels(vec![label(0, 0.0, 0.0, 10.0, 1.0)], &bad, 10).len(), 1);
     }
 
     fn label(node: usize, x: f32, y: f32, w: f32, priority: f32) -> LabelBox {
@@ -898,6 +968,7 @@ mod tests {
                 label(3, 149.0, 18.0, 60.0, 0.4), // overlaps 1 by one pixel
                 label(4, 500.0, 500.0, f32::NAN, 9.0),
             ],
+            &[],
             100,
         );
         let ids: Vec<usize> = placed.iter().map(|b| b.node).collect();
@@ -917,7 +988,7 @@ mod tests {
         for i in 0..400 {
             all.push(label(i, (i % 20) as f32 * 30.0, (i / 20) as f32 * 10.0, 60.0, (i % 7) as f32));
         }
-        let placed = place_labels(all.clone(), 1000);
+        let placed = place_labels(all.clone(), &[], 1000);
         assert!(placed.len() > 40 && placed.len() < 200, "{}", placed.len());
         for a in 0..placed.len() {
             for b in (a + 1)..placed.len() {
@@ -929,8 +1000,8 @@ mod tests {
             }
         }
         assert!(placed.windows(2).all(|w| w[0].priority >= w[1].priority));
-        assert_eq!(place_labels(all, 5).len(), 5);
-        assert!(place_labels(Vec::new(), 5).is_empty());
+        assert_eq!(place_labels(all, &[], 5).len(), 5);
+        assert!(place_labels(Vec::new(), &[], 5).is_empty());
     }
 
     #[test]

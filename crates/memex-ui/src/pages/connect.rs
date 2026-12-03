@@ -1,0 +1,381 @@
+//! Desktop and mobile app onboarding: link this device to a Memex server.
+
+use crate::api;
+use crate::components::icons::icon;
+use crate::components::sync::brain_status_label;
+use crate::components::ui::{Field, FormError};
+use crate::i18n::{self, t, tr};
+use crate::logic::desktop::{brain_synced, parse_invitation, parse_server, DesktopState};
+use crate::pages::auth::AuthLayout;
+use crate::state::{self, app};
+use crate::util;
+use leptos::ev::SubmitEvent;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use serde_json::json;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Welcome,
+    Server,
+    SignIn,
+    Folder,
+    Sync,
+}
+
+impl Step {
+    fn number(self) -> usize {
+        match self {
+            Step::Welcome => 1,
+            Step::Server => 2,
+            Step::SignIn => 3,
+            Step::Folder => 4,
+            Step::Sync => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Method {
+    Password,
+    Invitation,
+    SetupKey,
+}
+
+impl Method {
+    fn as_str(self) -> &'static str {
+        match self {
+            Method::Password => "password",
+            Method::Invitation => "invitation",
+            Method::SetupKey => "setup_key",
+        }
+    }
+}
+
+/// Errors about the server itself send the user back to the address step.
+fn is_server_error(code: &str) -> bool {
+    code == "error-network" || code.contains("server") || code.contains("unreachable")
+}
+
+#[component]
+pub fn Connect() -> impl IntoView {
+    let state = app();
+    let search = util::location_search();
+    let linked_server = util::query_param(&search, "server").unwrap_or_default();
+    let linked_invitation = util::query_param(&search, "invitation").unwrap_or_default();
+
+    let server = RwSignal::new(linked_server.clone());
+    let method =
+        RwSignal::new(if linked_invitation.is_empty() { Method::Password } else { Method::Invitation });
+    let invitation = RwSignal::new(linked_invitation.clone());
+    let setup_key = RwSignal::new(String::new());
+    let name = RwSignal::new(String::new());
+    let email = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let server_error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let folder_edit = RwSignal::new(false);
+    let folder = RwSignal::new(String::new());
+    // A link that carries the server (and maybe the invitation) skips what it already answers.
+    let first = if !linked_server.is_empty() && !linked_invitation.is_empty() {
+        Step::SignIn
+    } else if !linked_server.is_empty() {
+        Step::Server
+    } else {
+        Step::Welcome
+    };
+    let step = RwSignal::new(first);
+    let started = StoredValue::new(false);
+
+    // Already linked and not in the middle of this flow: nothing to do here.
+    Effect::new(move |_| {
+        let connected = state.status.with(|s| s.as_ref().map(|s| !s.desktop || s.connected).unwrap_or(false));
+        if connected && !started.get_value() {
+            state::nav_replace("/");
+        }
+    });
+
+    let parsed = Memo::new(move |_| parse_server(&server.get()));
+    // Pasting an invitation link in the address field fills both.
+    Effect::new(move |_| {
+        if let Some(token) = parsed.get().invitation {
+            invitation.set(token);
+            method.set(Method::Invitation);
+        }
+    });
+
+    let submit_server = move |e: SubmitEvent| {
+        e.prevent_default();
+        let p = parsed.get_untracked();
+        if !p.is_valid() {
+            server_error.set(Some(i18n::tu("ui-connect-server-invalid")));
+            return;
+        }
+        server.set(p.url);
+        server_error.set(None);
+        step.set(Step::SignIn);
+    };
+
+    let connect = move |e: SubmitEvent| {
+        e.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let p = parse_server(&server.get_untracked());
+        let m = method.get_untracked();
+        // The invitation field also accepts a whole link.
+        let token = parse_invitation(&invitation.get_untracked())
+            .map(|(_, t)| t)
+            .unwrap_or_else(|| invitation.get_untracked().trim().to_string());
+        let mut body = json!({
+            "server_url": p.url,
+            "method": m.as_str(),
+            "email": email.get_untracked().trim(),
+            "password": password.get_untracked(),
+        });
+        match m {
+            Method::Password => {}
+            Method::Invitation => {
+                body["name"] = json!(name.get_untracked().trim());
+                body["invitation"] = json!(token);
+            }
+            Method::SetupKey => {
+                body["name"] = json!(name.get_untracked().trim());
+                body["setup_key"] = json!(setup_key.get_untracked().trim());
+            }
+        }
+        busy.set(true);
+        error.set(None);
+        started.set_value(true);
+        spawn_local(async move {
+            match api::send::<_, DesktopState>("POST", "/desktop/connect", &body).await {
+                Ok(desktop) => {
+                    folder.set(desktop.local_folder.clone());
+                    state.set_desktop(desktop);
+                    password.set(String::new());
+                    if state.load_me().await {
+                        crate::realtime::connect();
+                        state.load_brains().await;
+                    }
+                    step.set(Step::Folder);
+                }
+                Err(e) => {
+                    started.try_set_value(false);
+                    if is_server_error(&e.code) {
+                        server_error.set(Some(e.text()));
+                        step.set(Step::Server);
+                    } else {
+                        error.set(Some(e.text()));
+                    }
+                }
+            }
+            busy.set(false);
+        });
+    };
+
+    let save_folder = move |e: SubmitEvent| {
+        e.prevent_default();
+        let wanted = folder.get_untracked().trim().to_string();
+        if wanted.is_empty() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match api::send::<_, DesktopState>(
+                "POST",
+                "/desktop/settings",
+                &json!({ "local_folder": wanted }),
+            )
+            .await
+            {
+                Ok(desktop) => {
+                    folder.set(desktop.local_folder.clone());
+                    state.set_desktop(desktop);
+                    folder_edit.set(false);
+                    error.set(None);
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
+            busy.set(false);
+        });
+    };
+
+    // While the first sync runs, ask for the state regularly: events may be missed.
+    Effect::new(move |_| {
+        if step.get() != Step::Sync {
+            return;
+        }
+        state.now.track();
+        let done =
+            state.desktop.with_untracked(|d| d.as_ref().map(|d| d.sync.first_sync_done()).unwrap_or(false));
+        if !done {
+            spawn_local(async move {
+                state.load_desktop().await;
+            });
+        }
+    });
+    let start_sync = move |_| {
+        step.set(Step::Sync);
+        spawn_local(async move {
+            let _ = api::exec::<()>("POST", "/desktop/sync", None).await;
+            state.load_desktop().await;
+        });
+    };
+    let open = move |_| {
+        spawn_local(async move {
+            state.load_brains().await;
+            state::nav_replace("/");
+        });
+    };
+
+    let method_card = move |m: Method, ico: &'static str, title: &'static str, hint: &'static str| {
+        view! {
+            <label class="choice" class:on=move || method.get() == m data-method=m.as_str()>
+                <input type="radio" name="method" prop:checked=move || method.get() == m on:change=move |_| {
+                    method.set(m);
+                    error.set(None);
+                } />
+                <span class="choice-ico">{icon(ico)}</span>
+                <span class="choice-text">
+                    <strong>{tr(title)}</strong>
+                    <small>{tr(hint)}</small>
+                </span>
+            </label>
+        }
+    };
+    let sync_done =
+        move || state.desktop.with(|d| d.as_ref().map(|d| d.sync.first_sync_done()).unwrap_or(false));
+
+    view! {
+        <AuthLayout wide=true>
+            <div class="connect" data-connect data-step=move || step.get().number()>
+                <ol class="steps" aria-label=tr("ui-connect-steps")>
+                    {[Step::Welcome, Step::Server, Step::SignIn, Step::Folder, Step::Sync].into_iter().map(|s| view! {
+                        <li class:done=move || { s.number() < step.get().number() } class:current=move || step.get() == s aria-current=move || (step.get() == s).then_some("step")></li>
+                    }).collect_view()}
+                </ol>
+                {move || match step.get() {
+                    Step::Welcome => view! {
+                        <div class="form">
+                            <h1>{tr("ui-connect-welcome")}</h1>
+                            <p class="muted">{tr("ui-connect-welcome-hint")}</p>
+                            <div class="lang-choice" role="group" aria-label=tr("ui-language")>
+                                {memex_i18n::LANGS.iter().map(|(code, label)| view! {
+                                    <button type="button" class="btn" class:primary=move || i18n::locale() == *code lang=*code data-lang=*code
+                                        aria-pressed=move || if i18n::locale() == *code { "true" } else { "false" }
+                                        on:click=move |_| i18n::set_locale(code)>{*label}</button>
+                                }).collect_view()}
+                            </div>
+                            <button class="btn primary block" type="button" data-action="next" on:click=move |_| step.set(Step::Server)>{tr("ui-connect-start")}</button>
+                        </div>
+                    }.into_any(),
+                    Step::Server => view! {
+                        <form class="form" on:submit=submit_server>
+                            <h1>{tr("ui-connect-server-title")}</h1>
+                            <p class="muted">{tr("ui-connect-server-hint")}</p>
+                            <Field label="ui-connect-server" value=server name="server" kind="text" autocomplete="url" required=true placeholder=Signal::derive(|| "https://brain.example.org".to_string()) />
+                            <Show when=move || parsed.get().insecure>
+                                <p class="notice warn" data-notice="insecure">{tr("ui-connect-insecure")}</p>
+                            </Show>
+                            <Show when=move || parsed.get().invitation.is_some()>
+                                <p class="notice ok" data-notice="invitation">{tr("ui-connect-invitation-found")}</p>
+                            </Show>
+                            <FormError error=server_error />
+                            <div class="row">
+                                <button class="btn" type="button" on:click=move |_| step.set(Step::Welcome)>{tr("ui-back")}</button>
+                                <button class="btn primary grow" type="submit" data-action="next">{tr("ui-continue")}</button>
+                            </div>
+                        </form>
+                    }.into_any(),
+                    Step::SignIn => view! {
+                        <form class="form" on:submit=connect>
+                            <h1>{tr("ui-connect-signin-title")}</h1>
+                            <p class="muted mono" style="margin-top:-8px">{move || parse_server(&server.get()).url}</p>
+                            <div class="choices" role="radiogroup" aria-label=tr("ui-connect-signin-title")>
+                                {method_card(Method::Password, "user", "ui-connect-have-account", "ui-connect-have-account-hint")}
+                                {method_card(Method::Invitation, "mail", "ui-connect-have-invitation", "ui-connect-have-invitation-hint")}
+                                {method_card(Method::SetupKey, "shield", "ui-connect-new-server", "ui-connect-new-server-hint")}
+                            </div>
+                            <Show when=move || method.get() == Method::Invitation>
+                                <Field label="ui-connect-invitation" value=invitation name="invitation" required=true />
+                            </Show>
+                            <Show when=move || method.get() == Method::SetupKey>
+                                <Field label="ui-connect-setup-key" value=setup_key name="setup_key" required=true hint=Signal::derive(|| t("ui-connect-setup-key-hint")) />
+                            </Show>
+                            <Show when=move || method.get() != Method::Password>
+                                <Field label="ui-name" value=name name="name" autocomplete="name" required=true />
+                            </Show>
+                            <Field label="ui-email" value=email kind="email" name="email" autocomplete="username" required=true />
+                            {move || {
+                                let new_account = method.get() != Method::Password;
+                                view! {
+                                    <Field label="ui-password" value=password kind="password" name="password"
+                                        autocomplete=if new_account { "new-password" } else { "current-password" } required=true />
+                                }
+                            }}
+                            <FormError error=error />
+                            <div class="row">
+                                <button class="btn" type="button" on:click=move |_| step.set(Step::Server)>{tr("ui-back")}</button>
+                                <button class="btn primary grow" type="submit" data-action="connect" disabled=move || busy.get()>
+                                    {move || if busy.get() { t("ui-connect-connecting") } else { t("ui-connect-submit") }}
+                                </button>
+                            </div>
+                        </form>
+                    }.into_any(),
+                    Step::Folder => view! {
+                        <div class="form">
+                            <h1>{tr("ui-connect-folder-title")}</h1>
+                            <p class="muted">{tr("ui-connect-folder-hint")}</p>
+                            <Show
+                                when=move || folder_edit.get()
+                                fallback=move || view! {
+                                    <div class="folder-box" data-folder>
+                                        {icon("folder")}
+                                        <span class="mono grow">{move || folder.get()}</span>
+                                        <button class="btn small" type="button" data-action="change-folder" on:click=move |_| folder_edit.set(true)>{tr("ui-change")}</button>
+                                    </div>
+                                }
+                            >
+                                <form class="row" on:submit=save_folder>
+                                    <input class="grow mono" type="text" name="local_folder" aria-label=tr("ui-device-folder") bind:value=folder />
+                                    <button class="btn" type="submit" disabled=move || busy.get()>{tr("ui-save")}</button>
+                                </form>
+                            </Show>
+                            <FormError error=error />
+                            <button class="btn primary block" type="button" data-action="next" on:click=start_sync>{tr("ui-continue")}</button>
+                        </div>
+                    }.into_any(),
+                    Step::Sync => view! {
+                        <div class="form">
+                            <h1>{move || if sync_done() { t("ui-connect-sync-done") } else { t("ui-connect-sync-title") }}</h1>
+                            <p class="muted">{tr("ui-connect-sync-hint")}</p>
+                            <div class="sync-list" data-list="first-sync">
+                                {move || {
+                                    let brains = state.desktop.with(|d| d.as_ref().map(|d| d.sync.brains.clone()).unwrap_or_default());
+                                    if brains.is_empty() {
+                                        return view! { <p class="info-empty">{tr("ui-connect-sync-none")}</p> }.into_any();
+                                    }
+                                    brains.into_iter().map(|b| {
+                                        let done = brain_synced(&b);
+                                        view! {
+                                            <div class="sync-row" data-brain=b.slug.clone() data-done=if done { "true" } else { "false" }>
+                                                <span class="dot" class:ok=done class:accent=!done></span>
+                                                <span class="grow">{b.name.clone()}</span>
+                                                <span class="muted">{brain_status_label(&b)}</span>
+                                            </div>
+                                        }
+                                    }).collect_view().into_any()
+                                }}
+                            </div>
+                            <progress max="1" value=move || state.desktop.with(|d| d.as_ref().map(|d| d.sync.first_sync_progress()).unwrap_or(0.0)).to_string()></progress>
+                            <button class="btn primary block" type="button" data-action="open" on:click=open>
+                                {move || if sync_done() { t("ui-connect-open") } else { t("ui-connect-open-early") }}
+                            </button>
+                        </div>
+                    }.into_any(),
+                }}
+            </div>
+        </AuthLayout>
+    }
+}

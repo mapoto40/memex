@@ -2,7 +2,8 @@
 //
 //   const ed = create(parent, { doc, onChange, onSave, onOpenLink, readOnly, theme, notes });
 //   ed.setDoc(text)  ed.getDoc()  ed.setTheme("dark" | "light")  ed.setNotes([...paths])
-//   ed.setReadOnly(bool)  ed.focus()  ed.destroy()
+//   ed.setReadOnly(bool)  ed.exec("bold" | "italic" | "heading" | "list" | "task" | "link")
+//   ed.focus()  ed.destroy()
 //
 // Colors come from the CSS variables of the app (see static/app.css), so the
 // same theme definition serves the dark and the light theme.
@@ -23,7 +24,13 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
 import { HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import {
+  autocompletion,
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  startCompletion,
+} from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
 
 const remote = Annotation.define();
@@ -250,6 +257,63 @@ export function create(parent, options) {
     },
     setNotes(list) {
       notes = Array.isArray(list) ? list : [];
+    },
+    // Formatting commands for the toolbar shown above the on-screen keyboard.
+    exec(command) {
+      const { state } = view;
+      const range = state.selection.main;
+      const line = state.doc.lineAt(range.from);
+      const prefix = (mark, strip) => {
+        const m = strip.exec(line.text);
+        const has = line.text.startsWith(mark);
+        const cut = has ? mark.length : m ? m[0].length : 0;
+        const insert = has ? "" : mark;
+        view.dispatch({
+          changes: { from: line.from, to: line.from + cut, insert },
+          selection: { anchor: Math.max(line.from, range.head + insert.length - cut) },
+        });
+      };
+      const wrap = (mark) => {
+        const text = state.sliceDoc(range.from, range.to);
+        const around = state.sliceDoc(range.from - mark.length, range.to + mark.length);
+        if (around === mark + text + mark && text.length > 0) {
+          // Already wrapped: unwrap.
+          view.dispatch({
+            changes: { from: range.from - mark.length, to: range.to + mark.length, insert: text },
+            selection: { anchor: range.from - mark.length, head: range.to - mark.length },
+          });
+          return;
+        }
+        view.dispatch({
+          changes: { from: range.from, to: range.to, insert: mark + text + mark },
+          selection: { anchor: range.from + mark.length, head: range.to + mark.length },
+        });
+      };
+      const listMark = /^(\s*)([-*+] (\[[ xX]\] )?|\d+\. )/;
+      switch (command) {
+        case "heading":
+          prefix("## ", /^#{1,6} /);
+          break;
+        case "bold":
+          wrap("**");
+          break;
+        case "italic":
+          wrap("*");
+          break;
+        case "list":
+          prefix("- ", listMark);
+          break;
+        case "task":
+          prefix("- [ ] ", listMark);
+          break;
+        case "link":
+          view.dispatch({ changes: { from: range.from, to: range.to, insert: "[[" }, selection: { anchor: range.from + 2 } });
+          startCompletion(view);
+          break;
+        default:
+          return;
+      }
+      view.focus();
     },
     focus: () => view.focus(),
     destroy: () => view.destroy(),
