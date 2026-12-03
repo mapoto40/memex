@@ -123,9 +123,8 @@ jobs:
           done
 
       - name: Verify the signatures against the key embedded in the binary
-        # Catches a release made with the wrong key, or with the placeholder
-        # still in the source: such a release could never be installed by the
-        # self-updater.
+        # Catches a release signed with a key other than the one compiled in:
+        # the self-updater could never install it.
         run: |
           public_key=$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/memex-cli/src/update.rs)
           if [ -z "$public_key" ]; then

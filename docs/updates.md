@@ -65,10 +65,8 @@ itself, and why:
   case if Memex was not installed with the installer (which puts the program
   in `<data_dir>/bin/`, writable by the `memex` user). Run `sudo memex update`
   instead, or reinstall with the installer.
-- **The build has no release key.** Development builds embed a placeholder
-  instead of the release public key and refuse every update.
 
-In those cases the `auto` mode behaves like `notify`.
+In that case the `auto` mode behaves like `notify`.
 
 ## Rolling back
 

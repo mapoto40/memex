@@ -21,16 +21,15 @@ Installed instances only accept updates signed with the private key matching
 the public key compiled into them: the `UPDATE_PUBLIC_KEY` constant in
 `crates/memex-cli/src/update.rs`.
 
-No release key has been published yet. The constant holds a placeholder, and
-a build that embeds it refuses every update.
+The key is a [minisign](https://jedisct1.github.io/minisign/) pair:
 
-The key is a [minisign](https://jedisct1.github.io/minisign/) pair
-(`minisign -G -p memex-release.pub -s memex-release.key`):
+- **Public key.** The value of `UPDATE_PUBLIC_KEY`. The constant must stay on
+  one line: the release workflow reads it with `sed`. Downloads can be
+  verified by hand with it:
 
-- **Public key.** The second line of the `.pub` file (56 characters, starting
-  with `RW`) is the value of `UPDATE_PUBLIC_KEY`. The constant must stay on
-  one line: the release workflow reads it with `sed`. Once a key exists it is
-  also listed in this section, so downloads can be verified by hand.
+  ```sh
+  minisign -Vm memex-<version>-<arch>-unknown-linux-musl.tar.gz -P RWQOjJpH18VD434N3EV2R0VoxzTHkI2Wfw0PqLPSbyUuIjJinNbpJR/h
+  ```
 - **Secret key.** The release workflow reads it from two repository secrets:
 
   | Secret | Value |
@@ -41,8 +40,7 @@ The key is a [minisign](https://jedisct1.github.io/minisign/) pair
   The only other copies are kept offline.
 
 The release workflow verifies every signature it makes against the key found
-in `update.rs` and fails if they do not match (wrong secret, or placeholder
-still in place), so a release that instances could not install is never
+in `update.rs` and fails if they do not match, so a release that instances could not install is never
 published.
 
 ### Key rotation and loss

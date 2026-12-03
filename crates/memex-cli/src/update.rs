@@ -17,12 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Minisign public key releases are verified against.
-///
-/// The value below is a placeholder, not a key: a build that embeds it
-/// refuses every update. Release builds carry the project's public key (the
-/// 56-character base64 line of a minisign `.pub` file); see `docs/release.md`.
-pub const UPDATE_PUBLIC_KEY: &str = "REPLACE-WITH-THE-MINISIGN-PUBLIC-KEY-SEE-DOCS-RELEASE-MD";
+/// Minisign public key releases are verified against (the base64 line of a
+/// minisign `.pub` file). See `docs/release.md` for rotation.
+pub const UPDATE_PUBLIC_KEY: &str = "RWQOjJpH18VD434N3EV2R0VoxzTHkI2Wfw0PqLPSbyUuIjJinNbpJR/h";
 
 /// Default release feed: the latest GitHub release.
 pub const DEFAULT_FEED_URL: &str = "https://api.github.com/repos/mapoto40/memex/releases/latest";

@@ -260,11 +260,11 @@ async fn bad_signatures_are_rejected_and_nothing_is_replaced() {
     assert_eq!(env.restarts(), 0);
     assert!(!with_suffix(&env.binary(), ".previous").exists());
 
-    // The placeholder key embedded in development builds refuses everything.
+    // A build without a usable key refuses everything.
     env.publish("1.2.0", TARGET, &script("1.2.0"));
     let dev = Updater::new(
         env.store.clone(),
-        UpdateOptions { public_key: UPDATE_PUBLIC_KEY.into(), ..env.options() },
+        UpdateOptions { public_key: "not-a-minisign-key".into(), ..env.options() },
     );
     assert!(!dev.status().can_self_update);
     assert!(dev.apply().await.unwrap_err().contains("no release signing key"));
@@ -447,7 +447,10 @@ fn names_and_modes() {
     assert_eq!(read_mode(&store), "auto");
     store.set_setting(MODE_SETTING, "whatever").unwrap();
     assert_eq!(read_mode(&store), "notify");
-    assert!(parse_public_key(UPDATE_PUBLIC_KEY).is_err(), "the placeholder must never parse as a key");
+    assert!(
+        parse_public_key(UPDATE_PUBLIC_KEY).is_ok(),
+        "the embedded release key must be a valid minisign key"
+    );
     // The release workflow extracts the key from the source with `sed`: the
     // constant must stay on one line, in this exact form.
     let source = include_str!("../update.rs");
