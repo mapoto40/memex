@@ -110,6 +110,10 @@ jobs:
           java-version: "17"
 
       - uses: android-actions/setup-android@v3
+        with:
+          # The action's default list still names the long-gone "tools"
+          # package, which sdkmanager refuses.
+          packages: "platform-tools"
 
       - name: Install the NDK
         # ANDROID_HOME is set by the step above; NDK_HOME is where the

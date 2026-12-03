@@ -79,10 +79,10 @@ jobs:
           # The oldest supported Ubuntu runner: the binary then runs on
           # every distribution with that glibc or a newer one.
           - { os: linux, arch: x86_64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage" }
-          - { os: macos, arch: aarch64, runner: macos-14, target: aarch64-apple-darwin, bundles: "app,dmg" }
+          - { os: macos, arch: aarch64, runner: macos-15, target: aarch64-apple-darwin, bundles: "app,dmg" }
           # Cross-compiled on the Apple Silicon runner: GitHub is retiring
           # its Intel macOS runners.
-          - { os: macos, arch: x86_64, runner: macos-14, target: x86_64-apple-darwin, bundles: "app,dmg" }
+          - { os: macos, arch: x86_64, runner: macos-15, target: x86_64-apple-darwin, bundles: "app,dmg" }
           - { os: windows, arch: x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc, bundles: "nsis" }
     defaults:
       run:
