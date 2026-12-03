@@ -23,9 +23,17 @@ of a user, with exactly that user's rights — never more.
   a note written in English, and nothing is sent to any outside service.
 - **English and French** out of the box, built to take more languages.
 
-> Status: V0. The server, installer, web UI, MCP + OAuth, members, rights and
-> invitations are in place. The desktop app with offline sync is next; the
-> sync protocol it will use already ships.
+- **Apps that work offline.** The desktop app (Linux, macOS, Windows) keeps a
+  copy of your brains as plain folders on your disk and syncs them in real
+  time, merging concurrent edits. The same app builds for Android and iOS.
+
+> Status: release candidate. The server, installer, web UI, MCP + OAuth,
+> members, rights, invitations, visual history and semantic search are in
+> place. The desktop and mobile apps are in the repository and built by the
+> release workflows; they have not been published yet, and signed builds
+> wait for the signing certificates described in
+> [docs/desktop-release.md](docs/desktop-release.md) and
+> [docs/mobile.md](docs/mobile.md).
 
 ![Memex web UI](docs/screenshots/note.png)
 
@@ -87,7 +95,7 @@ Details: [docs/mcp.md](docs/mcp.md).
                  ┌──────────────────────── memex (one binary) ───────────────────────┐
  browser ──────▶ │ web UI (Leptos/WASM)                                              │
  AI client ────▶ │ MCP (streamable HTTP) ─┐                                          │
- desktop (V1) ─▶ │ sync protocol ─────────┼─▶ service layer ─▶ vault (files + git)   │
+ apps ─────────▶ │ sync protocol ─────────┼─▶ service layer ─▶ vault (files + git)   │
                  │ REST API ──────────────┘   authorize first   store (SQLite)       │
                  │ OAuth 2.1 server                             search (tantivy)     │
                  └───────────────────────────────────────────────────────────────────┘
@@ -106,13 +114,17 @@ who may do what.
 | `memex-embed` | Local embeddings for semantic search: model, tokenizer, chunker, vector search |
 | `memex-service` | Every operation on a brain, behind the authorization check |
 | `memex-auth` | Accounts, sessions, invitations, OAuth 2.1 |
-| `memex-sync` | Sync protocol: wire types, server engine, headless client |
+| `memex-sync` | Sync protocol: wire types, server engine, client and sync manager |
+| `memex-desktop` | The app's local instance: local API, connection to a server, always-on sync |
 | `memex-mcp` | MCP tools (rmcp) |
 | `memex-notify` | Notification channels: e-mail, Telegram, SMS, WhatsApp, webhooks |
 | `memex-api` | HTTP API, OAuth endpoints, real-time events, embedded UI |
 | `memex-ui` | The web app (Leptos, CodeMirror 6) |
 | `memex-i18n` | Translations shared by the UI, the CLI and notifications |
 | `memex-cli` | The `memex` binary: server, installer, backup, update |
+
+The Tauri shell of the desktop and mobile apps lives in `apps/desktop`,
+outside the workspace.
 
 Data lives in one directory (`/var/lib/memex` by default):
 
@@ -131,6 +143,8 @@ models/<id>/        embedding model of semantic search, when enabled
 - [Notifications](docs/notifications.md)
 - [Semantic search](docs/semantic-search.md)
 - [Security model](docs/security.md)
+- [Desktop and mobile apps](docs/apps.md) · [How the desktop app works](docs/desktop.md)
+- [Releasing the desktop app](docs/desktop-release.md) · [Mobile builds and stores](docs/mobile.md)
 - [REST API](docs/api.md) · [Sync protocol](docs/sync-protocol.md)
 - [Web UI development](docs/ui.md) · [Releasing](docs/release.md)
 - [Design decisions](docs/decisions.md)
@@ -156,13 +170,14 @@ Tests:
 cargo test --workspace                    # unit and end-to-end API tests
 tests/mcp-interop/run.sh                  # MCP + OAuth against the official MCP SDK
 crates/memex-ui/e2e/run.sh                # browser tests (Playwright)
+crates/memex-ui/e2e/run-desktop.sh        # the app's screens against a real local instance
 ```
 
 ## Roadmap
 
 - **V0** — server, installer, web UI, MCP + OAuth, members, rights, invitations ✔
-- **V1** — desktop app (Tauri), local sync, conflict handling in the app
-- **V2** — visual history, semantic search, mobile
+- **V1** — desktop app (Tauri), local sync, conflict handling in the app ✔
+- **V2** — visual history, semantic search, mobile ✔ (store publication pending)
 
 ## Contributing
 

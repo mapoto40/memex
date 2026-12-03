@@ -54,3 +54,7 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           SKIP_BUILD=1 PROFILE=debug crates/memex-ui/e2e/run.sh
+      - name: Browser tests against a real local instance
+        run: |
+          cargo build -p memex-desktop --example desktop-headless
+          SKIP_BUILD=1 crates/memex-ui/e2e/run-desktop.sh

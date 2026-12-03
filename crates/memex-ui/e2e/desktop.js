@@ -34,6 +34,10 @@ function shellStub(config) {
     return command in answers && answers[command]() !== undefined ? Promise.resolve(answers[command]()) : Promise.reject(new Error('unknown command ' + command));
   } } };
 }
+// Folders of the test double; a real local instance uses real ones, given by
+// the caller (DESKTOP_FOLDER is the default it was started with).
+const DEFAULT_FOLDER = process.env.DESKTOP_FOLDER || '/home/demo/Memex';
+const NOTES_FOLDER = process.env.DESKTOP_NOTES || '/home/demo/Notes';
 const DESKTOP_INFO = { version: '1.2.3', platform: 'macos', arch: 'aarch64', mobile: false, self_update: true };
 const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile: true, self_update: false };
 
@@ -41,10 +45,18 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
   const browser = await chromium.launch();
   // The capability probe: a real local instance answers /desktop/state.
   let local = null;
-  let url = process.env.DESKTOP_BASE || '';
+  // DESKTOP_BASE is the entry URL the app prints: it carries the per-launch
+  // secret, which the local instance then expects as a cookie.
+  let url = '';
+  let secret = '';
   let real = false;
-  if (url) {
-    real = await fetch(url + '/api/v1/desktop/state').then((r) => r.ok).catch(() => false);
+  if (process.env.DESKTOP_BASE) {
+    const entry = new URL(process.env.DESKTOP_BASE);
+    url = entry.origin;
+    secret = entry.searchParams.get('secret') || '';
+    real = await fetch(url + '/api/v1/desktop/state', { headers: { cookie: `memex_desktop=${secret}` } })
+      .then((r) => r.ok)
+      .catch(() => false);
   }
   if (!real) {
     local = await double.start(BASE);
@@ -65,6 +77,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
   await S.post('/auth/login', { email: EMAIL, password: PASSWORD });
 
   const ctx = await newContext(browser, { deviceScaleFactor: 2 });
+  if (real) await ctx.addCookies([{ name: 'memex_desktop', value: secret, url }]);
   const page = await ctx.newPage();
   watch(page, 'desktop');
   const step = (n) => page.locator(`[data-connect][data-step="${n}"]`);
@@ -97,7 +110,16 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await step(2).waitFor();
     await page.locator('.form-error').waitFor();
     // Not a Memex server: a desktop-specific code, shown with its message.
-    await page.fill('input[name=server]', 'https://not-memex.test');
+    // The test double knows this name; a real instance needs a server that
+    // answers, so it gets a plain web server.
+    let notMemex = 'https://not-memex.test';
+    let plain = null;
+    if (real) {
+      plain = require('http').createServer((_, res) => res.end('hello'));
+      await new Promise((done) => plain.listen(0, '127.0.0.1', done));
+      notMemex = `http://127.0.0.1:${plain.address().port}`;
+    }
+    await page.fill('input[name=server]', notMemex);
     await page.locator('[data-action=next]').click();
     await page.locator('[data-action=connect]').click();
     await step(2).waitFor();
@@ -105,6 +127,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await page
       .locator('.form-error', { hasText: /does not answer like a Memex server|ne répond pas comme un serveur Memex/ })
       .waitFor();
+    if (plain) plain.close();
   });
 
   await test('onboarding: an invitation link fills the server and the invitation', async () => {
@@ -136,14 +159,14 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await page.fill('input[name=password]', PASSWORD);
     await page.locator('[data-action=connect]').click();
     await step(4).waitFor();
-    await page.locator('[data-folder]', { hasText: '/home/demo/Memex' }).waitFor();
+    await page.locator('[data-folder]', { hasText: DEFAULT_FOLDER }).waitFor();
     await page.locator('[data-action=change-folder]').click();
     await page.fill('input[name=local_folder]', 'relative/path');
     await page.keyboard.press('Enter');
     await page.locator('.form-error').waitFor();
-    await page.fill('input[name=local_folder]', '/home/demo/Notes');
+    await page.fill('input[name=local_folder]', NOTES_FOLDER);
     await page.keyboard.press('Enter');
-    await page.locator('[data-folder]', { hasText: '/home/demo/Notes' }).waitFor();
+    await page.locator('[data-folder]', { hasText: NOTES_FOLDER }).waitFor();
     await shot(page, 'connect-4-folder');
     await page.locator('[data-action=next]').click();
     await step(5).waitFor();
@@ -251,7 +274,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await panel.locator('[data-field=server]').waitFor();
     if (!real) {
       assert((await panel.locator('[data-field=server]').innerText()) === BASE, 'server address');
-      assert((await panel.locator('[data-field=folder]').innerText()) === '/home/demo/Notes', 'local folder');
+      assert((await panel.locator('[data-field=folder]').innerText()) === NOTES_FOLDER, 'local folder');
     }
     assert((await page.locator('[data-action=check-updates]').count()) === 0, 'no update button outside the shell');
     await page.locator('[data-panel=sync] [data-sync-panel]').waitFor();
@@ -280,9 +303,9 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     if (!real) {
       // Open folder: the instance says where, the shell reveals it.
       await shell.locator('[data-panel=sync] [data-action=open-folder]').click();
-      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === '/home/demo/Notes'), 'reveal_path gets the path of the notes folder');
+      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === NOTES_FOLDER), 'reveal_path gets the path of the notes folder');
       await shell.locator(`[data-panel=sync] .sync-row[data-brain=${SLUG}] [data-action=open-brain-folder]`).click();
-      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === `/home/demo/Notes/${SLUG}`), 'and the path of one brain');
+      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === `${NOTES_FOLDER}/${SLUG}`), 'and the path of one brain');
       // Choose folder: the native dialog, then the setting.
       await panel.locator('[data-action=change-folder]').click();
       await eventually(async () => (await panel.locator('[data-field=folder]').innerText()) === '/Users/demo/Chosen', 'the picked folder is saved and shown');
@@ -376,7 +399,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     assert(await confirm.isEnabled(), 'a plain disconnect needs no typing');
     await page.locator('input[name=remove_local_data]').check();
     assert(await confirm.isDisabled(), 'deleting local notes needs the typed confirmation');
-    await page.fill('input[name=confirm-host]', new URL(real ? url : BASE).host);
+    await page.fill('input[name=confirm-host]', new URL(BASE).host);
     await confirm.click();
     await page.waitForURL('**/connect');
     await page.locator('[data-connect][data-step="1"]').waitFor();
@@ -386,6 +409,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     }
     // Onboarding at phone size.
     const phone = await newContext(browser, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    if (real) await phone.addCookies([{ name: 'memex_desktop', value: secret, url }]);
     const mp = await phone.newPage();
     watch(mp, 'phone-onboarding');
     await mp.addInitScript((l) => localStorage.setItem('memex.lang', l), LANG);

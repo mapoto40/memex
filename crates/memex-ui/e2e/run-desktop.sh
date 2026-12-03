@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# The desktop suite against a real local instance (the desktop core without
+# a window) connected to a real server, instead of the test double.
+#
+#   ./run-desktop.sh            English and French
+#   LANGS=fr ./run-desktop.sh   one language only
+#   SKIP_BUILD=1 ./run-desktop.sh   reuse the existing dist/ and binaries
+#
+# The steps that force sync states drive the test double and are skipped
+# here; run.sh covers them.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../../.." && pwd)"
+LANGS="${LANGS:-en fr}"
+SERVER="$ROOT/target/debug/memex"
+DESKTOP="$ROOT/target/debug/examples/desktop-headless"
+
+if [ -z "${SKIP_BUILD:-}" ]; then
+  (cd "$ROOT" && cargo xtask ui && cargo build -p memex-cli && cargo build -p memex-desktop --example desktop-headless)
+fi
+for bin in "$SERVER" "$DESKTOP"; do
+  [ -x "$bin" ] || { echo "missing $bin" >&2; exit 1; }
+done
+
+free_port() {
+  node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'
+}
+
+# Waits for the first match of a pattern in a log file and prints it.
+wait_for() {
+  local found=""
+  for _ in $(seq 1 100); do
+    found="$(grep -o "$1" "$2" 2>/dev/null | head -1 || true)"
+    [ -n "$found" ] && break
+    sleep 0.1
+  done
+  printf '%s' "$found"
+}
+
+status=0
+for lang in $LANGS; do
+  work="$(mktemp -d "${TMPDIR:-/tmp}/memex-e2e-desktop-XXXXXX")"
+  port="$(free_port)"
+  printf 'data_dir = "%s/data"\nlisten = "127.0.0.1:%s"\n' "$work" "$port" > "$work/config.toml"
+  "$SERVER" serve --config "$work/config.toml" > "$work/server.log" 2>&1 &
+  server_pid=$!
+  # The test server is plain HTTP on loopback, hence --allow-insecure.
+  "$DESKTOP" "$work/app" "$work/brains" --allow-insecure > "$work/desktop.log" 2>&1 &
+  desktop_pid=$!
+  key="$(wait_for 'setup?key=[A-Za-z0-9_-]*' "$work/server.log" | cut -d= -f2)"
+  entry="$(wait_for 'http://127[^ ]*' "$work/desktop.log")"
+  if [ -z "$key" ] || [ -z "$entry" ]; then
+    echo "the server or the local instance did not start:" >&2
+    tail -n 20 "$work/server.log" "$work/desktop.log" >&2
+    kill "$server_pid" "$desktop_pid" 2>/dev/null || true
+    exit 1
+  fi
+  echo "== desktop e2e ($lang): local instance in front of http://127.0.0.1:$port =="
+  # The main suite creates the account and the notes the desktop suite expects.
+  if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/suite.js" > "$work/suite.log" 2>&1; then
+    status=1
+    tail -n 20 "$work/suite.log" >&2
+  elif ! BASE="http://127.0.0.1:$port" DESKTOP_BASE="$entry" DESKTOP_FOLDER="$work/brains" \
+      DESKTOP_NOTES="$work/notes" UI_LANG="$lang" WORK="$work" node "$HERE/desktop.js"; then
+    status=1
+    tail -n 20 "$work/desktop.log" >&2
+  fi
+  kill "$server_pid" "$desktop_pid" 2>/dev/null || true
+  wait "$server_pid" "$desktop_pid" 2>/dev/null || true
+  rm -rf "$work"
+done
+exit $status

@@ -106,6 +106,7 @@ browser, then the choice stored on the device (and on the account, for e-mails).
 cd crates/memex-ui && cargo test                 # unit tests of the pure logic (host target)
 cd crates/memex-ui && cargo clippy --target wasm32-unknown-unknown -- -D warnings
 crates/memex-ui/e2e/run.sh                       # end-to-end, English then French
+crates/memex-ui/e2e/run-desktop.sh               # desktop screens against a real local instance
 ```
 
 `e2e/run.sh` builds the UI and the server, starts a fresh server on a free port with a
@@ -114,6 +115,12 @@ headless (Playwright + Chromium, which must be installed) and stops the server.
 `LANGS=fr`, `SKIP_BUILD=1` and `PROFILE=debug` shorten the loop while developing. Screenshots
 of the main screens are written to `e2e/screenshots/` (desktop 1440×900 and phone, both
 languages).
+
+In `run.sh` the desktop suite talks to a test double of the app's local instance, which can
+force sync states (offline, conflicts, errors). `e2e/run-desktop.sh` runs the same suite
+against the real one: the desktop core without a window (`desktop-headless` example of
+`memex-desktop`) connected to a real server. The steps that need forced states are skipped
+there.
 
 Three suites run in turn, sharing `e2e/lib.js`:
 
