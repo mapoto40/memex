@@ -7,12 +7,22 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # By hand, for a tag that already exists: publishes its release again
+  # after a failed run, with this branch's version of the workflow.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (vX.Y.Z)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  # Passed to the scripts through the environment, never pasted into them.
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -26,6 +36,8 @@ jobs:
           - aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
         env:
           # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
           GIT_DEFAULT_HASH: sha256
@@ -42,8 +54,8 @@ jobs:
         run: |
           version=$(cargo metadata --no-deps --format-version 1 |
             python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "memex-cli"))')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the version in Cargo.toml ($version)"
+          if [ "v$version" != "$RELEASE_TAG" ]; then
+            echo "::error::tag $RELEASE_TAG does not match the version in Cargo.toml ($version)"
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -87,6 +99,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
         env:
           # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
           GIT_DEFAULT_HASH: sha256
@@ -118,6 +132,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
         env:
           # The repository uses SHA-256 object ids; checkout's `git init` defaults to SHA-1.
           GIT_DEFAULT_HASH: sha256
@@ -141,10 +157,14 @@ jobs:
           fi
           umask 077
           key="$RUNNER_TEMP/minisign.key"
-          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          # The secret may hold the whole key file or only its base64 line,
+          # and pasting often drops the newline or adds carriage returns:
+          # keep the last field of the last non-empty line and rebuild the file.
+          key_line=$(printf '%s' "$MINISIGN_SECRET_KEY" | tr -d '\r' | awk 'NF { line = $NF } END { print line }')
+          printf 'untrusted comment: minisign encrypted secret key\n%s\n' "$key_line" > "$key"
           trap 'rm -f "$key"' EXIT
           for archive in dist/*.tar.gz; do
-            comment="memex $GITHUB_REF_NAME $(basename "$archive")"
+            comment="memex $RELEASE_TAG $(basename "$archive")"
             if [ -n "$MINISIGN_PASSWORD" ]; then
               printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m "$archive" -t "$comment"
             else
@@ -176,9 +196,9 @@ jobs:
           # release" feed read by installed instances and by install.sh
           # ignores it.
           prerelease=""
-          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" \
-            --title "Memex $GITHUB_REF_NAME" \
+          case "$RELEASE_TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$RELEASE_TAG" \
+            --title "Memex $RELEASE_TAG" \
             --generate-notes \
             --verify-tag \
             $prerelease \
