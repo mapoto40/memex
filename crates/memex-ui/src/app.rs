@@ -164,7 +164,7 @@ fn Routed() -> impl IntoView {
         if state.session.get() == Session::SignedOut && page.needs_session() {
             let (path, search) = state.route.get_untracked();
             let here = if search.is_empty() { path } else { format!("{path}?{search}") };
-            let target = if here == "/" {
+            let target = if here == "/" || state::take_signing_out() {
                 "/login".to_string()
             } else {
                 format!("/login?next={}", util::encode_query(&here))

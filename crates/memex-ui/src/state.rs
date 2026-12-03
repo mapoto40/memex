@@ -292,16 +292,17 @@ impl AppState {
     }
 
     pub fn sign_out(&self) {
-        let this = *self;
-        // Stop listening and leave the protected page before the session ends:
-        // otherwise a request answered 401 in the meantime, or the route guard
-        // reacting to the signed-out state, sends the user to
-        // `/login?next=…` as if the session had expired.
+        // The route guard reacts to the signed-out state before any
+        // navigation issued here: tell it this is a deliberate sign-out, so it
+        // goes to `/login` instead of `/login?next=…` (which is for expired
+        // sessions and would bring the next user back to this page).
+        SIGNING_OUT.with(|flag| flag.set(true));
         crate::realtime::disconnect();
+        self.session.set(Session::SignedOut);
         nav("/login");
+        let this = *self;
         spawn_local(async move {
             let _ = api::exec::<()>("POST", "/auth/logout", None).await;
-            this.session.set(Session::SignedOut);
             this.brains.set(Vec::new());
             this.brains_loaded.set(false);
             this.tree.set(Vec::new());
@@ -629,6 +630,15 @@ pub fn url_for(slug: &str, path: &str) -> String {
     } else {
         format!("/b/{}/{}", paths::encode_segment(slug), paths::encode_path(path))
     }
+}
+
+thread_local! {
+    static SIGNING_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True once, right after the user chose to sign out.
+pub fn take_signing_out() -> bool {
+    SIGNING_OUT.with(|flag| flag.replace(false))
 }
 
 /// The session expired: show the login screen (keeping where we were).
