@@ -211,3 +211,27 @@ pub fn open_external(url: &str) {
         let _ = w.open_with_url_and_target_and_features(url, "_blank", "noopener");
     }
 }
+
+/// Calls a shell command and waits for its answer. `None` in a plain
+/// browser, and when the shell does not know the command or refuses it:
+/// callers fall back to what a browser can do.
+pub async fn shell_call(command: &str, args: &JsValue) -> Option<JsValue> {
+    let promise = shell_invoke(command, args)?;
+    wasm_bindgen_futures::JsFuture::from(promise).await.ok()
+}
+
+/// Like [`shell_call`], with the answer decoded from JSON.
+pub async fn shell_call_json<T: serde::de::DeserializeOwned>(command: &str, args: &JsValue) -> Option<T> {
+    let value = shell_call(command, args).await?;
+    let text: String = js_sys::JSON::stringify(&value).ok()?.into();
+    serde_json::from_str(&text).ok()
+}
+
+/// Arguments of a shell command, from string pairs.
+pub fn shell_args(pairs: &[(&str, &str)]) -> JsValue {
+    let args = js_sys::Object::new();
+    for (key, value) in pairs {
+        let _ = js_sys::Reflect::set(&args, &JsValue::from_str(key), &JsValue::from_str(value));
+    }
+    args.into()
+}

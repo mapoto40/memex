@@ -215,9 +215,42 @@ pub struct Change {
     pub client: Option<String>,
     #[serde(default)]
     pub at: i64,
+    /// On a put: the file arrived here by a move from this path.
+    #[serde(default)]
+    pub moved_from: Option<String>,
+    /// On a delete: the file left for this path.
+    #[serde(default)]
+    pub moved_to: Option<String>,
+}
+
+/// What a history entry did to the path, for the timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangeKind {
+    Edited,
+    Created,
+    Deleted,
+    MovedFrom(String),
+    MovedTo(String),
 }
 
 impl Change {
+    /// `oldest` says whether this is the first entry known for the path.
+    pub fn kind(&self, oldest: bool) -> ChangeKind {
+        let named = |p: &Option<String>| p.as_deref().filter(|p| !p.is_empty()).map(str::to_string);
+        if self.op == "delete" {
+            match named(&self.moved_to) {
+                Some(to) => ChangeKind::MovedTo(to),
+                None => ChangeKind::Deleted,
+            }
+        } else if let Some(from) = named(&self.moved_from) {
+            ChangeKind::MovedFrom(from)
+        } else if oldest {
+            ChangeKind::Created
+        } else {
+            ChangeKind::Edited
+        }
+    }
+
     /// The AI client that made the change, if any.
     pub fn ai(&self) -> Option<&str> {
         self.client.as_deref().filter(|c| !c.is_empty())
@@ -804,6 +837,28 @@ mod tests {
         assert!(!s.busy() && s.model.is_none());
         let s: SemanticStatus = serde_json::from_str(r#"{"enabled":true,"installed":true,"index":{"state":"indexing","notes_indexed":3,"notes_total":9,"chunks":20}}"#).unwrap();
         assert!(s.busy());
+    }
+
+    #[test]
+    fn history_entries_tell_moves_from_creations_and_deletions() {
+        let c = |json: &str| serde_json::from_str::<Change>(json).unwrap();
+        assert_eq!(c(r#"{"op":"put"}"#).kind(true), ChangeKind::Created);
+        assert_eq!(c(r#"{"op":"put"}"#).kind(false), ChangeKind::Edited);
+        assert_eq!(c(r#"{"op":"delete"}"#).kind(false), ChangeKind::Deleted);
+        assert_eq!(
+            c(r#"{"op":"delete","moved_to":"Archive/a.md"}"#).kind(false),
+            ChangeKind::MovedTo("Archive/a.md".into())
+        );
+        assert_eq!(
+            c(r#"{"op":"put","moved_from":"Inbox/a.md"}"#).kind(true),
+            ChangeKind::MovedFrom("Inbox/a.md".into())
+        );
+        // Empty or null fields mean "not a move".
+        assert_eq!(c(r#"{"op":"delete","moved_to":""}"#).kind(false), ChangeKind::Deleted);
+        assert_eq!(c(r#"{"op":"put","moved_from":null,"moved_to":null}"#).kind(true), ChangeKind::Created);
+        // A put never reads `moved_to`, a delete never reads `moved_from`.
+        assert_eq!(c(r#"{"op":"put","moved_to":"x"}"#).kind(false), ChangeKind::Edited);
+        assert_eq!(c(r#"{"op":"delete","moved_from":"x"}"#).kind(false), ChangeKind::Deleted);
     }
 
     #[test]

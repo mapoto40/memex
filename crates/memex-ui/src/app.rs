@@ -121,6 +121,9 @@ pub fn App() -> impl IntoView {
         state.load_status().await;
     });
     spawn_local(async move {
+        state.load_app_info().await;
+    });
+    spawn_local(async move {
         if state.load_me().await {
             crate::realtime::connect();
             state.load_brains().await;

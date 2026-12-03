@@ -235,3 +235,55 @@ pub fn NeedsConnection() -> impl IntoView {
         </Show>
     }
 }
+
+/// A way to get a file out of the app: a download link in a browser, the
+/// shell's `save_file` on phones (their web view ignores download links),
+/// nothing where neither works.
+#[component]
+pub fn DownloadLink(
+    /// URL of the file (the `?download=1` form).
+    #[prop(into)]
+    url: String,
+    /// File name offered when saving.
+    #[prop(into)]
+    name: String,
+    #[prop(default = "btn")] class: &'static str,
+    /// Icon-only buttons need a label.
+    #[prop(default = false)]
+    icon_only: bool,
+) -> impl IntoView {
+    use crate::logic::desktop::Download;
+    let state = app();
+    let url = StoredValue::new(url);
+    let name = StoredValue::new(name);
+    let label = move || icon_only.then(|| t("ui-download"));
+    move || {
+        match state.download_method() {
+        Download::Link => view! {
+            <a class=class href=url.get_value() download rel="external" data-action="download" aria-label=label title=label>
+                {icon("download")}
+                {(!icon_only).then(|| tr("ui-download"))}
+            </a>
+        }
+        .into_any(),
+        Download::Shell => view! {
+            <button class=class type="button" data-action="save-file" aria-label=label title=label on:click=move |_| {
+                let absolute = format!("{}{}", util::origin(), url.get_value());
+                leptos::task::spawn_local(async move {
+                    let args = util::shell_args(&[("url", &absolute), ("name", &name.get_value())]);
+                    if util::shell_call("save_file", &args).await.is_some() {
+                        app().success(crate::i18n::tu("ui-file-saved"));
+                    } else {
+                        app().error_text(crate::i18n::tu("ui-file-save-failed"));
+                    }
+                });
+            }>
+                {icon("download")}
+                {(!icon_only).then(|| tr("ui-download"))}
+            </button>
+        }
+        .into_any(),
+        Download::Unavailable => ().into_any(),
+    }
+    }
+}

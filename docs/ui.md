@@ -140,6 +140,20 @@ The same build serves three situations and discovers which one it is in:
 - **Phones.** Below 720 px the layout switches to Home / Graph / More with bottom sheets,
   safe-area padding, pull-to-refresh and a formatting bar above the keyboard.
 
+### Shell commands
+
+Inside the shell the UI calls `window.__TAURI__.core.invoke(name, args)`. Every call is optional:
+without the shell, or when a command is rejected, the UI falls back as described.
+
+| Command | Arguments | Answer | Used for | Without it |
+|---|---|---|---|---|
+| `app_info` | none | `{ version, platform, arch, mobile, self_update, save_file? }` | once at startup; `mobile` hides the local folder and *Open folder*, `self_update: false` replaces the update check with a note | desktop defaults |
+| `reveal_path` | `{ path }` | ignored | *Open folder*, with the `path` answered by `POST /desktop/open-folder` | the request alone |
+| `pick_folder` | none | a path, or `null` when canceled | *Change…* in the onboarding and in *This device*; the path goes to `POST /desktop/settings` | a typed path |
+| `check_for_updates` | none | `{ available, version?, notes? }` | *Check for updates*, answered inline | no button |
+| `save_file` | `{ url, name }` (absolute URL) | ignored | saving an attachment on a phone, only when `app_info.save_file` is true | no download action on a phone |
+| `open_external` | `{ url }` | ignored | links that leave the app | a new tab |
+
 ## History and diff
 
 The history view (`?history` on a file URL) compares any two versions. The diff is computed in

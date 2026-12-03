@@ -530,7 +530,12 @@ pub fn NoteView(path: String) -> impl IntoView {
             <div class=head_class()>
                 <FileHeader path=path.get_value()>
                     <PresenceBadge path=path.get_value() />
-                    <span class="save-state" role="status" aria-live="polite">
+                    <span
+                        class="save-state"
+                        role="status"
+                        aria-live="polite"
+                        data-state=move || if saving.get() { "saving" } else if dirty.get() { "unsaved" } else { "saved" }
+                    >
                         {move || {
                             if saving.get() {
                                 t("ui-saving")
@@ -665,7 +670,7 @@ fn Viewer(path: String) -> impl IntoView {
                         <div class="muted">{paths::human_size(size)} " · " {tr(hint)}</div>
                     </div>
                     {open.then(|| view! { <a class="btn" href=src.clone() target="_blank" rel="noopener external">{tr("ui-open-new-tab")}</a> })}
-                    <a class="btn primary" href=download.clone() download rel="external">{icon("download")}{tr("ui-download")}</a>
+                    <crate::components::ui::DownloadLink url=download.clone() name=name.clone() class="btn primary" />
                 </div>
             }
         }
@@ -692,12 +697,13 @@ fn Viewer(path: String) -> impl IntoView {
         _ => card("ui-viewer-unknown", false).into_any(),
     };
     let show_download = matches!(kind, FileKind::Image | FileKind::Audio | FileKind::Video | FileKind::Text);
+    let header_name = name.clone();
     view! {
         <article class="viewer">
             <div class=head_class()>
                 <FileHeader path=path.clone()>
                     {show_download.then(|| view! {
-                        <a class="icon-btn" href=download.clone() download rel="external" aria-label=tr("ui-download") title=tr("ui-download")>{icon("download")}</a>
+                        <crate::components::ui::DownloadLink url=download.clone() name=header_name.clone() class="icon-btn" icon_only=true />
                     })}
                 </FileHeader>
             </div>

@@ -298,7 +298,13 @@ pub fn HistoryView(path: String) -> impl IntoView {
                 });
                 let seq = c.seq;
                 let deleted = c.op == "delete";
-                let created = Some(seq) == oldest && !deleted;
+                let kind = c.kind(Some(seq) == oldest);
+                // A move is told as such, with the way to the other half of the story.
+                let moved = match &kind {
+                    ChangeKind::MovedFrom(other) => Some(("ui-moved-from", other.clone())),
+                    ChangeKind::MovedTo(other) => Some(("ui-moved-to", other.clone())),
+                    _ => None,
+                };
                 view! {
                     {header}
                     <a
@@ -316,10 +322,17 @@ pub fn HistoryView(path: String) -> impl IntoView {
                         </span>
                         <span class="tl-tags">
                             {(Some(seq) == newest && !deleted).then(|| view! { <span class="pill ok">{tr("ui-version-current")}</span> })}
-                            {deleted.then(|| view! { <span class="pill danger">{tr("ui-deleted")}</span> })}
-                            {created.then(|| view! { <span class="pill neutral">{tr("ui-version-created")}</span> })}
+                            {(kind == ChangeKind::Deleted).then(|| view! { <span class="pill danger">{tr("ui-deleted")}</span> })}
+                            {(kind == ChangeKind::Created).then(|| view! { <span class="pill neutral">{tr("ui-version-created")}</span> })}
+                            {moved.is_some().then(|| view! { <span class="pill accent">{tr("ui-moved")}</span> })}
                         </span>
                     </a>
+                    {moved.map(|(key, other)| view! {
+                        <a class="tl-move" data-move=key href=history_url(&slug.get_value(), &other, None, None) title=other.clone()>
+                            {icon("history")}
+                            <span>{ta(key, &[("path", &other)])}</span>
+                        </a>
+                    })}
                 }
             })
             .collect_view()
@@ -426,7 +439,7 @@ pub fn HistoryView(path: String) -> impl IntoView {
                                     <span class="grow"></span>
                                     <Show when=move || !to_deleted()>
                                         {move || download_url().map(|u| view! {
-                                            <a class="btn small" href=u download rel="external">{icon("download")}{tr("ui-download")}</a>
+                                            <crate::components::ui::DownloadLink url=u name=paths::file_name(&path.get_value()).to_string() class="btn small" />
                                         })}
                                     </Show>
                                     <Show when=move || can_write.get() && !to_is_current() && !to_deleted()>

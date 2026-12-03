@@ -276,7 +276,11 @@ pub fn Shell() -> impl IntoView {
                         Main::Graph => t("ui-graph"),
                         Main::Search => t("ui-search"),
                         Main::Settings(_) => t("ui-settings"),
-                        Main::Admin(_) => t("ui-members-sharing"),
+                        Main::Admin(tab) => pages::admin::ADMIN_TABS
+                            .iter()
+                            .find(|entry| entry.0 == tab)
+                            .map(|entry| t(entry.1))
+                            .unwrap_or_else(|| t("ui-members-sharing")),
                         Main::Activity => t("ui-activity"),
                         Main::Folder(p) if !p.is_empty() => paths::file_name(&p).to_string(),
                         Main::Folder(_) => t("ui-home"),

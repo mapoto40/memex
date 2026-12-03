@@ -9,6 +9,7 @@
 // Extra endpoints, for the tests only:
 //   POST /__double/sync   merge the JSON body into the sync state and announce it
 //   GET  /__double/log    what the UI asked the "device" to do (open-folder…)
+//   DELETE /api/v1/me is answered here too, so no real account is deleted
 'use strict';
 const http = require('http');
 const net = require('net');
@@ -46,6 +47,8 @@ function start(upstream, opts = {}) {
     user: state.user,
     local_folder: state.localFolder,
     version: state.version,
+    // A field the UI does not know: it must be ignored.
+    language: 'fr',
     sync: state.sync,
   });
   // Unmasked text frame, server to client.
@@ -125,6 +128,7 @@ function start(upstream, opts = {}) {
     const account = (await login.json()).user;
     state.cookie = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
     state.user = { name: account.name, email: account.email };
+    state.password = body.password;
     state.connected = true;
     // The first sync starts right away and takes a moment.
     state.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
@@ -159,7 +163,9 @@ function start(upstream, opts = {}) {
           setTimeout(finishSync, 400);
         }
         return json(res, 200, view());
-      case 'open-folder': return json(res, 200, view());
+      case 'open-folder':
+        // The local instance answers with the folder; revealing it is the shell's job.
+        return json(res, 200, { path: body.brain ? `${state.localFolder}/${body.brain}` : state.localFolder });
       case 'settings':
         if (typeof body.local_folder === 'string') {
           if (!body.local_folder.startsWith('/')) return fail(res, 400, 'error-path-invalid', 'This path is not valid.');
@@ -210,6 +216,7 @@ function start(upstream, opts = {}) {
         }
         if (patch.status) state.sync.status = patch.status;
         if ('error' in patch) state.sync.error = patch.error;
+        if (typeof patch.last_admin === 'boolean') state.lastAdmin = patch.last_admin;
         for (const b of patch.brains || []) {
           const known = state.sync.brains.find((k) => k.slug === b.slug);
           if (known) Object.assign(known, b);
@@ -218,6 +225,18 @@ function start(upstream, opts = {}) {
         return json(res, 200, view());
       }
       if (path === '/__double/log') return json(res, 200, log);
+      if (path === '/api/v1/me' && req.method === 'DELETE') {
+        // Account deletion is only played here: the account on the test server is kept.
+        const body = JSON.parse((await readBody(req)).toString() || '{}');
+        log.push({ call: 'delete-account', body: { password: body.password ? '(given)' : '' } });
+        if (!state.connected) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
+        if (body.password !== state.password) return fail(res, 403, 'error-credentials', 'Wrong e-mail or password.');
+        if (state.lastAdmin) return fail(res, 409, 'error-last-admin', 'The last administrator cannot be removed or demoted.');
+        Object.assign(state, { connected: false, cookie: '', user: null, sync: { status: 'idle', last_sync: null, error: null, brains: [] } });
+        for (const s of sockets) s.destroy();
+        res.writeHead(204);
+        return res.end();
+      }
       if (path.startsWith('/api/v1/desktop/')) return await desktop(req, res, path.slice('/api/v1/desktop/'.length));
       if (path.startsWith('/api/v1/') && path !== '/api/v1/status') {
         if (!state.connected) return fail(res, 401, 'error-unauthorized', 'Please sign in.');

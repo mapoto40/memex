@@ -837,10 +837,25 @@ a, button, input, select, textarea, label, [role="button"] { touch-action: manip
 
 @media (max-width: 720px) {
   * { -webkit-tap-highlight-color: transparent; }
-  /* The save state stays available to assistive technology; the bar has no room for it. */
-  .m-top .save-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* No room for words in the bar: the save state is a dot (its text stays for assistive technology). */
+  .m-top .save-state { font-size: 0; width: 8px; height: 8px; border-radius: 50%; flex: none; margin: 0 4px; }
+  .m-top .save-state[data-state="unsaved"] { background: var(--warn); }
+  .m-top .save-state[data-state="saving"] { background: var(--accent); animation: pulse 0.9s ease-in-out infinite; }
   .scrolled .m-top .back span { visibility: hidden; }
   .m-top .back { max-width: 45%; }
   .conflict .row { flex-wrap: wrap; }
 }
 .conflict { display: flex; flex-direction: column; gap: 12px; }
+
+@keyframes pulse { 50% { opacity: 0.35; } }
+.tl-move { display: flex; align-items: center; gap: 6px; margin: -2px 0 4px 27px; padding: 2px 6px; font-size: 12px; color: var(--accent-text); border-radius: 6px; min-width: 0; }
+.tl-move span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-move .icon { width: 12px; height: 12px; flex: none; }
+.danger-zone { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.danger-zone h2 { color: var(--danger); }
+.sync-chip { display: none; }
+@media (max-width: 720px) {
+  .sync-chip { display: grid; place-items: center; width: 44px; height: 44px; flex: none; }
+  .sync-chip .dot { width: 10px; height: 10px; }
+  .tl-move { min-height: 36px; }
+}

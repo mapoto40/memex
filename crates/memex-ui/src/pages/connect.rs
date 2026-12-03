@@ -2,7 +2,7 @@
 
 use crate::api;
 use crate::components::icons::icon;
-use crate::components::sync::brain_status_label;
+use crate::components::sync::{brain_status_label, choose_folder, FolderChoice};
 use crate::components::ui::{Field, FormError};
 use crate::i18n::{self, t, tr};
 use crate::logic::desktop::{brain_synced, parse_invitation, parse_server, DesktopState};
@@ -158,7 +158,14 @@ pub fn Connect() -> impl IntoView {
                         crate::realtime::connect();
                         state.load_brains().await;
                     }
-                    step.set(Step::Folder);
+                    // Phones have no folder to choose: straight to the first sync.
+                    if state.has_visible_folder_untracked() {
+                        step.set(Step::Folder);
+                    } else {
+                        step.set(Step::Sync);
+                        let _ = api::exec::<()>("POST", "/desktop/sync", None).await;
+                        state.load_desktop().await;
+                    }
                 }
                 Err(e) => {
                     started.try_set_value(false);
@@ -200,6 +207,24 @@ pub fn Connect() -> impl IntoView {
             busy.set(false);
         });
     };
+
+    // "Change…": the shell's folder dialog when there is one, else a field to type the path in.
+    let change_folder =
+        move |_| {
+            spawn_local(async move {
+                match choose_folder().await {
+                    FolderChoice::NoPicker => folder_edit.set(true),
+                    FolderChoice::Canceled => {}
+                    FolderChoice::Saved => {
+                        folder.set(state.desktop.with_untracked(|d| {
+                            d.as_ref().map(|d| d.local_folder.clone()).unwrap_or_default()
+                        }));
+                        error.set(None);
+                    }
+                    FolderChoice::Failed(message) => error.set(Some(message)),
+                }
+            });
+        };
 
     // While the first sync runs, ask for the state regularly: events may be missed.
     Effect::new(move |_| {
@@ -333,7 +358,7 @@ pub fn Connect() -> impl IntoView {
                                     <div class="folder-box" data-folder>
                                         {icon("folder")}
                                         <span class="mono grow">{move || folder.get()}</span>
-                                        <button class="btn small" type="button" data-action="change-folder" on:click=move |_| folder_edit.set(true)>{tr("ui-change")}</button>
+                                        <button class="btn small" type="button" data-action="change-folder" on:click=change_folder>{tr("ui-change")}</button>
                                     </div>
                                 }
                             >

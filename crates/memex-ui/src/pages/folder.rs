@@ -379,6 +379,7 @@ pub fn FolderView(dir: String) -> impl IntoView {
                             <span class="m-top-title">{title}</span>
                             <Logo size=26 mono=true />
                             <span class="grow"></span>
+                            <crate::components::sync::SyncDot />
                             <Show when=move || level.get().can_write()>
                                 <button class="icon-btn" type="button" aria-label=tr("ui-new-note") on:click=new_note>{icon("edit")}</button>
                             </Show>

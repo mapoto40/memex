@@ -237,11 +237,43 @@ fn Device() -> impl IntoView {
             busy.set(false);
         });
     };
+    // Result of the last update check: (translation key, version).
+    let update = RwSignal::new(None::<(&'static str, String)>);
+    let checking = RwSignal::new(false);
     let check_updates = move |_| {
-        if util::shell_invoke("check_for_updates", &wasm_bindgen::JsValue::UNDEFINED).is_some() {
-            state.info(tu("ui-device-update-checking"));
-        }
+        checking.set(true);
+        spawn_local(async move {
+            // The shell shows its own prompt when an update exists; this line says what it found.
+            let answer = util::shell_call_json::<crate::logic::desktop::UpdateCheck>(
+                "check_for_updates",
+                &wasm_bindgen::JsValue::UNDEFINED,
+            )
+            .await;
+            update.set(Some(match answer {
+                Some(check) => check.message(),
+                None => ("ui-device-update-failed", String::new()),
+            }));
+            checking.set(false);
+        });
     };
+    let change_folder =
+        move |_| {
+            spawn_local(async move {
+                use crate::components::sync::{choose_folder, FolderChoice};
+                match choose_folder().await {
+                    FolderChoice::NoPicker => {
+                        folder.set(state.desktop.with_untracked(|d| {
+                            d.as_ref().map(|d| d.local_folder.clone()).unwrap_or_default()
+                        }));
+                        editing.set(true);
+                    }
+                    FolderChoice::Canceled => {}
+                    FolderChoice::Saved => state.success(tu("ui-saved")),
+                    FolderChoice::Failed(message) => state.error_text(message),
+                }
+            });
+        };
+    let self_update = move || state.app_info.with(|i| i.as_ref().map(|i| i.self_update).unwrap_or(true));
 
     view! {
         <div class="panel" data-panel="device">
@@ -251,16 +283,14 @@ fn Device() -> impl IntoView {
                 <dd class="mono" data-field="server">{move || desktop().server_url.unwrap_or_default()}</dd>
                 <dt>{tr("ui-account")}</dt>
                 <dd>{move || crate::components::sync::device_summary(&desktop()).1}</dd>
+                <Show when=move || state.has_visible_folder()>
                 <dt>{tr("ui-device-folder")}</dt>
                 <dd>
                     <Show
                         when=move || editing.get()
                         fallback=move || view! {
                             <span class="mono" data-field="folder">{move || desktop().local_folder}</span> " "
-                            <button class="btn small" type="button" data-action="change-folder" on:click=move |_| {
-                                folder.set(desktop().local_folder);
-                                editing.set(true);
-                            }>{tr("ui-change")}</button>
+                            <button class="btn small" type="button" data-action="change-folder" on:click=change_folder>{tr("ui-change")}</button>
                         }
                     >
                         <form class="row" on:submit=save_folder>
@@ -270,11 +300,20 @@ fn Device() -> impl IntoView {
                         </form>
                     </Show>
                 </dd>
+                </Show>
                 <dt>{tr("ui-device-version")}</dt>
                 <dd>
-                    <span class="mono">{move || desktop().version}</span> " "
-                    {can_update.then(|| view! {
-                        <button class="btn small" type="button" data-action="check-updates" on:click=check_updates>{tr("ui-update-check")}</button>
+                    <span class="mono" data-field="version">
+                        {move || state.app_info.with(|i| i.as_ref().map(|i| i.version.clone())).filter(|v| !v.is_empty()).unwrap_or_else(|| desktop().version)}
+                    </span> " "
+                    <Show when=move || can_update && self_update()>
+                        <button class="btn small" type="button" data-action="check-updates" disabled=move || checking.get() on:click=check_updates>{tr("ui-update-check")}</button>
+                    </Show>
+                    <Show when=move || can_update && !self_update()>
+                        <div class="muted" style="font-size:12px" data-note="store-updates">{tr("ui-device-update-store")}</div>
+                    </Show>
+                    {move || update.get().map(|(key, version)| view! {
+                        <div class="muted" style="font-size:12px" role="status" data-update=key>{ta(key, &[("version", &version)])}</div>
                     })}
                 </dd>
             </dl>
@@ -437,6 +476,80 @@ fn Profile() -> impl IntoView {
             <FormError error=pw_error />
             <div class="row"><button class="btn" type="submit">{tr("ui-password-change")}</button></div>
         </form>
+        <DeleteAccount />
+    }
+}
+
+/// "Delete my account": irreversible, so the e-mail is typed and the
+/// password asked again.
+#[component]
+fn DeleteAccount() -> impl IntoView {
+    let state = app();
+    let open = RwSignal::new(false);
+    let typed = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let email = move || state.me().map(|m| m.user.email).unwrap_or_default();
+    let matches = move || !email().is_empty() && typed.get().trim().eq_ignore_ascii_case(&email());
+
+    let submit = move |e: SubmitEvent| {
+        e.prevent_default();
+        if busy.get_untracked() || !matches() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let body = json!({ "password": password.get_untracked() });
+        spawn_local(async move {
+            match api::exec("DELETE", "/me", Some(&body)).await {
+                Ok(()) => {
+                    open.set(false);
+                    state.account_closed();
+                }
+                Err(e) => error.set(Some(match (e.status, e.code.as_str()) {
+                    // A server that does not know this request yet.
+                    (404 | 405, _) => tu("ui-delete-account-unavailable"),
+                    (_, "error-last-admin") => tu("ui-delete-account-last-admin"),
+                    _ => e.text(),
+                })),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <div class="panel danger-zone" data-panel="delete-account">
+            <h2>{tr("ui-delete-account")}</h2>
+            <p class="muted">{tr("ui-delete-account-hint")}</p>
+            <div class="row">
+                <button class="btn danger" type="button" data-action="delete-account" on:click=move |_| {
+                    typed.set(String::new());
+                    password.set(String::new());
+                    error.set(None);
+                    open.set(true);
+                }>{tr("ui-delete-account")}</button>
+            </div>
+        </div>
+        <Show when=move || open.get()>
+            <crate::components::ui::Dialog title=Signal::derive(|| t("ui-delete-account")) on_close=move |_| open.set(false)>
+                <form class="form" on:submit=submit data-form="delete-account">
+                    <p class="notice warn">{tr("ui-delete-account-explain")}</p>
+                    <label class="field">
+                        <span class="field-label">{move || ta("ui-delete-account-type", &[("email", &email())])}</span>
+                        <input type="email" name="confirm-email" autocomplete="off" bind:value=typed />
+                    </label>
+                    <Field label="ui-current-password" value=password kind="password" autocomplete="current-password" name="delete-password" required=true />
+                    <FormError error=error />
+                    <div class="dialog-actions">
+                        <button class="btn" type="button" on:click=move |_| open.set(false)>{tr("ui-cancel")}</button>
+                        <button class="btn danger" type="submit" data-action="delete-account-confirm" disabled=move || busy.get() || !matches() || password.get().is_empty()>
+                            {tr("ui-delete-account-confirm")}
+                        </button>
+                    </div>
+                </form>
+            </crate::components::ui::Dialog>
+        </Show>
     }
 }
 

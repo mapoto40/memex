@@ -69,6 +69,99 @@ pub struct DesktopState {
     pub sync: SyncState,
 }
 
+/// What the shell says about itself (`app_info`). Everything is optional:
+/// an older shell that lacks a field behaves like a desktop that can do it all.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AppInfo {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub arch: String,
+    /// Phone or tablet: no user-visible folder of notes.
+    #[serde(default)]
+    pub mobile: bool,
+    /// The app can update itself (otherwise a store or a package manager does).
+    #[serde(default = "yes")]
+    pub self_update: bool,
+    /// The shell offers `save_file` (files cannot be downloaded from a mobile web view).
+    #[serde(default)]
+    pub save_file: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for AppInfo {
+    fn default() -> Self {
+        AppInfo {
+            version: String::new(),
+            platform: String::new(),
+            arch: String::new(),
+            mobile: false,
+            self_update: true,
+            save_file: false,
+        }
+    }
+}
+
+/// Answer of the shell's `check_for_updates`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct UpdateCheck {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl UpdateCheck {
+    /// Translation key of the line shown after a check, and its `{ $version }`.
+    pub fn message(&self) -> (&'static str, String) {
+        match (self.available, self.version.as_deref().filter(|v| !v.is_empty())) {
+            (true, Some(v)) => ("ui-device-update-available", v.to_string()),
+            (true, None) => ("ui-device-update-available-unknown", String::new()),
+            (false, _) => ("ui-device-up-to-date", String::new()),
+        }
+    }
+}
+
+/// Answer of `POST /desktop/open-folder`: the folder for the shell to reveal.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct OpenFolder {
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// How files leave the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Download {
+    /// An ordinary `<a download>` link.
+    Link,
+    /// The shell's `save_file` command.
+    Shell,
+    /// Not possible here: do not offer it.
+    Unavailable,
+}
+
+/// A mobile web view ignores download links, so only the shell can save a file there.
+pub fn download_method(info: Option<&AppInfo>) -> Download {
+    match info {
+        Some(i) if i.mobile && i.save_file => Download::Shell,
+        Some(i) if i.mobile => Download::Unavailable,
+        _ => Download::Link,
+    }
+}
+
+/// Local-folder controls and "Open folder" only make sense where the user
+/// can see the folder.
+pub fn has_visible_folder(info: Option<&AppInfo>) -> bool {
+    !info.map(|i| i.mobile).unwrap_or(false)
+}
+
 /// What the status footer says, most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Summary {
@@ -303,6 +396,56 @@ mod tests {
             serde_json::from_str(r#"{"desktop":true,"connected":false,"server_url":null,"user":null}"#)
                 .unwrap();
         assert!(!s.connected && s.user.is_none() && s.sync.brains.is_empty());
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_everywhere() {
+        let s: DesktopState = serde_json::from_str(
+            r#"{"desktop":true,"connected":true,"language":"fr","future":{"x":1},"user":{"name":"M","email":"m@x","avatar":null},
+                "sync":{"status":"idle","paused":false,"brains":[{"slug":"a","status":"idle","pending":0,"bytes":12,"conflicts":[{"path":"a","conflict_path":"b","at":1}]}]}}"#,
+        )
+        .unwrap();
+        assert!(s.connected);
+        assert_eq!(s.sync.brains[0].conflicts.len(), 1);
+        let i: AppInfo = serde_json::from_str(r#"{"version":"1.2.0","platform":"ios","arch":"aarch64","mobile":true,"self_update":false,"build":42}"#).unwrap();
+        assert!(i.mobile && !i.self_update && !i.save_file);
+        let u: UpdateCheck =
+            serde_json::from_str(r#"{"available":true,"version":"1.3.0","notes":"x","channel":"stable"}"#)
+                .unwrap();
+        assert_eq!(u.message(), ("ui-device-update-available", "1.3.0".to_string()));
+        let o: OpenFolder = serde_json::from_str(r#"{"path":"/home/m/Memex/agence","opened":true}"#).unwrap();
+        assert_eq!(o.path.as_deref(), Some("/home/m/Memex/agence"));
+        assert_eq!(serde_json::from_str::<OpenFolder>("{}").unwrap().path, None);
+    }
+
+    #[test]
+    fn shell_capabilities() {
+        // No shell at all, or an older one that says little: a full desktop.
+        let old: AppInfo = serde_json::from_str("{}").unwrap();
+        assert!(old.self_update && !old.mobile);
+        assert_eq!(old, AppInfo::default());
+        assert_eq!(download_method(None), Download::Link);
+        assert_eq!(download_method(Some(&old)), Download::Link);
+        assert!(has_visible_folder(None) && has_visible_folder(Some(&old)));
+        let phone = AppInfo { mobile: true, self_update: false, ..AppInfo::default() };
+        assert_eq!(download_method(Some(&phone)), Download::Unavailable);
+        assert!(!has_visible_folder(Some(&phone)));
+        let phone_saving = AppInfo { save_file: true, ..phone };
+        assert_eq!(download_method(Some(&phone_saving)), Download::Shell);
+        // Update check messages.
+        assert_eq!(UpdateCheck::default().message().0, "ui-device-up-to-date");
+        assert_eq!(
+            UpdateCheck { available: true, version: None, notes: None }.message().0,
+            "ui-device-update-available-unknown"
+        );
+        assert_eq!(
+            UpdateCheck { available: true, version: Some(String::new()), notes: None }.message().0,
+            "ui-device-update-available-unknown"
+        );
+        assert_eq!(
+            UpdateCheck { available: false, version: Some("9".into()), notes: None }.message().0,
+            "ui-device-up-to-date"
+        );
     }
 
     #[test]

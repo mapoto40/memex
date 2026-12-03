@@ -22,7 +22,7 @@ const T = {
     home: 'Home', graph: 'Graph', more: 'More', resume: 'Resume', folders: 'Folders', recently: 'Recently changed',
     other: 'Français', otherSettings: 'Réglages', wrongPassword: 'Wrong e-mail or password', inText: 'In the text',
     restore: 'Restore this version', forbidden: 'You do not have permission', returnTo: 'Return to',
-    once: 'only shown once', active: 'active',
+    once: 'only shown once', active: 'active', deleteUnavailable: 'not available on this server',
   },
   fr: {
     setupNoKey: 'affiché par l’installeur', noBrain: 'Pas encore de brain', newBrain: 'Nouveau brain', synced: 'Synchronisé',
@@ -33,7 +33,7 @@ const T = {
     home: 'Accueil', graph: 'Graphe', more: 'Plus', resume: 'Reprendre', folders: 'Dossiers', recently: 'Récemment modifiées',
     other: 'English', otherSettings: 'Settings', wrongPassword: 'E-mail ou mot de passe incorrect', inText: 'Dans le texte',
     restore: 'Restaurer cette version', forbidden: 'pas la permission', returnTo: 'Retourner sur',
-    once: 'affiché qu’une seule fois', active: 'actif',
+    once: 'affiché qu’une seule fois', active: 'actif', deleteUnavailable: 'pas disponible sur ce serveur',
   },
 }[LANG];
 
@@ -793,6 +793,46 @@ const { test, watch, newContext, api, row, menuItem, contextMenu, saved, mode, s
     assert((await page.locator('.subnav a').count()) === 2, 'members and invitations tabs only');
     await page.goto(`${BASE}/admin/audit`);
     assert((await page.locator('[data-table=audit]').count()) === 0, 'no audit log for members');
+    await ctx.close();
+    pages.splice(pages.indexOf(page), 1);
+  });
+
+  await test('delete my account: confirmation, wrong password, then signed out (or "not available" on an older server)', async () => {
+    const inv = await A.post('/invitations', { role: 'member', grants: [] });
+    const ctx = await newContext(browser);
+    const page = await ctx.newPage();
+    watch(page, 'leaver');
+    await page.goto(BASE + new URL(inv.url).pathname);
+    await page.fill('input[name=name]', 'Léa Petit');
+    await page.fill('input[name=email]', 'lea@example.org');
+    await page.fill('input[name=password]', PASSWORD);
+    await page.click('button[type=submit]');
+    await page.waitForURL(BASE + '/');
+    // Capability probe: a wrong password deletes nothing and tells whether the endpoint exists.
+    const probe = await ctx.request.delete(BASE + '/api/v1/me', { data: { password: 'wrong-' + PASSWORD }, headers: { origin: BASE } });
+    const available = ![404, 405].includes(probe.status());
+    await page.goto(`${BASE}/settings/profile`);
+    await page.locator('[data-panel=delete-account] [data-action=delete-account]').click();
+    const form = page.locator('[data-form=delete-account]');
+    const confirm = form.locator('[data-action=delete-account-confirm]');
+    await page.fill('input[name=delete-password]', available ? 'wrong-' + PASSWORD : PASSWORD);
+    await page.fill('input[name=confirm-email]', 'lea@example.com');
+    assert(await confirm.isDisabled(), 'another e-mail does not confirm');
+    await page.fill('input[name=confirm-email]', 'lea@example.org');
+    await confirm.click();
+    if (!available) {
+      await form.locator('.form-error', { hasText: T.deleteUnavailable }).waitFor();
+      console.log('       account deletion — skipped: backend not available (DELETE /api/v1/me -> ' + probe.status() + ')');
+    } else {
+      await form.locator('.form-error').waitFor();
+      consoleErrors.length = 0; // the refused attempt logs its 403
+      await page.fill('input[name=delete-password]', PASSWORD);
+      await confirm.click();
+      await page.waitForURL('**/login');
+      assert((await ctx.request.get(BASE + '/api/v1/me')).status() === 401, 'the session is gone');
+      assert(!JSON.stringify(await A.get('/users')).includes('lea@example.org'), 'the account is gone');
+    }
+    consoleErrors.length = 0;
     await ctx.close();
     pages.splice(pages.indexOf(page), 1);
   });

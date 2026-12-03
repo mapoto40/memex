@@ -5,14 +5,60 @@ use crate::components::diffview::{DiffStats, DiffView};
 use crate::components::icons::icon;
 use crate::components::ui::{Dialog, FormError, Skeleton};
 use crate::i18n::{relative_time, t, ta, tr, tu};
-use crate::logic::desktop::{BrainSync, Conflict, DesktopState, Summary};
+use crate::logic::desktop::{BrainSync, Conflict, DesktopState, OpenFolder, Summary};
 use crate::logic::diff::{diff, diff_note};
 use crate::logic::paths;
 use crate::logic::tree;
 use crate::state::{app, url_for};
+use crate::util;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::json;
+
+/// "Open folder": the local instance says where the folder is, the shell
+/// shows it in the file manager.
+pub async fn open_folder(brain: Option<String>) {
+    let state = app();
+    let body = match brain {
+        Some(b) => json!({ "brain": b }),
+        None => json!({}),
+    };
+    match api::send::<_, OpenFolder>("POST", "/desktop/open-folder", &body).await {
+        Ok(answer) => {
+            if let Some(path) = answer.path.filter(|p| !p.is_empty()) {
+                util::shell_call("reveal_path", &util::shell_args(&[("path", &path)])).await;
+            }
+        }
+        Err(e) => state.error(&e),
+    }
+}
+
+/// Result of "Change…" on the notes folder.
+pub enum FolderChoice {
+    /// No native picker here: the caller shows a field to type the path in.
+    NoPicker,
+    Canceled,
+    Saved,
+    Failed(String),
+}
+
+/// Lets the user pick the notes folder with the shell's dialog and saves it.
+pub async fn choose_folder() -> FolderChoice {
+    let state = app();
+    let Some(answer) = util::shell_call("pick_folder", &wasm_bindgen::JsValue::UNDEFINED).await else {
+        return FolderChoice::NoPicker;
+    };
+    let Some(path) = answer.as_string().filter(|p| !p.is_empty()) else {
+        return FolderChoice::Canceled;
+    };
+    match api::send::<_, DesktopState>("POST", "/desktop/settings", &json!({ "local_folder": path })).await {
+        Ok(desktop) => {
+            state.set_desktop(desktop);
+            FolderChoice::Saved
+        }
+        Err(e) => FolderChoice::Failed(e.text()),
+    }
+}
 
 /// "3 changes to send", "Up to date"…
 pub fn brain_status_label(b: &BrainSync) -> String {
@@ -50,6 +96,19 @@ pub fn SyncButton(#[prop(into)] on_click: Callback<()>) -> impl IntoView {
     }
 }
 
+/// Phones: the sync state as a dot in the Home header, leading to "This device".
+#[component]
+pub fn SyncDot() -> impl IntoView {
+    let state = app();
+    view! {
+        <Show when=move || state.desktop.with(|d| d.as_ref().map(|d| d.connected).unwrap_or(false))>
+            <a class="sync-chip" href="/settings/device" data-sync-dot=move || format!("{:?}", summary()).to_lowercase() aria-label=move || summary_label(summary()) title=move || summary_label(summary())>
+                <span class=move || format!("dot {}", summary().tone())></span>
+            </a>
+        </Show>
+    }
+}
+
 /// Per-brain state, actions and conflicts. Used in the footer popover and in
 /// "This device".
 #[component]
@@ -68,16 +127,8 @@ pub fn SyncPanel() -> impl IntoView {
             busy.set(false);
         });
     };
-    let open_folder = move |brain: Option<String>| {
-        let body = match brain {
-            Some(b) => json!({ "brain": b }),
-            None => json!({}),
-        };
-        spawn_local(async move {
-            if let Err(e) = api::exec("POST", "/desktop/open-folder", Some(&body)).await {
-                state.error(&e);
-            }
-        });
+    let reveal = move |brain: Option<String>| {
+        spawn_local(async move { open_folder(brain).await });
     };
     let sync = move || state.desktop.with(|d| d.as_ref().map(|d| d.sync.clone()).unwrap_or_default());
 
@@ -108,9 +159,11 @@ pub fn SyncPanel() -> impl IntoView {
                                     </small>
                                     {b.error.clone().filter(|e| !e.is_empty()).map(|e| view! { <small class="sync-error">{e}</small> })}
                                 </span>
-                                <button class="icon-btn" type="button" aria-label=tr("ui-sync-open-folder") title=tr("ui-sync-open-folder") on:click=move |_| open_folder(Some(slug.clone()))>
-                                    {icon("folder")}
-                                </button>
+                                {state.has_visible_folder().then(|| view! {
+                                    <button class="icon-btn" type="button" data-action="open-brain-folder" aria-label=tr("ui-sync-open-folder") title=tr("ui-sync-open-folder") on:click=move |_| reveal(Some(slug.clone()))>
+                                        {icon("folder")}
+                                    </button>
+                                })}
                             </div>
                         }
                     }).collect_view().into_any()
@@ -142,9 +195,11 @@ pub fn SyncPanel() -> impl IntoView {
                 <button class="btn small" type="button" data-action="sync-now" disabled=move || busy.get() || sync().status == "syncing" on:click=sync_now>
                     {icon("refresh")}{tr("ui-sync-now")}
                 </button>
-                <button class="btn small" type="button" data-action="open-folder" on:click=move |_| open_folder(None)>
-                    {icon("folder")}{tr("ui-sync-open-folder")}
-                </button>
+                <Show when=move || state.has_visible_folder()>
+                    <button class="btn small" type="button" data-action="open-folder" on:click=move |_| reveal(None)>
+                        {icon("folder")}{tr("ui-sync-open-folder")}
+                    </button>
+                </Show>
                 <span class="grow"></span>
                 <span class="muted" style="font-size:12px">
                     {move || match sync().last_sync {

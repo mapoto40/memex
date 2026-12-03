@@ -12,9 +12,30 @@ const EMAIL = process.env.ADMIN_EMAIL || 'matteo.leroy@example.org';
 const SLUG = 'mon-agence';
 
 const T = {
-  en: { insecure: 'not encrypted', invalid: 'does not look like a server address', wrong: 'Wrong e-mail or password', offline: 'You are offline', needs: 'Needs a connection', pending: '3 changes to send', conflict: '1 conflict', upToDate: 'Up to date', copy: 'my version' },
-  fr: { insecure: 'pas chiffrée', invalid: 'ne ressemble pas à une adresse', wrong: 'E-mail ou mot de passe incorrect', offline: 'Tu es hors ligne', needs: 'Connexion nécessaire', pending: '3 modifications à envoyer', conflict: '1 conflit', upToDate: 'À jour', copy: 'ma version' },
+  en: { insecure: 'not encrypted', invalid: 'does not look like a server address', wrong: 'Wrong e-mail or password', offline: 'You are offline', needs: 'Needs a connection', pending: '3 changes to send', conflict: '1 conflict', upToDate: 'Up to date', copy: 'my version', lastAdmin: 'last administrator' },
+  fr: { insecure: 'pas chiffrée', invalid: 'ne ressemble pas à une adresse', wrong: 'E-mail ou mot de passe incorrect', offline: 'Tu es hors ligne', needs: 'Connexion nécessaire', pending: '3 modifications à envoyer', conflict: '1 conflit', upToDate: 'À jour', copy: 'ma version', lastAdmin: 'dernier administrateur' },
 }[LANG];
+
+// A stand-in for the shell's `window.__TAURI__`, injected before the app
+// starts. It records every invocation in `window.__invoked` and answers
+// from `config`; a command it does not know is rejected, like the real one.
+function shellStub(config) {
+  window.__invoked = [];
+  const answers = {
+    app_info: () => config.info,
+    pick_folder: () => config.pick === undefined ? null : config.pick,
+    check_for_updates: () => config.update,
+    reveal_path: () => null,
+    open_external: () => null,
+  };
+  if (config.info && config.info.save_file) answers.save_file = () => null;
+  window.__TAURI__ = { core: { invoke: (command, args) => {
+    window.__invoked.push([command, args || null]);
+    return command in answers && answers[command]() !== undefined ? Promise.resolve(answers[command]()) : Promise.reject(new Error('unknown command ' + command));
+  } } };
+}
+const DESKTOP_INFO = { version: '1.2.3', platform: 'macos', arch: 'aarch64', mobile: false, self_update: true };
+const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile: true, self_update: false };
 
 (async () => {
   const browser = await chromium.launch();
@@ -224,7 +245,7 @@ const T = {
     });
   }
 
-  await test('this device: details, update check and external links through the shell', async () => {
+  await test('this device: details; without a shell there is no update button and the path is typed', async () => {
     await page.goto(url + '/settings/device');
     const panel = page.locator('[data-panel=device]');
     await panel.locator('[data-field=server]').waitFor();
@@ -235,25 +256,102 @@ const T = {
     assert((await page.locator('[data-action=check-updates]').count()) === 0, 'no update button outside the shell');
     await page.locator('[data-panel=sync] [data-sync-panel]').waitFor();
     await shot(page, 'device');
-    // Inside the shell: the button exists, and links that leave the app go through it.
-    const shell = await ctx.newPage();
-    watch(shell, 'shell');
-    await shell.addInitScript(() => {
-      window.__invoked = [];
-      window.__TAURI__ = { core: { invoke: (command, args) => { window.__invoked.push([command, args]); return Promise.resolve(null); } } };
-    });
+    // No native picker in a browser: "Change…" falls back to a typed path.
+    await panel.locator('[data-action=change-folder]').click();
+    await panel.locator('input[name=local_folder]').waitFor();
+    await page.keyboard.press('Escape');
+  });
+
+  const invoked = (p) => p.evaluate(() => window.__invoked);
+  const inShell = async (config, viewport) => {
+    const p = await ctx.newPage();
+    watch(p, 'shell');
+    if (viewport) await p.setViewportSize(viewport);
+    await p.addInitScript(shellStub, config);
+    return p;
+  };
+
+  await test('shell: app_info at startup, open folder reveals, folder picker, update check, external links', async () => {
+    const shell = await inShell({ info: DESKTOP_INFO, pick: '/Users/demo/Chosen', update: { available: true, version: '1.3.0', notes: 'x' } });
     await shell.goto(url + '/settings/device');
-    await shell.locator('[data-action=check-updates]').click();
-    await eventually(async () => (await shell.evaluate(() => window.__invoked.map((c) => c[0]))).includes('check_for_updates'), 'the shell is asked to check for updates');
+    const panel = shell.locator('[data-panel=device]');
+    await eventually(async () => (await panel.locator('[data-field=version]').innerText()) === '1.2.3', 'the version comes from app_info');
+    assert((await invoked(shell)).filter((c) => c[0] === 'app_info').length === 1, 'app_info is asked once');
+    if (!real) {
+      // Open folder: the instance says where, the shell reveals it.
+      await shell.locator('[data-panel=sync] [data-action=open-folder]').click();
+      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === '/home/demo/Notes'), 'reveal_path gets the path of the notes folder');
+      await shell.locator(`[data-panel=sync] .sync-row[data-brain=${SLUG}] [data-action=open-brain-folder]`).click();
+      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === `/home/demo/Notes/${SLUG}`), 'and the path of one brain');
+      // Choose folder: the native dialog, then the setting.
+      await panel.locator('[data-action=change-folder]').click();
+      await eventually(async () => (await panel.locator('[data-field=folder]').innerText()) === '/Users/demo/Chosen', 'the picked folder is saved and shown');
+      assert((await invoked(shell)).some((c) => c[0] === 'pick_folder'), 'pick_folder was called');
+      assert((await calls()).some((c) => c.call === 'settings' && c.body.local_folder === '/Users/demo/Chosen'), 'the pick reaches /desktop/settings');
+      assert((await panel.locator('input[name=local_folder]').count()) === 0, 'no typed field when the picker exists');
+    }
+    // Update check: the answer is shown inline.
+    await panel.locator('[data-action=check-updates]').click();
+    await panel.locator('[data-update=ui-device-update-available]', { hasText: '1.3.0' }).waitFor();
+    assert((await panel.locator('[data-note=store-updates]').count()) === 0, 'no store note when the app updates itself');
+    await shot(shell, 'device-shell');
+    // Links that leave the app go through the shell.
     await S.write(SLUG, 'Clients/liens.md', '# Liens\n\n[Site externe](https://example.org/page)\n');
     await shell.goto(`${url}/b/${SLUG}/Clients/liens.md`);
     if (await shell.locator('.cm-content').count()) await shell.locator('[data-action=toggle-edit]').click();
     await shell.locator('.md a.external').click();
-    await eventually(async () => (await shell.evaluate(() => window.__invoked)).some((c) => c[0] === 'open_external' && c[1].url === 'https://example.org/page'), 'external links are handed to the shell');
+    await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'open_external' && c[1].url === 'https://example.org/page'), 'external links are handed to the shell');
     assert(new URL(shell.url()).pathname.endsWith('liens.md') && (await ctx.pages()).length === 2, 'the app window did not navigate or open a tab');
     await S.del(`/brains/${SLUG}/files/Clients/liens.md`);
     await shell.close();
     unwatch(shell);
+    // "Up to date", and a canceled picker changes nothing.
+    const quiet = await inShell({ info: DESKTOP_INFO, pick: null, update: { available: false } });
+    await quiet.goto(url + '/settings/device');
+    await quiet.locator('[data-action=check-updates]').click();
+    await quiet.locator('[data-update=ui-device-up-to-date]').waitFor();
+    const before = await quiet.locator('[data-field=folder]').innerText();
+    await quiet.locator('[data-panel=device] [data-action=change-folder]').click();
+    await sleep(300);
+    assert((await quiet.locator('[data-field=folder]').innerText()) === before && (await quiet.locator('input[name=local_folder]').count()) === 0, 'canceling the picker changes nothing');
+    await quiet.close();
+    unwatch(quiet);
+  });
+
+  await test('shell on a phone: no folder controls, store updates, files saved through the shell', async () => {
+    const size = { width: 390, height: 844 };
+    const phone = await inShell({ info: { ...PHONE_INFO, save_file: true } }, size);
+    await phone.goto(url + '/settings/device');
+    const panel = phone.locator('[data-panel=device]');
+    await panel.locator('[data-note=store-updates]').waitFor();
+    assert((await panel.locator('[data-action=check-updates]').count()) === 0, 'no update check when a store updates the app');
+    assert((await panel.locator('[data-field=folder], [data-action=change-folder]').count()) === 0, 'no local-folder controls on a phone');
+    await phone.locator('[data-panel=sync] [data-sync-panel]').waitFor();
+    assert((await phone.locator('[data-action=open-folder], [data-action=open-brain-folder]').count()) === 0, 'no "Open folder" on a phone');
+    await shot(phone, 'mobile-device-app');
+    // The sync dot of the Home header leads here.
+    await phone.goto(`${url}/b/${SLUG}`);
+    await phone.locator('[data-sync-dot]').click();
+    await phone.waitForURL('**/settings/device');
+    // Attachments: viewable ones inline, saving through `save_file`.
+    await S.write(SLUG, 'Clients/archive.zip', 'PK-not-really-a-zip');
+    await phone.goto(`${url}/b/${SLUG}/Clients/logo.png`);
+    await phone.locator('.viewer-media img').waitFor();
+    assert((await phone.locator('a[download]').count()) === 0, 'no download link in a mobile web view');
+    await phone.goto(`${url}/b/${SLUG}/Clients/archive.zip`);
+    await phone.locator('.download-card [data-action=save-file]').click();
+    await eventually(async () => (await invoked(phone)).some((c) => c[0] === 'save_file' && c[1].name === 'archive.zip'
+      && c[1].url === `${url}/api/v1/brains/${SLUG}/files/Clients/archive.zip?download=1`), 'save_file gets the absolute URL and the name');
+    await phone.close();
+    unwatch(phone);
+    // A shell without `save_file`: the action is not offered at all.
+    const plain = await inShell({ info: PHONE_INFO }, size);
+    await plain.goto(`${url}/b/${SLUG}/Clients/archive.zip`);
+    await plain.locator('.download-card').waitFor();
+    assert((await plain.locator('[data-action=save-file], a[download]').count()) === 0, 'no download action without save_file');
+    await S.del(`/brains/${SLUG}/files/Clients/archive.zip`);
+    await plain.close();
+    unwatch(plain);
   });
 
   await test('phone: onboarding and sync status at phone size', async () => {
@@ -301,6 +399,57 @@ const T = {
     unwatch(mp);
     assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
   });
+
+  if (!real) {
+    await test('onboarding inside the shell: no folder step on a phone, native picker on a desktop', async () => {
+      const phone = await inShell({ info: PHONE_INFO }, { width: 390, height: 844 });
+      await phone.goto(`${url}/connect?server=${encodeURIComponent(BASE)}`);
+      await phone.locator('[data-connect][data-step="2"] [data-action=next]').click();
+      await phone.fill('input[name=email]', EMAIL);
+      await phone.fill('input[name=password]', PASSWORD);
+      await phone.locator('[data-action=connect]').click();
+      await phone.locator('[data-connect][data-step="5"]').waitFor(); // straight to the first sync
+      assert((await phone.locator('[data-folder]').count()) === 0, 'no folder to choose on a phone');
+      await phone.close();
+      unwatch(phone);
+      await fetch(url + '/api/v1/desktop/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"remove_local_data":false}' });
+      const desk = await inShell({ info: DESKTOP_INFO, pick: '/Users/demo/Picked' });
+      await desk.goto(`${url}/connect?server=${encodeURIComponent(BASE)}`);
+      await desk.locator('[data-connect][data-step="2"] [data-action=next]').click();
+      await desk.fill('input[name=email]', EMAIL);
+      await desk.fill('input[name=password]', PASSWORD);
+      await desk.locator('[data-action=connect]').click();
+      await desk.locator('[data-connect][data-step="4"]').waitFor();
+      await desk.locator('[data-action=change-folder]').click();
+      await desk.locator('[data-folder]', { hasText: '/Users/demo/Picked' }).waitFor();
+      assert((await desk.locator('input[name=local_folder]').count()) === 0, 'the picker replaces the typed path');
+      await desk.close();
+      unwatch(desk);
+    });
+
+    await test('delete my account: typed e-mail, password, last-administrator rule, then onboarding', async () => {
+      await page.goto(url + '/settings/profile');
+      await page.locator('[data-panel=delete-account] [data-action=delete-account]').click();
+      const form = page.locator('[data-form=delete-account]');
+      const confirm = form.locator('[data-action=delete-account-confirm]');
+      await page.fill('input[name=delete-password]', 'not the password');
+      assert(await confirm.isDisabled(), 'the e-mail must be typed');
+      await page.fill('input[name=confirm-email]', EMAIL);
+      await shot(page, 'delete-account');
+      await confirm.click();
+      await form.locator('.form-error', { hasText: T.wrong }).waitFor();
+      await control({ last_admin: true });
+      await page.fill('input[name=delete-password]', PASSWORD);
+      await confirm.click();
+      await form.locator('.form-error', { hasText: T.lastAdmin }).waitFor();
+      await control({ last_admin: false });
+      await confirm.click();
+      await page.waitForURL('**/connect');
+      await page.locator('[data-connect][data-step="1"]').waitFor();
+      assert((await calls()).filter((c) => c.call === 'delete-account').length === 3, 'three attempts reached the instance');
+      assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
+    });
+  }
 
   await browser.close();
   if (local) local.close();

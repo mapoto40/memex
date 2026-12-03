@@ -541,7 +541,9 @@ pub fn TreeMenu() -> impl IntoView {
                 })}
                 <div class="menu-sep"></div>
                 {(!menu.is_dir).then(|| view! {
-                    <a class="menu-item" role="menuitem" href=download download rel="external" on:click=move |_| close()>{icon("download")}{tr("ui-download")}</a>
+                    <span on:click=move |_| close()>
+                        <crate::components::ui::DownloadLink url=download name=paths::file_name(&p.get_value()).to_string() class="menu-item" />
+                    </span>
                 })}
                 {item("link", "ui-copy-link", false, Box::new(move || {
                     util::copy_text(&link);

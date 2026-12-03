@@ -2,7 +2,7 @@
 
 use crate::api::{self, ApiError};
 use crate::i18n;
-use crate::logic::desktop::DesktopState;
+use crate::logic::desktop::{self, AppInfo, DesktopState};
 use crate::logic::paths;
 use crate::logic::search::Mode as SearchMode;
 use crate::logic::tree;
@@ -129,6 +129,8 @@ pub struct AppState {
     pub search_mode: RwSignal<SearchMode>,
     /// Desktop app: the sync panel is open.
     pub sync_open: RwSignal<bool>,
+    /// What the desktop/mobile shell says about itself (`None` in a browser).
+    pub app_info: RwSignal<Option<AppInfo>>,
 }
 
 type Navigate = Rc<dyn Fn(&str, bool)>;
@@ -203,6 +205,7 @@ pub fn init() -> AppState {
         semantic: RwSignal::new(None),
         search_mode: RwSignal::new(SearchMode::parse(&util::store_get(K_SEARCH_MODE).unwrap_or_default())),
         sync_open: RwSignal::new(false),
+        app_info: RwSignal::new(None),
     };
     APP.with(|a| a.set(Some(state)));
     apply_theme(theme);
@@ -329,6 +332,55 @@ impl AppState {
 
     pub fn is_desktop_untracked(&self) -> bool {
         self.status.with_untracked(|s| s.as_ref().map(|s| s.desktop).unwrap_or(false))
+    }
+
+    /// Asks the shell what it is (once, at startup). Nothing happens in a browser.
+    pub async fn load_app_info(&self) {
+        if let Some(info) =
+            util::shell_call_json::<AppInfo>("app_info", &wasm_bindgen::JsValue::UNDEFINED).await
+        {
+            self.app_info.set(Some(info));
+        }
+    }
+
+    /// False on phones, where the notes folder is not something the user can open.
+    pub fn has_visible_folder(&self) -> bool {
+        self.app_info.with(|i| desktop::has_visible_folder(i.as_ref()))
+    }
+
+    pub fn has_visible_folder_untracked(&self) -> bool {
+        self.app_info.with_untracked(|i| desktop::has_visible_folder(i.as_ref()))
+    }
+
+    pub fn download_method(&self) -> desktop::Download {
+        self.app_info.with(|i| desktop::download_method(i.as_ref()))
+    }
+
+    /// The account no longer exists: leave for the sign-in screen (or the
+    /// onboarding, in the app) without treating it as an expired session.
+    pub fn account_closed(&self) {
+        crate::realtime::disconnect();
+        self.brains.set(Vec::new());
+        self.brains_loaded.set(false);
+        self.tree.set(Vec::new());
+        self.tree_for.set(String::new());
+        if self.is_desktop_untracked() {
+            self.status.update(|s| {
+                if let Some(s) = s {
+                    s.connected = false;
+                }
+            });
+            self.desktop.set(None);
+            nav_replace("/connect");
+            let this = *self;
+            spawn_local(async move {
+                this.load_status().await;
+            });
+        } else {
+            SIGNING_OUT.with(|flag| flag.set(true));
+            self.session.set(Session::SignedOut);
+            nav("/login");
+        }
     }
 
     pub fn set_search_mode(&self, mode: SearchMode) {
