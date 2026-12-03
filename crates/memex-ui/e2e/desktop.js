@@ -80,7 +80,10 @@ const T = {
     await page.locator('[data-action=next]').click();
     await page.locator('[data-action=connect]').click();
     await step(2).waitFor();
-    await page.locator('.form-error', { hasText: 'does not answer like a Memex server' }).waitFor();
+    // Shown in the interface language once the server-side catalog has the code.
+    await page
+      .locator('.form-error', { hasText: /does not answer like a Memex server|ne répond pas comme un serveur Memex/ })
+      .waitFor();
   });
 
   await test('onboarding: an invitation link fills the server and the invitation', async () => {
