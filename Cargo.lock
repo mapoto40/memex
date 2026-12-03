@@ -2773,7 +2773,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memex-api"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "memex-auth"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "memex-cli"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "memex-core"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "blake3",
  "serde",
@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "memex-i18n"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "fluent-syntax",
  "fluent-templates",
@@ -2880,7 +2880,7 @@ dependencies = [
 
 [[package]]
 name = "memex-mcp"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "axum",
  "memex-core",
@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "memex-notify"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2916,7 +2916,7 @@ dependencies = [
 
 [[package]]
 name = "memex-search"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "memex-core",
  "serde",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "memex-service"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "memex-core",
  "memex-search",
@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "memex-store"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "memex-core",
  "rusqlite",
@@ -2952,7 +2952,7 @@ dependencies = [
 
 [[package]]
 name = "memex-sync"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "memex-vault"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "diffy",
  "gix",
@@ -5416,7 +5416,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 
 [[package]]
 name = "yasna"

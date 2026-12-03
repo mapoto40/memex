@@ -34,7 +34,7 @@ The key is a [minisign](https://jedisct1.github.io/minisign/) pair:
 
   | Secret | Value |
   | --- | --- |
-  | `MINISIGN_SECRET_KEY` | The whole content of the secret key file (both lines). |
+  | `MINISIGN_SECRET_KEY` | The content of the secret key file (both lines, or only the second one). |
   | `MINISIGN_PASSWORD` | The key's password. Unset only for a key generated without one (`minisign -G -W`). |
 
   The only other copies are kept offline.
