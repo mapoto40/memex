@@ -197,8 +197,22 @@ jobs:
           # ignores it.
           prerelease=""
           case "$RELEASE_TAG" in *-*) prerelease="--prerelease" ;; esac
+          # The command that installs exactly this version, first thing on
+          # the release page. It uses the install.sh attached to the
+          # release and pins the version, so it also works for a
+          # pre-release, which "latest" never points to.
+          {
+            echo "## Install the server"
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh | MEMEX_VERSION=${RELEASE_TAG#v} sh"
+            echo '```'
+            echo
+            echo "Debian or Ubuntu, x86_64 or arm64. Desktop and mobile apps: the \`Memex_*\` files below."
+          } > "$RUNNER_TEMP/notes.md"
           gh release create "$RELEASE_TAG" \
             --title "Memex $RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             --generate-notes \
             --verify-tag \
             $prerelease \
