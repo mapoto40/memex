@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use memex_core::{Error, Result};
 use serde::Serialize;
 use tantivy::collector::TopDocs;
-use tantivy::directory::MmapDirectory;
+use tantivy::directory::{Directory, MmapDirectory};
 use tantivy::query::{BooleanQuery, BoostQuery, PhraseQuery, Query, RegexQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, STORED, STRING,
@@ -151,10 +151,23 @@ impl SearchIndex {
         }
     }
 
+    /// Opens or creates the index in a caller-supplied tantivy directory
+    /// (for instance one that encrypts what it stores). Unlike
+    /// [`SearchIndex::open`], an unusable index is reported, not wiped.
+    pub fn open_in(directory: impl Into<Box<dyn Directory>>) -> Result<SearchIndex> {
+        Self::try_open_in(directory.into()).map_err(|err| match err {
+            OpenError::Rebuild(e) | OpenError::Fatal(e) => e,
+        })
+    }
+
     fn try_open(dir: &Path) -> std::result::Result<SearchIndex, OpenError> {
+        let directory = MmapDirectory::open(dir).map_err(|e| OpenError::Fatal(internal(e)))?;
+        Self::try_open_in(Box::new(directory))
+    }
+
+    fn try_open_in(directory: Box<dyn Directory>) -> std::result::Result<SearchIndex, OpenError> {
         let rebuild = |err: TantivyError| OpenError::Rebuild(internal(err));
         let (schema, fields) = build_schema();
-        let directory = MmapDirectory::open(dir).map_err(|e| OpenError::Fatal(internal(e)))?;
         let index = Index::builder().schema(schema).open_or_create(directory).map_err(rebuild)?;
         index.tokenizers().register(TOKENIZER, analyzer());
         let reader =
