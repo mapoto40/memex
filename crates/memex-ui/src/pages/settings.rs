@@ -163,6 +163,19 @@ fn More() -> impl IntoView {
                     {crate::pages::admin::ADMIN_TABS.iter().map(|(id, label, ico)| row(format!("/admin/{id}"), ico, label)).collect_view()}
                 </div>
             </Show>
+            {move || state.feedback_urls().map(|(bug, idea)| view! {
+                <h2 class="section-label">{tr("ui-help-feedback")}</h2>
+                <div class="list" data-list="help">
+                    <a class="list-row" href=bug target="_blank" rel="noopener noreferrer" data-action="report-bug">
+                        <span class="row-ico">{icon("bug")}</span>
+                        <span class="title">{tr("ui-report-bug")}</span>
+                    </a>
+                    <a class="list-row" href=idea target="_blank" rel="noopener noreferrer" data-action="suggest-idea">
+                        <span class="row-ico">{icon("bulb")}</span>
+                        <span class="title">{tr("ui-suggest-idea")}</span>
+                    </a>
+                </div>
+            })}
             <div class="list">
                 <button class="list-row" type="button" data-action="sign-out" on:click=move |_| state.sign_out()>
                     <span class="row-ico" style="color:var(--danger)">{icon("logout")}</span>
@@ -377,6 +390,8 @@ fn Profile() -> impl IntoView {
     let pw_error = RwSignal::new(None::<String>);
     let original_email = StoredValue::new(me.email.clone());
     let email_changed = move || email.get().trim() != original_email.get_value();
+    // A new address that waits for its link to be opened.
+    let pending_email = RwSignal::new(state.me_untracked().and_then(|m| m.pending_email));
 
     let save = move |e: SubmitEvent| {
         e.prevent_default();
@@ -392,14 +407,20 @@ fn Profile() -> impl IntoView {
             body["current_password"] = json!(email_password.get_untracked());
         }
         spawn_local(async move {
-            match api::send::<_, UserEnvelope>("PATCH", "/me", &body).await {
+            match api::send::<_, ProfileSaved>("PATCH", "/me", &body).await {
                 Ok(res) => {
                     original_email.try_set_value(res.user.email.clone());
                     email_password.set(String::new());
                     email.set(res.user.email.clone());
+                    if res.pending_email.is_some() {
+                        pending_email.set(res.pending_email.clone());
+                    }
                     state.session.update(|s| {
                         if let Session::SignedIn(me) = s {
                             me.user = res.user;
+                            if res.pending_email.is_some() {
+                                me.pending_email = res.pending_email;
+                            }
                         }
                     });
                     state.success(tu("ui-saved"));
@@ -433,6 +454,9 @@ fn Profile() -> impl IntoView {
                 <Field label="ui-name" value=name autocomplete="name" name="name" required=true />
                 <Field label="ui-email" value=email kind="email" autocomplete="email" name="email" required=true />
             </div>
+            {move || pending_email.get().map(|address| view! {
+                <p class="notice" role="status" data-note="pending-email">{ta("ui-email-pending", &[("email", &address)])}</p>
+            })}
             <Show when=email_changed>
                 <Field
                     label="ui-current-password"
@@ -476,7 +500,73 @@ fn Profile() -> impl IntoView {
             <FormError error=pw_error />
             <div class="row"><button class="btn" type="submit">{tr("ui-password-change")}</button></div>
         </form>
+        <AccountUsage />
         <DeleteAccount />
+    }
+}
+
+/// What the account uses against its quotas, and an archive of each brain
+/// it owns: the way to leave with one's data.
+#[component]
+fn AccountUsage() -> impl IntoView {
+    let state = app();
+    let usage = RwSignal::new(None::<Usage>);
+    spawn_local(async move {
+        // Guests own nothing, and an older server does not know the
+        // request: the panel is simply not shown.
+        if let Ok(res) = api::get::<UsageEnvelope>("/me/usage").await {
+            usage.set(Some(res.usage));
+        }
+    });
+    let guest = move || state.me().map(|m| m.user.is_guest()).unwrap_or(true);
+    let against = |used: String, max: String, limited: bool| {
+        if limited {
+            ta("ui-usage-of", &[("used", &used), ("max", &max)])
+        } else {
+            ta("ui-usage-unlimited", &[("used", &used)])
+        }
+    };
+    view! {
+        {move || usage.get().filter(|_| !guest()).map(|u| {
+            let human = crate::logic::paths::human_size;
+            let brains = against(u.brains.to_string(), u.max_brains.to_string(), u.max_brains > 0);
+            let storage = against(human(u.storage_bytes), human(u.max_storage_bytes), u.max_storage_bytes > 0);
+            let owned = u.owned.clone();
+            view! {
+                <div class="panel" data-panel="usage">
+                    <h2>{tr("ui-usage")}</h2>
+                    <p class="muted">{tr("ui-usage-hint")}</p>
+                    <dl class="kv">
+                        <dt>{tr("ui-usage-brains")}</dt>
+                        <dd data-field="brains">{brains}</dd>
+                        <dt>{tr("ui-usage-storage")}</dt>
+                        <dd data-field="storage">{storage}</dd>
+                    </dl>
+                    {if owned.is_empty() {
+                        view! { <p class="info-empty">{tr("ui-usage-none")}</p> }.into_any()
+                    } else {
+                        view! {
+                            <p class="muted">{tr("ui-usage-export-hint")}</p>
+                            <div data-list="owned-brains">
+                                {owned.into_iter().map(|b| {
+                                    let url = api::export_url(&b.id);
+                                    view! {
+                                        <div class="grant-row" data-brain=b.slug.clone()>
+                                            <span class="row-ico">{icon("brain")}</span>
+                                            <div class="names">
+                                                <span>{b.name.clone()}</span>
+                                                <small>{human(b.bytes)}</small>
+                                            </div>
+                                            <crate::components::ui::DownloadLink url=url name=format!("{}.tar.gz", b.slug) class="btn small" />
+                                        </div>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }.into_any()
+                    }}
+                </div>
+            }
+        })}
     }
 }
 
@@ -492,6 +582,8 @@ fn DeleteAccount() -> impl IntoView {
     let busy = RwSignal::new(false);
     let email = move || state.me().map(|m| m.user.email).unwrap_or_default();
     let matches = move || !email().is_empty() && typed.get().trim().eq_ignore_ascii_case(&email());
+    // Names of the brains that go away with the account.
+    let owned = RwSignal::new(Vec::<String>::new());
 
     let submit = move |e: SubmitEvent| {
         e.prevent_default();
@@ -528,6 +620,11 @@ fn DeleteAccount() -> impl IntoView {
                     password.set(String::new());
                     error.set(None);
                     open.set(true);
+                    spawn_local(async move {
+                        if let Ok(res) = api::get::<UsageEnvelope>("/me/usage").await {
+                            owned.set(res.usage.owned.into_iter().map(|b| b.name).collect());
+                        }
+                    });
                 }>{tr("ui-delete-account")}</button>
             </div>
         </div>
@@ -535,6 +632,11 @@ fn DeleteAccount() -> impl IntoView {
             <crate::components::ui::Dialog title=Signal::derive(|| t("ui-delete-account")) on_close=move |_| open.set(false)>
                 <form class="form" on:submit=submit data-form="delete-account">
                     <p class="notice warn">{tr("ui-delete-account-explain")}</p>
+                    <Show when=move || owned.with(|o| !o.is_empty())>
+                        <p class="notice warn" data-note="owned-brains">
+                            {move || ta("ui-delete-account-brains", &[("names", &owned.get().join(", "))])}
+                        </p>
+                    </Show>
                     <label class="field">
                         <span class="field-label">{move || ta("ui-delete-account-type", &[("email", &email())])}</span>
                         <input type="email" name="confirm-email" autocomplete="off" bind:value=typed />

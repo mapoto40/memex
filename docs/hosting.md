@@ -1,0 +1,202 @@
+# Hosting Memex for other people
+
+Out of the box an instance is private: accounts are created from
+invitations, and members see each other. This page is for an operator who
+opens an instance to people who do not know each other. Nothing here
+changes a self-hosted instance until sign-ups are opened.
+
+## Settings
+
+All of them are in the database: they apply at once, from
+**Administration → Instance → Sign-ups and limits** or `memex config set`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `registration` | `closed` | `open` lets anyone create a member account from the sign-up page. |
+| `max_accounts` | `0` | No account is created once the instance has this many. `0`: no limit. |
+| `max_brains_per_member` | `0` | Brains a member may own. `0`: no limit. |
+| `max_storage_mb_per_member` | `0` | Storage a member may use, in MiB. `0`: no limit. |
+| `terms_url`, `privacy_url` | empty | Links to your legal pages, shown on the sign-up page. |
+
+```sh
+sudo memex config set registration open
+sudo memex config set max_brains_per_member 3
+sudo memex config set max_storage_mb_per_member 500
+```
+
+Opening sign-ups turns `allow_member_brains` on, once: a member who could
+not create a brain would have nothing to do. You can turn it off again;
+people then only work in brains shared with them. On an instance that
+stays closed, `allow_member_brains` keeps its value (off by default) and
+the two quotas, if you set them, apply to members all the same.
+
+## E-mail is required
+
+Every sign-up must confirm its address by opening a link, so open
+registration needs an e-mail channel (SMTP or Resend, see
+[notifications](notifications.md)):
+
+- `registration` cannot be set to `open` without one; the refusal says so.
+- If the channel is removed or disabled later, the sign-up page closes by
+  itself until one is back. No account is created that could never be
+  confirmed.
+
+## What a sign-up goes through
+
+1. Name, e-mail address, password. When `terms_url` or `privacy_url` is
+   set, a box must be ticked.
+2. The answer is the same whether the address is new or already has an
+   account. A new address gets a confirmation link; an address that has an
+   account is told so by e-mail, and nothing changes.
+3. The link works once, for 24 hours. Until it is opened the account
+   cannot sign in. "Send the link again" is on the sign-in page; it is
+   limited to 3 messages an hour per address.
+4. Opening the link confirms the address. The person then signs in with
+   their password.
+
+Protections against abuse:
+
+- sign-ups share the per-address limit of invitation sign-ups (20 an hour
+  per client address);
+- a field that people cannot see catches programs that fill in every field:
+  they get the usual answer and no account;
+- accounts whose address was never confirmed are deleted after 48 hours
+  (checked hourly);
+- `max_accounts` caps the instance as a whole. It also applies to
+  invitations sent by members; invitations sent by an administrator go
+  through.
+
+Behind a reverse proxy, set `trusted_proxy` (see [install](install.md)):
+otherwise every visitor shares the proxy's address and its rate limits.
+
+## Quotas
+
+- **Brains**: a member owns the brains they created. At the limit,
+  creating one is refused (`error-quota-brains`), in the app, through an
+  AI client (`create_brain`) and everywhere else.
+- **Storage**: the total size of the current files of the brains a member
+  created. A write that would go past the limit is refused
+  (`error-quota-storage`, HTTP 413). Deleting, and saving a file that does
+  not grow, always work, so nobody is locked out of making room. A device
+  that syncs keeps the refused file locally and reports the error.
+- The size is a counter kept with the file index, not a walk of the disk.
+  Version history and the trash are not counted.
+- **Administrators are exempt**, and so are the brains they created.
+- Lowering a limit does not delete anything: accounts above it can no
+  longer add, until they are back under it.
+
+Each person sees their usage, with the limits, on their account page.
+
+### Shared brains count for their owner
+
+A brain counts for the account that created it, and only for it:
+
+- a brain shared with someone does not use any of their brain or storage
+  quota, so people who only collaborate can use the instance without
+  owning anything;
+- what a collaborator writes in a brain counts for the brain's owner. When
+  the owner's storage is full, collaborators get the same refusal.
+
+## Privacy between people who do not know each other
+
+While `registration` is `open`:
+
+- **No directory.** `GET /users` gives a member only their own line. There
+  is no search and no completion of names or addresses.
+- **Sharing is by exact e-mail address.** The owner of a folder types an
+  address and chooses reader or editor. The app answers the same whether or
+  not the address has an account. Account ids cannot be used to reach
+  someone who is not already in the brain.
+- **A member invites guests only.** Member accounts come from the sign-up
+  page, where the address is confirmed.
+- **A new e-mail address must be confirmed** before it replaces the old
+  one, with the same answer whether or not the address is taken.
+- **The address of a brain cannot be guessed.** A member's brain gets a
+  random suffix (`notes-3fa9c1`), so a name already in use says nothing.
+- What was already true still is: a path one cannot read is *not found*,
+  the audit log and the administration pages are for administrators, and
+  real-time events only carry what their recipient may see.
+
+Who sees whom inside a shared brain: the owner sees the people the brain
+is shared with, with name and address, since they invited them.
+Collaborators do not get that list; they see each other's names where the
+history and the notes show an author.
+
+One thing cannot be hidden from an owner: after sharing with an address,
+their list shows either a person or a share that waits, which tells
+whether the address had an account. Each attempt sends an e-mail to that
+address and is limited to 30 an hour per person.
+
+Administrators keep the full list of accounts, and see which ones have
+not confirmed their address.
+
+A closed instance works as before: members see the list of members and
+pick people from it.
+
+## Sharing with teammates
+
+The owner of a brain opens **Share** on the brain or on one folder, types
+the e-mail address of a teammate and chooses reader or editor.
+
+- **The address has an account**: the brain appears for that person at
+  once, and they get the usual "access granted" notification.
+- **The address has no account** (or has not confirmed it): the share
+  waits, and the address receives an invitation to sign up. When someone
+  signs up with that address and confirms it, the share becomes a grant
+  and the brain is there at their first sign-in. Signing up without
+  opening the confirmation link gives nothing.
+
+Waiting shares are listed in the sharing dialog, where the owner can cancel
+them. A share that nobody takes up is dropped after 30 days. It is not
+applied if, by then, the person who shared no longer owns the folder or
+has no account.
+
+## Leaving
+
+On their account page, a person can:
+
+- **download an archive** (`.tar.gz`) of each brain they created, with the
+  current files as plain Markdown;
+- **delete their account**, with their password. The brains they created
+  go to the trash of the instance, for everyone they were shared with;
+  their sessions, AI connections and grants are removed. What they wrote
+  in other people's brains stays there. The last administrator cannot
+  delete their own account.
+
+The trash is `trash/` in the data directory. It is never emptied by Memex:
+do it on a schedule that matches what you promise your users, for example
+
+```sh
+find /var/lib/memex/trash -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} +
+```
+
+## What the operator can read
+
+Be clear with your users about this; [security](security.md) has the full
+model.
+
+- Notes are stored as plain files. There is no encryption at rest and no
+  end-to-end encryption: whoever administers the server, or holds a
+  backup, can read everything.
+- Administrator accounts can open every brain in the app.
+- The database holds names, e-mail addresses, password hashes (Argon2id),
+  rights, and the audit log (who did what, when, without note content).
+- The server log holds addresses of clients and errors, not note content.
+
+## Backups
+
+`memex backup` ([backups](backup.md)) covers everything, the trash
+included. With other people's data:
+
+- a deleted account or brain stays in earlier backups until they expire:
+  set a retention and say what it is;
+- backups contain every note in clear text: encrypt them and restrict who
+  can read them.
+
+## Legal pages
+
+Memex does not write your terms or your privacy policy. Publish them
+where you like and set `terms_url` and `privacy_url`: the sign-up page
+then links to them and nobody signs up without ticking the box. The
+acceptance itself is not stored; keep the dated versions of your pages if
+you need to show what was accepted.

@@ -19,6 +19,23 @@ notify-password-reset-subject = Reset your password on { $instance }
 notify-password-reset-body = A password reset was requested for your account on { $instance }. Open the link to choose a new password. If you did not ask for it, ignore this message: your password stays the same.
 notify-password-reset-action = Choose a new password
 
+# --- E-mail confirmation ---
+notify-email-verification-subject = Confirm your e-mail address on { $instance }
+notify-email-verification-body = Open the link to confirm that this address is yours and use it for your account on { $instance }. The link works once, for 24 hours. If you did not ask for it, ignore this message: nothing will happen.
+notify-email-verification-action = Confirm my address
+
+# --- Sign-up with an address that already has an account ---
+notify-account-exists-subject = You already have an account on { $instance }
+notify-account-exists-body = Someone, probably you, tried to create an account on { $instance } with this address, which already has one. Nothing was changed. If you forgot your password, ask for a new one from the sign-in page.
+notify-account-exists-action = Sign in
+
+# --- Folder shared with someone who has no account yet ---
+notify-share-invitation-subject = “{ $brain }” was shared with you on { $instance }
+notify-share-invitation-body = { $actor } shared the brain “{ $brain }” with you on { $instance }, a shared space for Markdown notes.
+notify-share-invitation-body-anon = The brain “{ $brain }” was shared with you on { $instance }, a shared space for Markdown notes.
+notify-share-invitation-how = Create an account with this e-mail address to open it: it will be waiting for you once your address is confirmed.
+notify-share-invitation-action = Create my account
+
 # --- Access granted ---
 notify-access-granted-subject = You now have access to “{ $brain }” on { $instance }
 notify-access-granted-body = { $actor } gave you access to the brain “{ $brain }”.
@@ -45,6 +62,9 @@ notify-test-body = This is a test message. If you can read it, this notification
 ## Events, as listed in the notification preferences.
 notify-event-invitation = Invitation to join the instance
 notify-event-password-reset = Password reset
+notify-event-email-verification = Confirmation of an e-mail address
+notify-event-account-exists = Sign-up with an address that already has an account
+notify-event-share-invitation = Folder shared with someone who has no account yet
 notify-event-access-granted = Access to a brain, a folder or a note
 notify-event-ai-connected = AI application connected to the account
 notify-event-update-available = New version of Memex available

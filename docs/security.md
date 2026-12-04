@@ -24,9 +24,16 @@ repository rather than a public issue.
   current password; a session alone, or an AI client acting for them, is
   not enough. Everything that gives access goes with it (sessions, AI
   connections and tokens, grants, devices, pending invitations they
-  created). Their notes stay and the history keeps their name. The last
-  active administrator cannot delete their account. The deletion is
+  created), and the brains they created are moved to the trash. Notes
+  they wrote in other brains stay and the history keeps their name. The
+  last active administrator cannot delete their account. The deletion is
   written to the audit log.
+- **Open registration** is off by default ([hosting](hosting.md)). When an
+  administrator opens it, an account cannot sign in until its e-mail
+  address is confirmed through a single-use link (24 hours, stored as a
+  hash); sign-up, "send the link again" and a change of address answer the
+  same way whether or not the address has an account. Accounts never
+  confirmed are deleted after 48 hours.
 - The **admin key** printed by the installer is single-use: it creates the
   first administrator and is destroyed. Later recovery goes through
   `memex reset` on the server, which issues a password-reset link.
@@ -49,6 +56,15 @@ touching anything.
   hidden note does not leak through a link or a search hit.
 - Folder operations (move, delete) require write access to every file
   inside. Rights attached to a moved folder follow it, atomically.
+- Members of an instance see the list of members (name, e-mail, role), to
+  share folders with them. While registration is open they are strangers
+  to each other: the list is reduced to oneself, a folder is shared by
+  typing an exact e-mail address with the same answer whether or not it
+  has an account, an account id only reaches people already in the brain,
+  and the address of a member's brain carries a random suffix.
+  Collaborators of a brain do not see its list of grants; only owners do.
+- Quotas (brains owned, storage of the brains one created) are enforced
+  in the same service layer, so they hold for the web app, MCP and sync.
 
 ## AI clients (OAuth 2.1 + MCP)
 
@@ -142,6 +158,10 @@ team webhook.
   every note. Protect the machine and the backups accordingly.
 - **Instance admins can read every brain.**
 - No two-factor authentication yet.
+- **The owner of a folder can tell whether an address has an account**
+  after sharing with it on an open instance: their own list then shows a
+  person or a waiting share. Each attempt e-mails the address and is rate
+  limited; nothing else lets members enumerate accounts.
 - A user who could read a note keeps whatever they copied; revoking access
   removes it from their synced copy at the next sync but cannot erase the
   past.

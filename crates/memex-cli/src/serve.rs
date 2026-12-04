@@ -211,14 +211,23 @@ fn announce_setup(svc: &Service, public_url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Hourly cleanup of expired sessions, codes and tokens.
+/// Hourly cleanup of expired sessions, codes and tokens, and of accounts
+/// whose address was never confirmed.
 fn spawn_housekeeping(svc: Arc<Service>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {
             tick.tick().await;
             let svc = svc.clone();
-            let _ = tokio::task::spawn_blocking(move || svc.store.purge_expired()).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = svc.store.purge_expired();
+                match memex_auth::accounts::purge_unverified(&svc.store) {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("removed {n} account(s) whose address was never confirmed"),
+                    Err(e) => tracing::warn!("cannot remove unconfirmed accounts: {e}"),
+                }
+            })
+            .await;
         }
     });
 }

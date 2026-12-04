@@ -33,7 +33,9 @@ impl Service {
     ///
     /// A person may when their role allows it. An OAuth client acting for
     /// them may only when, on top of that, the consent says so and the
-    /// client was given write access.
+    /// client was given write access. Whether the account still has room
+    /// for one more brain is a separate question, answered by
+    /// [`Service::create_brain`].
     pub fn can_create_brain(&self, p: &Principal) -> bool {
         let role_allows = match p.role {
             Role::Admin => true,
@@ -63,15 +65,9 @@ impl Service {
                 "creating brains is disabled on this instance",
             ));
         }
+        self.check_brain_quota(p)?;
         let name = clean_name(name)?;
-        // Find a free slug: "agence", "agence-2", …
-        let base = slugify(&name);
-        let mut slug = base.clone();
-        let mut n = 1;
-        while self.store.get_brain(&slug)?.is_some() || self.brain_dir_exists(&slug) {
-            n += 1;
-            slug = format!("{base}-{n}");
-        }
+        let slug = self.free_slug(&name, p)?;
         let brain =
             Brain { id: new_id(), slug, name, created_by: p.user_id.clone(), created_at: now(), seq: 0 };
         self.store.create_brain(&brain)?;
@@ -91,6 +87,29 @@ impl Service {
         self.audit(p, "brain.created", &brain.slug, "");
         self.emit(Event::BrainsChanged);
         Ok(brain)
+    }
+
+    /// A slug nobody uses, derived from the name: "agence", "agence-2", …
+    ///
+    /// Slugs are unique on the instance, so the plain form tells whether
+    /// someone else already has a brain of that name. Where strangers share
+    /// the instance (open registration), a member's slug therefore ends
+    /// with a few random characters and reveals nothing.
+    fn free_slug(&self, name: &str, p: &Principal) -> Result<String> {
+        let mut base = slugify(name);
+        if self.registration_open() && p.role != Role::Admin {
+            let id = new_id();
+            // The tail of a UUIDv7 is random.
+            let stem: String = base.chars().take(41).collect();
+            base = format!("{}-{}", stem.trim_end_matches('-'), &id[id.len() - 6..]);
+        }
+        let mut slug = base.clone();
+        let mut n = 1;
+        while self.store.get_brain(&slug)?.is_some() || self.brain_dir_exists(&slug) {
+            n += 1;
+            slug = format!("{base}-{n}");
+        }
+        Ok(slug)
     }
 
     fn brain_dir_exists(&self, slug: &str) -> bool {
@@ -119,24 +138,77 @@ impl Service {
         if access.level("") < Level::Owner {
             return Err(Error::forbidden());
         }
+        self.trash(&brain)?;
+        self.audit(p, "brain.deleted", &brain.slug, "");
+        self.emit(Event::BrainsChanged);
+        Ok(())
+    }
+
+    /// Moves the files and the history of a brain to `trash/` and forgets
+    /// the brain. The caller has checked that this is allowed.
+    fn trash(&self, brain: &Brain) -> Result<()> {
         self.forget(&brain.id);
         let stamp = now();
         let trash = self.data_dir().join("trash").join(format!("{}-{stamp}", brain.slug));
         std::fs::create_dir_all(&trash)?;
         let moves = [
-            (self.brain_dir(&brain), trash.join("files")),
-            (self.history_dir(&brain), trash.join("history.git")),
+            (self.brain_dir(brain), trash.join("files")),
+            (self.history_dir(brain), trash.join("history.git")),
         ];
         for (from, to) in moves {
             if from.exists() {
                 std::fs::rename(&from, &to)?;
             }
         }
-        let _ = std::fs::remove_dir_all(self.index_dir(&brain));
-        self.store.delete_brain(&brain.id)?;
-        self.audit(p, "brain.deleted", &brain.slug, "");
-        self.emit(Event::BrainsChanged);
-        Ok(())
+        let _ = std::fs::remove_dir_all(self.index_dir(brain));
+        self.store.delete_brain(&brain.id)
+    }
+
+    /// Moves every brain the caller created to the trash: the step that
+    /// precedes the deletion of their account. Their brains would
+    /// otherwise stay on the instance with nobody answerable for them.
+    /// Returns the slugs of the brains that were removed.
+    pub fn trash_brains_created_by(&self, p: &Principal) -> Result<Vec<String>> {
+        require_first_party(p)?;
+        let mut slugs = Vec::new();
+        for (brain, _) in self.store.brains_created_by(&p.user_id)? {
+            self.trash(&brain)?;
+            self.audit(p, "brain.deleted", &brain.slug, "account deleted");
+            slugs.push(brain.slug);
+        }
+        if !slugs.is_empty() {
+            self.emit(Event::BrainsChanged);
+        }
+        Ok(slugs)
+    }
+
+    /// Writes the files of a brain that the caller can read to `out`, as a
+    /// gzip-compressed tar archive with the brain's slug as top folder.
+    /// Returns the number of files written.
+    pub fn export(&self, p: &Principal, brain_id: &str, out: impl std::io::Write) -> Result<usize> {
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let vault = self.vault(&brain)?;
+        let gz = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+        let mut archive = tar::Builder::new(gz);
+        let mut count = 0;
+        for file in self.store.list_files(&brain.id)? {
+            if !access.can_read(&file.path) {
+                continue;
+            }
+            // Removed since the index was read: the archive goes without it.
+            let Ok(bytes) = memex_core::NotePath::parse(&file.path).and_then(|path| vault.read(&path)) else {
+                continue;
+            };
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_mtime(file.updated_at.max(0) as u64);
+            archive.append_data(&mut header, format!("{}/{}", brain.slug, file.path), bytes.as_slice())?;
+            count += 1;
+        }
+        archive.into_inner().and_then(|gz| gz.finish())?;
+        self.audit(p, "brain.exported", &brain.slug, "");
+        Ok(count)
     }
 }
 

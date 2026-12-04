@@ -79,7 +79,7 @@ pub fn authorization_server_metadata(issuer: &str) -> Value {
         "scopes_supported": [SCOPE_READ, SCOPE_WRITE],
         "client_id_metadata_document_supported": true,
         "authorization_response_iss_parameter_supported": true,
-        "service_documentation": "https://github.com/mapoto40/memex",
+        "service_documentation": memex_core::REPOSITORY_URL,
     })
 }
 

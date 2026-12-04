@@ -1,6 +1,23 @@
 use crate::{require_first_party, Event, Service};
-use memex_core::{Error, Grant, Level, NotePath, Principal, Result};
+use memex_core::{new_id, now, Error, Grant, Level, NotePath, Principal, Result, User};
+use memex_store::PendingShare;
 use serde::Serialize;
+
+/// How long a share waits for its address to get an account.
+pub const PENDING_SHARE_TTL: i64 = 30 * 24 * 3600;
+
+/// What sharing a folder with an e-mail address did. The caller tells the
+/// person who shared the same thing in every case, and writes to the
+/// address accordingly: only its reader learns whether it had an account.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shared {
+    /// The address belongs to this account, which now holds the grant.
+    Granted(User),
+    /// No confirmed account yet: the share waits for one.
+    Pending { email: String },
+    /// The address is the caller's own.
+    Nothing,
+}
 
 /// A grant, with the name of the user it applies to.
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +69,15 @@ impl Service {
             return Err(Error::forbidden());
         }
         let user = self.store.get_user(user_id)?.ok_or_else(|| Error::not_found("user"))?;
+        // Where strangers share the instance, an account id is only good
+        // for people already in the brain; newcomers are reached through
+        // their e-mail address (`share_by_email`).
+        if self.registration_open()
+            && !p.is_admin()
+            && self.store.user_grants(&brain.id, &user.id)?.is_empty()
+        {
+            return Err(Error::not_found("user"));
+        }
         self.store.set_grant(&Grant {
             brain_id: brain.id.clone(),
             path: path.as_str().to_string(),
@@ -79,6 +105,102 @@ impl Service {
         self.store.remove_grant(&brain.id, path.as_str(), user_id)?;
         self.audit(p, "grant.removed", &format!("{}:{}", brain.slug, path), user_id);
         self.emit(Event::ScopeChanged { brain_id: brain.id, user_id: Some(user_id.to_string()) });
+        Ok(())
+    }
+
+    /// Shares `path` with whoever reads `email`, as reader or editor.
+    ///
+    /// A confirmed account gets the grant at once. Otherwise, on an
+    /// instance with open registration, the share waits (30 days) for an
+    /// account to confirm that address. Requires owning `path`.
+    pub fn share_by_email(
+        &self,
+        p: &Principal,
+        brain_id: &str,
+        path: &str,
+        email: &str,
+        level: Level,
+    ) -> Result<Shared> {
+        require_first_party(p)?;
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let path = NotePath::parse(path)?;
+        if access.level(path.as_str()) < Level::Owner {
+            return Err(Error::forbidden());
+        }
+        if !matches!(level, Level::Read | Level::Editor) {
+            return Err(Error::invalid("error-invalid", "a folder is shared by e-mail as reader or editor"));
+        }
+        let email = email.trim().to_lowercase();
+        let plausible = email.len() <= 254
+            && email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+            && !email.chars().any(|c| c.is_whitespace() || c.is_control());
+        if !plausible {
+            return Err(Error::invalid("error-invalid", "invalid e-mail address"));
+        }
+        let account = match self.store.get_user_by_email(&email)? {
+            Some((user, _)) if !user.disabled && self.store.is_verified(&user.id)? => Some(user),
+            _ => None,
+        };
+        match account {
+            Some(user) if user.id == p.user_id => Ok(Shared::Nothing),
+            Some(user) => {
+                self.store.set_grant(&Grant {
+                    brain_id: brain.id.clone(),
+                    path: path.as_str().to_string(),
+                    user_id: user.id.clone(),
+                    level,
+                })?;
+                self.audit(
+                    p,
+                    "grant.set",
+                    &format!("{}:{}", brain.slug, path),
+                    &format!("{} → {}", user.email, level.as_str()),
+                );
+                self.emit(Event::ScopeChanged { brain_id: brain.id, user_id: Some(user.id.clone()) });
+                Ok(Shared::Granted(user))
+            }
+            // Nobody can sign up on a closed instance: nothing to wait for.
+            None if !self.registration_open() => Err(Error::not_found("user")),
+            None => {
+                self.store.upsert_pending_share(&PendingShare {
+                    id: new_id(),
+                    brain_id: brain.id.clone(),
+                    path: path.as_str().to_string(),
+                    email: email.clone(),
+                    level,
+                    created_by: p.user_id.clone(),
+                    created_at: now(),
+                    expires_at: now() + PENDING_SHARE_TTL,
+                })?;
+                self.audit(
+                    p,
+                    "share.pending",
+                    &format!("{}:{}", brain.slug, path),
+                    &format!("{email} → {}", level.as_str()),
+                );
+                Ok(Shared::Pending { email })
+            }
+        }
+    }
+
+    /// Shares still waiting on the folders the caller owns.
+    pub fn list_pending_shares(&self, p: &Principal, brain_id: &str) -> Result<Vec<PendingShare>> {
+        require_first_party(p)?;
+        let (brain, access) = self.open_brain(p, brain_id)?;
+        let mut shares = self.store.list_pending_shares(&brain.id)?;
+        shares.retain(|share| access.level(&share.path) >= Level::Owner);
+        Ok(shares)
+    }
+
+    /// Cancels a waiting share. Requires owning the folder it is about.
+    pub fn cancel_pending_share(&self, p: &Principal, brain_id: &str, id: &str) -> Result<()> {
+        let share = self
+            .list_pending_shares(p, brain_id)?
+            .into_iter()
+            .find(|share| share.id == id)
+            .ok_or_else(|| Error::not_found("share"))?;
+        self.store.delete_pending_share(&share.brain_id, &share.id)?;
+        self.audit(p, "share.cancelled", &share.path, &share.email);
         Ok(())
     }
 }

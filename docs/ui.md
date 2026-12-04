@@ -122,7 +122,7 @@ against the real one: the desktop core without a window (`desktop-headless` exam
 `memex-desktop`) connected to a real server. The steps that need forced states are skipped
 there.
 
-Three suites run in turn, sharing `e2e/lib.js`:
+Four suites run in turn, sharing `e2e/lib.js`:
 
 - `suite.js` — the web UI against the real server;
 - `desktop.js` — the desktop mode. The local instance of the desktop app is played by
@@ -131,7 +131,10 @@ Three suites run in turn, sharing `e2e/lib.js`:
   local instance instead (the steps that force sync states are then skipped);
 - `semantic.js` — hybrid search. The screens are first exercised against canned answers that
   follow the API contract, then against the real server when it reports semantic search;
-  otherwise that part prints `skipped: backend not available`.
+  otherwise that part prints `skipped: backend not available`;
+- `hosted.js` — open registration, quotas, sharing by e-mail and the feedback links, against a
+  server of its own (opening sign-ups changes what members see of each other). E-mail goes to
+  a listener of the script, through a Resend channel whose API address points at it.
 
 ## Optional capabilities
 

@@ -94,6 +94,35 @@ Add an entry when a change settles a question a future reader would ask.
   set freely would let it choose its own bucket. Per-account login limits
   count failures only, so successful logins never lock an account.
 
+## Hosted mode
+
+- **Open registration is a database setting, closed by default**, and only
+  takes effect with an e-mail channel: every sign-up confirms its address,
+  so an instance that cannot send e-mail does not accept sign-ups.
+- **Opening registration turns `allow_member_brains` on once.** It is not
+  forced afterwards: an operator may want members who only collaborate.
+  Closed instances keep their defaults.
+- **Stricter privacy is tied to `registration = open`**, not to a separate
+  switch: no member directory, sharing by exact e-mail address with one
+  answer for every address, random suffix on the address of a member's
+  brain, confirmation of a changed e-mail address, guests-only invitations
+  for members.
+- **Storage is a counter, not a measure.** `brains.bytes` is updated in the
+  transaction that records file changes, so checking a quota is one indexed
+  sum over the brains an account created. History and trash are not
+  counted. A brain counts for its creator, whoever writes in it.
+- **Files found on disk are recorded even over the quota.** The index must
+  describe the disk; refusing would hide files that exist.
+- **A share with an unknown address is a row, not an invitation.** It
+  becomes a grant when an account confirms that address, and expires after
+  30 days. Invitations create accounts without confirming an address, which
+  is what an open instance must not allow between strangers.
+- **Deleting an account trashes the brains it created.** They would
+  otherwise stay with nobody answerable for them, counting against no
+  quota.
+- **The repository address is one constant** (`memex_core::REPOSITORY`).
+  The web UI receives it in `/status` and builds the issue links from it.
+
 ## OAuth and MCP
 
 - **Tokens are opaque and hashed at rest**: 1 hour for access tokens,

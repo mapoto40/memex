@@ -1,5 +1,7 @@
-//! Status, sign-in, profile, invitations, password resets and user administration.
+//! Status, sign-in, open registration, profile, invitations, password
+//! resets and user administration.
 
+use crate::admin;
 use crate::error::{rate_limited, ApiError, ApiResult};
 use crate::extract::{session_cookie, Caller, MaybeCaller, Peer, APP_TOKEN_PREFIX};
 use crate::notifier::params;
@@ -9,7 +11,7 @@ use axum::http::{header::SET_COOKIE, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
-use memex_auth::accounts::{self, NewInvitation};
+use memex_auth::accounts::{self, NewInvitation, SignUp};
 use memex_core::{Error, Level, NotePath, Role, User};
 use memex_notify::{AddressKind, Event};
 use memex_store::InvitationGrant;
@@ -22,7 +24,11 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/bootstrap", post(bootstrap))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
+        .route("/auth/register", post(register))
+        .route("/auth/verify/resend", post(resend_verification))
+        .route("/auth/verify/{token}", post(verify_email))
         .route("/me", get(me).patch(update_me).delete(delete_me))
+        .route("/me/usage", get(usage))
         .route("/me/password", post(change_password))
         .route("/me/authorizations", get(list_authorizations))
         .route("/me/authorizations/{id}", delete(revoke_authorization))
@@ -63,7 +69,14 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
         "instance_name": state.instance_name(),
         "public_url": state.base_url(&headers),
         "languages": memex_i18n::LANGS.iter().map(|(code, name)| json!({"code": code, "name": name})).collect::<Vec<_>>(),
+        "repository_url": memex_core::REPOSITORY_URL,
     });
+    let hosting = state.run(|svc| admin::hosting(&svc.store)).await?;
+    if hosting.accepts_sign_ups() {
+        status["registration"] = json!(true);
+        status["terms_url"] = json!(hosting.terms_url);
+        status["privacy_url"] = json!(hosting.privacy_url);
+    }
     if let Some(desktop) = &state.desktop {
         status["desktop"] = json!(true);
         status["connected"] = json!(desktop.connected.load(std::sync::atomic::Ordering::Relaxed));
@@ -166,13 +179,157 @@ async fn logout(
         .into_response())
 }
 
+// ----- open registration -------------------------------------------------
+
+#[derive(Deserialize)]
+struct RegisterBody {
+    email: String,
+    name: String,
+    password: String,
+    locale: Option<String>,
+    /// Ticked box under the links to the terms and the privacy policy.
+    #[serde(default)]
+    accept_terms: bool,
+    /// A field people never see and never fill in; programs that fill in
+    /// every field of a form give themselves away.
+    #[serde(default)]
+    website: String,
+}
+
+fn refused(kind: memex_core::ErrorKind, code: &str, message: &str) -> ApiError {
+    ApiError(Error::new(kind, code, message))
+}
+
+/// Creates an account that waits for its address to be confirmed.
+///
+/// Answers 202 whether the address is new or already has an account: the
+/// difference is only told to the address itself, by e-mail.
+async fn register(
+    State(state): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(b): Json<RegisterBody>,
+) -> ApiResult<StatusCode> {
+    // The same budget as accounts created from an invitation.
+    if !state.signup_limiter.check(&ip(&state, &headers, &peer)) {
+        return Err(rate_limited());
+    }
+    let hosting = state.run(|svc| admin::hosting(&svc.store)).await?;
+    if hosting.registration != "open" {
+        return Err(refused(
+            memex_core::ErrorKind::Forbidden,
+            "error-registration-closed",
+            "this instance does not accept sign-ups; ask for an invitation",
+        ));
+    }
+    if !hosting.email_channel {
+        return Err(refused(
+            memex_core::ErrorKind::Conflict,
+            "error-registration-no-email",
+            "sign-ups are suspended: this instance cannot send e-mail at the moment",
+        ));
+    }
+    if !b.website.trim().is_empty() {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    if !(hosting.terms_url.is_empty() && hosting.privacy_url.is_empty()) && !b.accept_terms {
+        return Err(ApiError(Error::invalid("error-terms-required", "the terms must be accepted")));
+    }
+    let locale = locale_of(&headers, b.locale.as_deref());
+    let outcome = state
+        .run(move |svc| {
+            accounts::register(&svc.store, &b.email, &b.name, &b.password, &locale, hosting.max_accounts)
+        })
+        .await?;
+    let base = state.base_url(&headers);
+    let state = state.clone();
+    // Sent in the background so timing does not reveal which case it was.
+    tokio::spawn(async move {
+        match outcome {
+            SignUp::Pending { user, token } => {
+                send_verification(&state, &base, &user, &user.email, &token).await
+            }
+            SignUp::Exists { user } if !user.disabled => {
+                let p = params(&[("recipient", &user.name), ("url", &format!("{base}/login"))]);
+                state.notify_email(&user.email, Event::AccountExists, &user.locale, p).await;
+            }
+            SignUp::Exists { .. } => {}
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Sends the link that confirms `email` for `user`.
+async fn send_verification(state: &AppState, base: &str, user: &User, email: &str, token: &str) {
+    let p = params(&[("recipient", &user.name), ("url", &format!("{base}/verify-email/{token}"))]);
+    if !state.notify_email(email, Event::EmailVerification, &user.locale, p).await {
+        tracing::warn!(
+            "the confirmation link of an account could not be sent: no e-mail channel accepted it"
+        );
+    }
+}
+
+#[derive(Deserialize)]
+struct ResendBody {
+    email: String,
+}
+
+/// "Send the link again". Always answers 204, whether or not an account
+/// waits for that address.
+async fn resend_verification(
+    State(state): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+    Json(b): Json<ResendBody>,
+) -> ApiResult<StatusCode> {
+    let email = b.email.trim().to_lowercase();
+    // Per client address, and per mailbox so that nobody can be flooded
+    // from many addresses.
+    if !state.signup_limiter.check(&format!("resend:{}", ip(&state, &headers, &peer)))
+        || !state.verify_limiter.check(&email)
+    {
+        return Err(rate_limited());
+    }
+    let found = state.run(move |svc| accounts::renew_verification(&svc.store, &email)).await?;
+    if let Some((user, token)) = found {
+        let base = state.base_url(&headers);
+        let state = state.clone();
+        tokio::spawn(async move { send_verification(&state, &base, &user, &user.email, &token).await });
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Opening the link: the address is confirmed. Nobody is signed in by it;
+/// the password typed at sign-up is still needed.
+async fn verify_email(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<Value>> {
+    let user = state.run(move |svc| accounts::confirm_email(&svc.store, &token)).await?;
+    // Folders shared with this address while it had no account are now theirs.
+    state.svc.emit(memex_service::Event::BrainsChanged);
+    Ok(Json(json!({ "email": user.email })))
+}
+
 async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let can_create_brain = state.svc.can_create_brain(&caller.principal);
+    let delegated = !caller.principal.is_first_party();
+    let user = caller.user;
+    let id = user.id.clone();
+    // A change of address that still waits for its link, for the person
+    // themself only.
+    let pending_email =
+        if delegated { None } else { state.run(move |svc| svc.store.pending_email(&id)).await? };
     Ok(Json(json!({
-        "user": caller.user,
+        "user": user,
         "can_create_brain": can_create_brain,
-        "delegated": !caller.principal.is_first_party(),
+        "delegated": delegated,
+        "pending_email": pending_email,
     })))
+}
+
+/// What the account uses against its quotas, with the brains it created.
+async fn usage(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
+    let caller = caller.first_party()?;
+    let usage = state.run(move |svc| svc.usage(&caller.principal)).await?;
+    Ok(Json(json!({ "usage": usage })))
 }
 
 #[derive(Deserialize)]
@@ -184,27 +341,55 @@ struct ProfileBody {
     current_password: Option<String>,
 }
 
+/// Where anyone can sign up, a new address is only taken once its link was
+/// opened: otherwise the confirmation asked at sign-up would be worth
+/// nothing, and "already used" would tell which addresses have an account.
+/// The answer then carries `pending_email` and the address is unchanged.
 async fn update_me(
     State(state): State<AppState>,
+    headers: HeaderMap,
     caller: Caller,
     Json(b): Json<ProfileBody>,
 ) -> ApiResult<Json<Value>> {
     let caller = caller.first_party()?;
-    let user = state
+    let (user, pending) = state
         .run(move |svc| {
             let u = &caller.user;
             let locale = b.locale.as_deref().map(memex_i18n::normalize).unwrap_or(&u.locale).to_string();
-            accounts::update_profile(
-                &svc.store,
-                u,
-                b.name.as_deref().unwrap_or(&u.name),
-                b.email.as_deref().unwrap_or(&u.email),
-                &locale,
-                b.current_password.as_deref(),
-            )
+            let name = b.name.as_deref().unwrap_or(&u.name);
+            let wanted = b.email.as_deref().map(|e| e.trim().to_lowercase()).filter(|e| *e != u.email);
+            match wanted {
+                Some(email) if svc.registration_open() => {
+                    let pending =
+                        accounts::request_email_change(&svc.store, u, &email, b.current_password.as_deref())?;
+                    let user = accounts::update_profile(&svc.store, u, name, &u.email, &locale, None)?;
+                    Ok((user, Some(pending)))
+                }
+                _ => {
+                    let email = b.email.as_deref().unwrap_or(&u.email);
+                    let user = accounts::update_profile(
+                        &svc.store,
+                        u,
+                        name,
+                        email,
+                        &locale,
+                        b.current_password.as_deref(),
+                    )?;
+                    Ok((user, None))
+                }
+            }
         })
         .await?;
-    Ok(Json(json!({ "user": user })))
+    let mut body = json!({ "user": user });
+    if let Some((email, token)) = pending {
+        body["pending_email"] = json!(email);
+        if let Some(token) = token {
+            let base = state.base_url(&headers);
+            let (state, user) = (state.clone(), user.clone());
+            tokio::spawn(async move { send_verification(&state, &base, &user, &email, &token).await });
+        }
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]
@@ -221,7 +406,14 @@ async fn delete_me(
     Json(b): Json<DeleteAccountBody>,
 ) -> ApiResult<Response> {
     let caller = caller.first_party()?;
-    state.run(move |svc| accounts::delete_own_account(&svc.store, &caller.user, &b.password)).await?;
+    state
+        .run(move |svc| {
+            accounts::check_own_account_deletion(&svc.store, &caller.user, &b.password)?;
+            // The brains they created leave with them, to the trash.
+            svc.trash_brains_created_by(&caller.principal)?;
+            accounts::remove_own_account(&svc.store, &caller.user)
+        })
+        .await?;
     // Other people's lists of members and rights changed.
     state.svc.emit(memex_service::Event::BrainsChanged);
     Ok(([(SET_COOKIE, session_cookie("", is_secure(&state, &headers)))], StatusCode::NO_CONTENT)
@@ -408,6 +600,20 @@ async fn accept_invitation(
     let ua = user_agent(&headers);
     let (user, session) = state
         .run(move |svc| {
+            // The cap on accounts holds for invitations too, except those
+            // of an administrator, who set the cap and may go past it.
+            let cap = svc.setting_int("max_accounts");
+            if cap > 0 && svc.store.count_users()? >= cap {
+                let inv = accounts::peek_invitation(&svc.store, &token)?;
+                let by_admin =
+                    svc.store.get_user(&inv.created_by)?.is_some_and(|author| author.role == Role::Admin);
+                if !by_admin {
+                    return Err(Error::conflict(
+                        "error-registration-full",
+                        "this instance does not accept new accounts at the moment",
+                    ));
+                }
+            }
             let user =
                 accounts::accept_invitation(&svc.store, &token, &b.email, &b.name, &b.password, &locale)?;
             let session = accounts::open_session(&svc.store, &user, &ua)?;
@@ -457,6 +663,12 @@ async fn create_invitation(
     let (email, send, role) = (b.email.clone(), b.send, b.role);
     let (inv, token) = state
         .run(move |svc| {
+            // Where anyone can sign up, an invitation is for guests of a
+            // folder. A member account made from one would skip the
+            // confirmation of its address, and members sign up themselves.
+            if svc.registration_open() && caller.user.role != Role::Admin && b.role != Role::Guest {
+                return Err(Error::forbidden());
+            }
             // Nobody can hand out rights they do not hold as owner.
             let mut grants = Vec::new();
             for g in b.grants {
@@ -583,25 +795,34 @@ async fn do_reset(
 
 /// Admins get everything; members get a directory (to share folders with);
 /// guests only see themselves.
+///
+/// Where anyone can sign up, the members are strangers to each other:
+/// there is no directory, and `directory` says so. A folder is then shared
+/// by typing the exact address of the person.
 async fn list_users(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let caller = caller.first_party()?;
     let role = caller.user.role;
     let me = caller.user.id.clone();
-    let users = state.run(|svc| svc.store.list_users()).await?;
+    let (users, unverified, open) = state
+        .run(|svc| Ok((svc.store.list_users()?, svc.store.unverified_user_ids()?, svc.registration_open())))
+        .await?;
+    let directory = role == Role::Admin || (role == Role::Member && !open);
     let users: Vec<Value> = match role {
-        Role::Admin => users.iter().map(|u| json!(u)).collect(),
-        Role::Member => users
+        Role::Admin => users
             .iter()
-            .filter(|u| !u.disabled)
-            .map(|u| json!({"id": u.id, "name": u.name, "email": u.email, "role": u.role}))
+            .map(|u| {
+                let mut user = json!(u);
+                user["verified"] = json!(!unverified.contains(&u.id));
+                user
+            })
             .collect(),
-        Role::Guest => users
+        _ => users
             .iter()
-            .filter(|u| u.id == me)
+            .filter(|u| if directory { !u.disabled && !unverified.contains(&u.id) } else { u.id == me })
             .map(|u| json!({"id": u.id, "name": u.name, "email": u.email, "role": u.role}))
             .collect(),
     };
-    Ok(Json(json!({ "users": users })))
+    Ok(Json(json!({ "users": users, "directory": directory })))
 }
 
 #[derive(Deserialize)]

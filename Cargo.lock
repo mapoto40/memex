@@ -3285,6 +3285,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "memex-auth",
  "memex-core",
@@ -3300,6 +3301,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.26.2",
@@ -3491,6 +3493,7 @@ dependencies = [
 name = "memex-service"
 version = "0.1.0-rc.3"
 dependencies = [
+ "flate2",
  "memex-core",
  "memex-embed",
  "memex-search",
@@ -3498,6 +3501,7 @@ dependencies = [
  "memex-vault",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "time",
  "tokio",

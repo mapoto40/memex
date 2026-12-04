@@ -571,7 +571,7 @@ ui-moved-from = Déplacé depuis { $path }
 ui-moved-to = Déplacé vers { $path }
 ui-delete-account = Supprimer mon compte
 ui-delete-account-hint = Ferme définitivement ton compte sur ce serveur.
-ui-delete-account-explain = Ton compte, tes sessions, tes IA connectées et tes réglages de notification sont supprimés. Les notes que tu as écrites restent dans les brains auxquels elles appartiennent. C’est irréversible.
+ui-delete-account-explain = Ton compte, tes sessions, tes IA connectées et tes réglages de notification sont supprimés, ainsi que les brains que tu as créés. Les notes que tu as écrites dans les brains d’autres personnes y restent. C’est irréversible.
 ui-delete-account-type = Tape ton adresse e-mail ({ $email }) pour confirmer
 ui-delete-account-confirm = Supprimer définitivement mon compte
 ui-delete-account-unavailable = La suppression de compte n’est pas disponible sur ce serveur. Demande à un administrateur.
@@ -588,3 +588,69 @@ ui-format-italic = Italique
 ui-format-list = Liste
 ui-format-task = Tâche
 ui-format-link = Lien vers une note
+
+# --- Open registration ---
+ui-signup-link = Créer un compte
+ui-signup-title = Crée ton compte sur { $instance }
+ui-signup-hint = Nous t’enverrons un lien pour confirmer ton adresse e-mail. Tu pourras te connecter une fois le lien ouvert.
+ui-signup-submit = Créer mon compte
+ui-signup-have-account = J’ai déjà un compte
+ui-signup-leave-empty = Laisse ce champ vide
+ui-signup-accept = J’accepte les conditions de ce service :
+ui-signup-terms = conditions d’utilisation
+ui-signup-privacy = politique de confidentialité
+ui-signup-closed-title = Les inscriptions sont fermées
+ui-signup-closed = Cette instance n’accepte pas les inscriptions. Demande une invitation à l’un de ses membres.
+ui-signup-sent-title = Regarde ta boîte de réception
+ui-signup-sent = Nous avons envoyé un lien à { $email }. Ouvre-le pour confirmer ton adresse, puis connecte-toi. Le lien fonctionne pendant 24 heures.
+ui-verify-resend = Renvoyer le lien
+ui-verify-resent = Si un compte attend cette adresse, un nouveau lien est en route.
+ui-verify-title = Confirmation de ton adresse…
+ui-verify-done-title = Ton adresse est confirmée
+ui-verify-done = { $email } est confirmée. Tu peux te connecter avec.
+ui-verify-continue = Continuer
+ui-verify-failed-title = Ce lien ne fonctionne plus
+ui-verify-failed = Il a déjà servi, ou il a expiré. Connecte-toi, ou demande un nouveau lien depuis la page de connexion.
+ui-email-pending = Nous avons envoyé un lien à { $email }. Ton adresse changera une fois le lien ouvert.
+ui-status-unverified = Adresse non confirmée
+
+# --- Hosting settings ---
+ui-admin-hosting = Inscriptions et limites
+ui-admin-hosting-hint = Pour une instance que des personnes que tu ne connais pas peuvent rejoindre. Tant que les inscriptions sont ouvertes, les membres ne voient pas la liste des comptes : ils partagent un dossier en tapant l’adresse e-mail exacte d’une personne.
+ui-registration = Inscriptions
+ui-registration-closed = Fermées : sur invitation uniquement
+ui-registration-open = Ouvertes : tout le monde peut créer un compte
+ui-registration-hint = Les nouveaux comptes sont des membres et doivent confirmer leur adresse e-mail. Ouvrir les inscriptions permet aussi aux membres de créer des brains.
+ui-registration-needs-email = Les inscriptions ouvertes ont besoin d’un canal e-mail, pour envoyer les liens de confirmation. Ajoutes-en un ici :
+ui-max-accounts = Nombre maximal de comptes
+ui-max-brains = Brains par membre
+ui-max-storage = Stockage par membre (Mio)
+ui-limit-hint = 0 signifie pas de limite. Les administrateurs ne sont pas limités.
+ui-limit-invalid = Une limite est un nombre entier, 0 ou plus.
+ui-terms-url = Conditions d’utilisation (lien)
+ui-privacy-url = Politique de confidentialité (lien)
+ui-legal-hint = Une fois renseignés, la page d’inscription affiche ces liens avec une case à cocher.
+
+# --- Usage and leaving ---
+ui-usage = Utilisation et données
+ui-usage-hint = Ce qui compte, c’est la taille des fichiers des brains que tu as créés, y compris ce que d’autres y écrivent. Les brains partagés avec toi comptent pour leur propriétaire.
+ui-usage-brains = Brains que tu possèdes
+ui-usage-storage = Stockage
+ui-usage-of = { $used } sur { $max }
+ui-usage-unlimited = { $used } (pas de limite)
+ui-usage-none = Tu ne possèdes aucun brain.
+ui-usage-export-hint = Télécharge une archive (.tar.gz) d’un brain pour garder une copie de tout son contenu.
+ui-delete-account-brains = Supprimés avec ton compte, pour toutes les personnes avec qui ils sont partagés : { $names }. Télécharge d’abord leur archive si tu veux les garder.
+
+# --- Sharing by e-mail ---
+ui-share-email = Adresse e-mail de la personne
+ui-share-send = Partager
+ui-share-email-hint = Tape l’adresse exacte. Une personne qui n’a pas encore de compte est invitée à en créer un, et trouve le dossier une fois son adresse confirmée.
+ui-share-email-done = C’est fait. { $email } reçoit un e-mail.
+ui-share-pending = En attente d’un compte
+ui-share-pending-hint = Ces adresses n’ont pas encore créé ou confirmé leur compte. Un partage que personne ne récupère est abandonné au bout de 30 jours.
+
+# --- Help and feedback ---
+ui-help-feedback = Aide et retours
+ui-report-bug = Signaler un bug
+ui-suggest-idea = Proposer une idée

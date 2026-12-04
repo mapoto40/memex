@@ -68,16 +68,24 @@ impl Store {
             let mut seq: i64 =
                 c.query_row("SELECT seq FROM brains WHERE id = ?1", params![brain_id], |r| r.get(0))?;
             let mut out = Vec::with_capacity(changes.len());
+            // How much the brain grows or shrinks, for `brains.bytes`.
+            let mut growth: i64 = 0;
             for ch in changes {
                 seq += 1;
                 let at = ch.at.unwrap_or(now);
-                let prev_hash: Option<String> = c
+                let prev: Option<(String, i64)> = c
                     .query_row(
-                        "SELECT hash FROM files WHERE brain_id = ?1 AND path = ?2 AND deleted = 0",
+                        "SELECT hash, size FROM files WHERE brain_id = ?1 AND path = ?2 AND deleted = 0",
                         params![brain_id, ch.path],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
+                let prev_size = prev.as_ref().map_or(0, |(_, size)| *size);
+                let prev_hash = prev.map(|(hash, _)| hash);
+                growth += match ch.op {
+                    ChangeOp::Put => ch.size - prev_size,
+                    ChangeOp::Delete => -prev_size,
+                };
                 c.execute(
                     "INSERT INTO changes(brain_id, seq, path, op, hash, prev_hash, size, blob_oid,
                                          author_id, author_name, via, client, commit_oid, at,
@@ -142,7 +150,10 @@ impl Store {
                     moved_to: ch.moved_to.clone(),
                 });
             }
-            c.execute("UPDATE brains SET seq = ?2 WHERE id = ?1", params![brain_id, seq])?;
+            c.execute(
+                "UPDATE brains SET seq = ?2, bytes = MAX(bytes + ?3, 0) WHERE id = ?1",
+                params![brain_id, seq, growth],
+            )?;
             Ok(out)
         })
     }
@@ -291,6 +302,44 @@ mod tests {
             moved_from: None,
             moved_to: None,
         }
+    }
+
+    #[test]
+    fn the_size_of_a_brain_follows_its_files() {
+        let s = Store::memory().unwrap();
+        let u = user(&s, "a@x.io", Role::Member);
+        let (b, other) = (brain(&s, "b", &u), brain(&s, "other", &u));
+        let sized = |path: &str, hash: &str, size| NewChange { size, ..put(path, hash) };
+        let delete = |path: &str| NewChange {
+            op: ChangeOp::Delete,
+            hash: None,
+            blob_oid: None,
+            size: 0,
+            ..put(path, "")
+        };
+        assert_eq!(s.usage_of(&u.id).unwrap(), (2, 0));
+
+        s.record_changes(&b.id, &[sized("a.md", "h1", 100), sized("b.md", "h2", 50)]).unwrap();
+        s.record_changes(&other.id, &[sized("c.md", "h3", 7)]).unwrap();
+        assert_eq!(s.usage_of(&u.id).unwrap(), (2, 157));
+        // Replacing counts the difference, deleting gives the space back,
+        // and deleting what is already gone changes nothing.
+        s.record_changes(&b.id, &[sized("a.md", "h4", 30)]).unwrap();
+        s.record_changes(&b.id, &[delete("b.md")]).unwrap();
+        s.record_changes(&b.id, &[delete("b.md")]).unwrap();
+        assert_eq!(s.usage_of(&u.id).unwrap(), (2, 37));
+        s.record_changes(&b.id, &[sized("b.md", "h5", 3)]).unwrap();
+        let per_brain: Vec<(String, i64)> = s
+            .brains_created_by(&u.id)
+            .unwrap()
+            .into_iter()
+            .map(|(brain, bytes)| (brain.slug, bytes))
+            .collect();
+        assert_eq!(per_brain, vec![("b".to_string(), 33), ("other".to_string(), 7)]);
+
+        s.delete_brain(&b.id).unwrap();
+        assert_eq!(s.usage_of(&u.id).unwrap(), (1, 7));
+        assert_eq!(s.usage_of("nobody").unwrap(), (0, 0));
     }
 
     #[test]

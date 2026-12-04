@@ -50,6 +50,12 @@ pub enum Key {
     UpdateMode,
     InstanceName,
     AllowMemberBrains,
+    Registration,
+    MaxAccounts,
+    MaxBrainsPerMember,
+    MaxStorageMbPerMember,
+    TermsUrl,
+    PrivacyUrl,
 }
 
 /// Where a setting is stored, which decides when a change applies.
@@ -71,11 +77,17 @@ pub enum Input {
 const BOOLEANS: &[&str] = &["true", "false"];
 
 impl Key {
-    pub const ALL: [Key; 6] = [
+    pub const ALL: [Key; 12] = [
         Key::PublicUrl,
         Key::UpdateMode,
         Key::InstanceName,
         Key::AllowMemberBrains,
+        Key::Registration,
+        Key::MaxAccounts,
+        Key::MaxBrainsPerMember,
+        Key::MaxStorageMbPerMember,
+        Key::TermsUrl,
+        Key::PrivacyUrl,
         Key::TrustedProxy,
         Key::TlsEmail,
     ];
@@ -89,6 +101,12 @@ impl Key {
             Key::UpdateMode => "update_mode",
             Key::InstanceName => "instance_name",
             Key::AllowMemberBrains => "allow_member_brains",
+            Key::Registration => "registration",
+            Key::MaxAccounts => "max_accounts",
+            Key::MaxBrainsPerMember => "max_brains_per_member",
+            Key::MaxStorageMbPerMember => "max_storage_mb_per_member",
+            Key::TermsUrl => "terms_url",
+            Key::PrivacyUrl => "privacy_url",
         }
     }
 
@@ -105,6 +123,12 @@ impl Key {
             Key::UpdateMode => "cli-config-update-mode",
             Key::InstanceName => "cli-config-instance-name",
             Key::AllowMemberBrains => "cli-config-allow-member-brains",
+            Key::Registration => "cli-config-registration",
+            Key::MaxAccounts => "cli-config-max-accounts",
+            Key::MaxBrainsPerMember => "cli-config-max-brains",
+            Key::MaxStorageMbPerMember => "cli-config-max-storage",
+            Key::TermsUrl => "cli-config-terms-url",
+            Key::PrivacyUrl => "cli-config-privacy-url",
         }
     }
 
@@ -117,13 +141,19 @@ impl Key {
             Key::UpdateMode => "cli-config-update-mode-help",
             Key::InstanceName => "cli-config-instance-name-help",
             Key::AllowMemberBrains => "cli-config-allow-member-brains-help",
+            Key::Registration => "cli-config-registration-help",
+            Key::MaxAccounts => "cli-config-max-accounts-help",
+            Key::MaxBrainsPerMember => "cli-config-max-brains-help",
+            Key::MaxStorageMbPerMember => "cli-config-max-storage-help",
+            Key::TermsUrl => "cli-config-terms-url-help",
+            Key::PrivacyUrl => "cli-config-privacy-url-help",
         }
     }
 
     pub fn origin(self) -> Origin {
         match self {
             Key::PublicUrl | Key::TrustedProxy | Key::TlsEmail => Origin::File,
-            Key::UpdateMode | Key::InstanceName | Key::AllowMemberBrains => Origin::Database,
+            _ => Origin::Database,
         }
     }
 
@@ -131,8 +161,19 @@ impl Key {
         match self {
             Key::TrustedProxy | Key::AllowMemberBrains => Input::Choice(BOOLEANS),
             Key::UpdateMode => Input::Choice(admin::UPDATE_MODES),
-            Key::PublicUrl | Key::TlsEmail | Key::InstanceName => Input::Text,
+            Key::Registration => Input::Choice(admin::REGISTRATION_MODES),
+            _ => Input::Text,
         }
+    }
+
+    /// Name of the database setting behind a limit or a link.
+    fn limit(self) -> Option<&'static str> {
+        matches!(self, Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember)
+            .then(|| self.name())
+    }
+
+    fn link(self) -> Option<&'static str> {
+        matches!(self, Key::TermsUrl | Key::PrivacyUrl).then(|| self.name())
     }
 }
 
@@ -173,16 +214,25 @@ pub fn normalize(key: Key, raw: &str, ui: Ui) -> Result<String, String> {
         Key::TlsEmail if raw.is_empty() => Ok(String::new()),
         Key::TlsEmail => memex_notify::validate_address(memex_notify::AddressKind::Email, raw)
             .map_err(|_| ui.t("cli-config-error-email")),
-        Key::UpdateMode => {
+        Key::UpdateMode | Key::Registration => {
+            let Input::Choice(modes) = key.input() else { unreachable!("both are choices") };
             let mode = raw.to_lowercase();
-            if admin::UPDATE_MODES.contains(&mode.as_str()) {
+            if modes.contains(&mode.as_str()) {
                 Ok(mode)
             } else {
-                Err(ui.ta("cli-config-error-choice", &[("choices", &admin::UPDATE_MODES.join(", "))]))
+                Err(ui.ta("cli-config-error-choice", &[("choices", &modes.join(", "))]))
             }
         }
-        // The length limit and the cleaning are those of the web app.
-        Key::InstanceName => Ok(raw.to_string()),
+        Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember => {
+            let number = if raw.is_empty() { Some(0) } else { raw.parse::<i64>().ok() };
+            number
+                .filter(|n| (0..=admin::LIMIT_MAX).contains(n))
+                .map(|n| n.to_string())
+                .ok_or_else(|| ui.t("cli-config-error-number"))
+        }
+        // The length limit and the cleaning are those of the web app, and
+        // so is the check of a link.
+        Key::InstanceName | Key::TermsUrl | Key::PrivacyUrl => Ok(raw.to_string()),
     }
 }
 
@@ -199,6 +249,14 @@ pub fn read(key: Key, config: &Config, store: Option<&Store>) -> String {
             setting("instance_name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Memex".into())
         }
         Key::AllowMemberBrains => (setting("allow_member_brains").as_deref() == Some("true")).to_string(),
+        Key::Registration => {
+            let open = setting("registration").as_deref() == Some("open");
+            if open { "open" } else { "closed" }.to_string()
+        }
+        Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember => {
+            setting(key.name()).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0).max(0).to_string()
+        }
+        Key::TermsUrl | Key::PrivacyUrl => setting(key.name()).unwrap_or_default(),
     }
 }
 
@@ -310,7 +368,16 @@ pub fn set(ctx: &Context, key: Key, raw: &str) -> Result<String> {
                     Key::UpdateMode => admin::set_update_mode(&store, &value)?,
                     Key::InstanceName => admin::set_instance_name(&store, &value)?,
                     Key::AllowMemberBrains => admin::set_allow_member_brains(&store, value == "true")?,
-                    _ => unreachable!("file settings are handled above"),
+                    Key::Registration => admin::set_registration(&store, &value)?,
+                    _ => {
+                        if let Some(name) = key.limit() {
+                            admin::set_limit(&store, name, value.parse().unwrap_or(0))?;
+                        } else if let Some(name) = key.link() {
+                            admin::set_link(&store, name, &value)?;
+                        } else {
+                            unreachable!("file settings are handled above")
+                        }
+                    }
                 }
                 // Same trace as a change made in the web app.
                 store.audit(&memex_store::AuditEntry {
@@ -323,7 +390,15 @@ pub fn set(ctx: &Context, key: Key, raw: &str) -> Result<String> {
             let stored = read(key, &config, Some(&store));
             drop(store);
             util::chown_db_like(&config.data_dir);
-            result?;
+            // A refusal that has a translation is told in the person's
+            // language, as the web app does.
+            result.map_err(|e: memex_core::Error| {
+                if e.code != "error-invalid" && memex_i18n::has(&e.code) {
+                    anyhow!(ui.t(&e.code))
+                } else {
+                    anyhow!(e)
+                }
+            })?;
             return Ok(stored);
         }
     }
@@ -582,6 +657,39 @@ mod tests {
             audit.iter().any(|e| e.action == "settings.updated" && e.target == "update_mode"),
             "{audit:?}"
         );
+    }
+
+    #[test]
+    fn hosting_settings_use_the_rules_of_the_web_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let config = ctx.config().unwrap();
+        assert_eq!(read(Key::Registration, &config, None), "closed");
+        assert_eq!(read(Key::MaxStorageMbPerMember, &config, None), "0");
+
+        assert_eq!(normalize(Key::Registration, " Open ", UI).unwrap(), "open");
+        assert!(normalize(Key::Registration, "invite", UI).unwrap_err().contains("closed, open"));
+        assert_eq!(normalize(Key::MaxAccounts, "", UI).unwrap(), "0");
+        assert!(normalize(Key::MaxAccounts, "-1", UI).is_err());
+        assert!(normalize(Key::MaxBrainsPerMember, "many", UI).is_err());
+
+        // Nobody could confirm their address: the refusal says what to do.
+        let refusal = set(&ctx, Key::Registration, "open").unwrap_err().to_string();
+        assert!(refusal.contains("e-mail channel"), "{refusal}");
+        assert_eq!(set(&ctx, Key::Registration, "closed").unwrap(), "closed");
+
+        assert_eq!(set(&ctx, Key::MaxBrainsPerMember, "3").unwrap(), "3");
+        assert_eq!(set(&ctx, Key::MaxStorageMbPerMember, "500").unwrap(), "500");
+        assert_eq!(set(&ctx, Key::MaxAccounts, "200").unwrap(), "200");
+        assert_eq!(
+            set(&ctx, Key::TermsUrl, "https://example.com/terms").unwrap(),
+            "https://example.com/terms"
+        );
+        assert!(set(&ctx, Key::PrivacyUrl, "javascript:alert(1)").is_err());
+        assert_eq!(set(&ctx, Key::TermsUrl, "").unwrap(), "");
+        let store = ctx.store(&config).unwrap();
+        assert_eq!(store.get_setting("max_brains_per_member").unwrap().as_deref(), Some("3"));
+        assert_eq!(store.get_setting("max_storage_mb_per_member").unwrap().as_deref(), Some("500"));
     }
 
     #[test]

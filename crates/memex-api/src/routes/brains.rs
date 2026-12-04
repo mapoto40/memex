@@ -1,17 +1,17 @@
 //! Brains, files, grants, search and graph.
 
-use crate::error::{invalid, ApiResult};
+use crate::error::{invalid, rate_limited, ApiError, ApiResult};
 use crate::extract::Caller;
 use crate::notifier::params;
 use crate::state::AppState;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use memex_core::{Error, FileMeta, Level};
-use memex_service::{WriteMode, WriteOutcome};
+use memex_service::{Shared, WriteMode, WriteOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -36,6 +36,9 @@ pub fn routes() -> Router<AppState> {
         .route("/brains/{brain}/graph", get(graph))
         .route("/brains/{brain}/changes", get(changes))
         .route("/brains/{brain}/grants", get(list_grants).put(set_grant).delete(remove_grant))
+        .route("/brains/{brain}/shares", get(list_shares))
+        .route("/brains/{brain}/shares/{id}", delete(cancel_share))
+        .route("/brains/{brain}/export", get(export))
 }
 
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
@@ -338,7 +341,10 @@ async fn list_grants(
 struct GrantBody {
     #[serde(default)]
     path: String,
-    user_id: String,
+    /// The person, by account…
+    user_id: Option<String>,
+    /// …or by the exact address they read. One of the two.
+    email: Option<String>,
     level: Level,
 }
 
@@ -350,10 +356,14 @@ async fn set_grant(
     Json(b): Json<GrantBody>,
 ) -> ApiResult<StatusCode> {
     let actor = caller.user.name.clone();
-    let (path, level, user_id) = (b.path.clone(), b.level, b.user_id.clone());
+    let (path, level) = (b.path.clone(), b.level);
+    let Some(user_id) = b.user_id else {
+        let email = b.email.ok_or_else(|| invalid("user_id or email is required"))?;
+        return share_by_email(state, headers, caller, brain, path, email, level).await;
+    };
     let (brain_name, target) = state
         .run(move |svc| {
-            svc.set_grant(&caller.principal, &brain, &b.path, &b.user_id, b.level)?;
+            svc.set_grant(&caller.principal, &brain, &b.path, &user_id, b.level)?;
             let (brain, _) = svc.open_brain(&caller.principal, &brain)?;
             Ok((brain.name, svc.store.get_user(&user_id)?))
         })
@@ -373,6 +383,142 @@ async fn set_grant(
         });
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Shares a folder with whoever reads an address.
+///
+/// The answer is the same whether or not the address has an account: with
+/// one, the folder appears for that person; without, the share waits and
+/// the address is invited to sign up. Either way they are told by e-mail,
+/// in the background so that timing says nothing either.
+async fn share_by_email(
+    state: AppState,
+    headers: HeaderMap,
+    caller: Caller,
+    brain: String,
+    path: String,
+    email: String,
+    level: Level,
+) -> ApiResult<StatusCode> {
+    // Each call may send a message to an address chosen by the caller.
+    if !state.share_limiter.check(&caller.user.id) {
+        return Err(rate_limited());
+    }
+    let actor = caller.user.clone();
+    let shared_path = path.clone();
+    let (brain_name, shared) = state
+        .run(move |svc| {
+            let shared = svc.share_by_email(&caller.principal, &brain, &shared_path, &email, level)?;
+            let (brain, _) = svc.open_brain(&caller.principal, &brain)?;
+            Ok((brain.name, shared))
+        })
+        .await?;
+    let base = state.base_url(&headers);
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut p = vec![
+            ("actor", actor.name.as_str()),
+            ("brain", brain_name.as_str()),
+            ("path", path.as_str()),
+            ("level", level.as_str()),
+        ];
+        match shared {
+            Shared::Granted(target) => {
+                p.push(("url", &base));
+                state.notify_user(&target, memex_notify::Event::AccessGranted, params(&p)).await;
+            }
+            Shared::Pending { email } => {
+                let url = format!("{base}/signup?email={}", query_value(&email));
+                p.push(("url", &url));
+                state
+                    .notify_email(&email, memex_notify::Event::ShareInvitation, &actor.locale, params(&p))
+                    .await;
+            }
+            Shared::Nothing => {}
+        }
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Percent-encodes a query-string value.
+fn query_value(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// Shares that wait for their address to get an account.
+async fn list_shares(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(brain): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let shares = state.run(move |svc| svc.list_pending_shares(&caller.principal, &brain)).await?;
+    let shares: Vec<Value> = shares
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id, "path": s.path, "email": s.email, "level": s.level,
+                "created_at": s.created_at, "expires_at": s.expires_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "shares": shares })))
+}
+
+async fn cancel_share(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((brain, id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    state.run(move |svc| svc.cancel_pending_share(&caller.principal, &brain, &id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Sends archive bytes to the response as they are produced, so a large
+/// brain is never held in memory.
+struct ChannelWriter(tokio::sync::mpsc::Sender<std::io::Result<Bytes>>);
+
+impl std::io::Write for ChannelWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // Fails once the client has gone away, which stops the export.
+        self.0
+            .blocking_send(Ok(Bytes::copy_from_slice(buf)))
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The files of a brain that the caller can read, as a `.tar.gz` archive.
+async fn export(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(brain): Path<String>,
+) -> ApiResult<Response> {
+    let principal = caller.principal.clone();
+    let wanted = brain.clone();
+    // Refusals are answered with a proper status, before any byte is sent.
+    let slug = state.run(move |svc| Ok(svc.open_brain(&principal, &wanted)?.0.slug)).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(8);
+    let svc = state.svc.clone();
+    tokio::task::spawn_blocking(move || {
+        let out = std::io::BufWriter::with_capacity(64 * 1024, ChannelWriter(tx.clone()));
+        if let Err(e) = svc.export(&caller.principal, &brain, out) {
+            // Cuts the download short instead of ending it as if complete.
+            let _ = tx.blocking_send(Err(std::io::Error::other(e.to_string())));
+        }
+    });
+    let stream =
+        futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|chunk| (chunk, rx)) });
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{slug}.tar.gz\""))
+        .map_err(|_| ApiError(Error::internal("invalid archive name")))?;
+    let mut response = Body::from_stream(stream).into_response();
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/gzip"));
+    response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 #[derive(Deserialize)]

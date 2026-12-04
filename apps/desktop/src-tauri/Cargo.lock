@@ -3758,6 +3758,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "futures-util",
  "memex-auth",
  "memex-core",
  "memex-i18n",
@@ -3926,6 +3927,7 @@ dependencies = [
 name = "memex-service"
 version = "0.1.0-rc.3"
 dependencies = [
+ "flate2",
  "memex-core",
  "memex-embed",
  "memex-search",
@@ -3933,6 +3935,7 @@ dependencies = [
  "memex-vault",
  "serde",
  "serde_json",
+ "tar",
  "time",
  "tokio",
  "tracing",

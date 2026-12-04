@@ -17,8 +17,20 @@ const CSP: &str =
                    form-action 'self'; frame-ancestors 'none'";
 
 /// First path segment of the client-side routes of the web UI.
-const APP_ROUTES: &[&str] =
-    &["b", "login", "setup", "invite", "reset-password", "oauth", "settings", "admin", "graph", "search"];
+const APP_ROUTES: &[&str] = &[
+    "b",
+    "login",
+    "signup",
+    "verify-email",
+    "setup",
+    "invite",
+    "reset-password",
+    "oauth",
+    "settings",
+    "admin",
+    "graph",
+    "search",
+];
 
 fn asset(path: &str, cache: &'static str) -> Option<Response> {
     let file = Assets::get(path)?;

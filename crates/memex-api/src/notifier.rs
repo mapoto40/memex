@@ -38,7 +38,7 @@ fn address_kind(ch: &NotifyChannel) -> AddressKind {
 /// Events whose message contains a secret link: they must only go to a
 /// personal address, never to a shared destination such as a team webhook.
 fn carries_secret(event: Event) -> bool {
-    matches!(event, Event::Invitation | Event::PasswordReset)
+    matches!(event, Event::Invitation | Event::PasswordReset | Event::EmailVerification)
 }
 
 pub type Params = HashMap<String, String>;

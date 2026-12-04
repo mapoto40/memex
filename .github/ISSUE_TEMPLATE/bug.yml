@@ -1,0 +1,57 @@
+name: Report a bug
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report this.
+        Security problem? Do not file it here: see SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  # The app opens this form with `version` and `platform` in the address:
+  # GitHub fills in the fields that carry those ids. Keep them in step with
+  # crates/memex-ui/src/logic/feedback.rs.
+  - type: input
+    id: version
+    attributes:
+      label: Memex version
+      description: Shown by `memex version`, and in the app under Settings.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Browser and operating system, or the desktop or mobile app and its system.
+  - type: dropdown
+    id: install
+    attributes:
+      label: How the server is installed
+      options:
+        - IP address and port
+        - Domain behind nginx or Apache
+        - Built-in HTTPS
+        - Tunnel
+        - I do not run the server
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `journalctl -u memex -n 100`, with secrets removed.
+      render: text

@@ -12,14 +12,16 @@ mod files;
 mod grants;
 mod graph;
 mod maintenance;
+mod quota;
 pub mod semantic;
 
 pub use brains::BrainInfo;
 pub use events::Event;
 pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
-pub use grants::GrantInfo;
+pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};
 pub use graph::{Graph, GraphEdge, GraphNode, LinkInfo};
 pub use maintenance::{ReconcileReport, SyncedChange};
+pub use quota::{OwnedBrain, Usage};
 pub use semantic::{SearchHit, SearchMode, SearchResults, SemanticHit, SemanticStatus};
 
 use memex_core::perm::Access;
@@ -227,6 +229,19 @@ impl Service {
             detail: detail.to_string(),
             ..Default::default()
         });
+    }
+
+    /// Reads a whole-number instance setting; anything else counts as 0,
+    /// which every such setting reads as "no limit".
+    pub fn setting_int(&self, key: &str) -> i64 {
+        self.store.get_setting(key).ok().flatten().and_then(|v| v.trim().parse().ok()).unwrap_or(0).max(0)
+    }
+
+    /// True when anyone may create an account on this instance. Strangers
+    /// then share it, and a few rules get stricter so that they learn
+    /// nothing about each other.
+    pub fn registration_open(&self) -> bool {
+        matches!(self.store.get_setting("registration"), Ok(Some(v)) if v == "open")
     }
 
     /// Reads a boolean instance setting.

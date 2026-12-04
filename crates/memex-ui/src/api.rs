@@ -172,6 +172,11 @@ pub fn file_path(brain: &str, path: &str) -> String {
     format!("/brains/{}/files/{}", encode_segment(brain), encode_path(path))
 }
 
+/// Browser URL of the archive of a brain.
+pub fn export_url(brain: &str) -> String {
+    url(&format!("/brains/{}/export", encode_segment(brain)))
+}
+
 /// Browser URL of a file (for `<img>`, downloads…).
 pub fn file_url(brain: &str, path: &str) -> String {
     url(&file_path(brain, path))

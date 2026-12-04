@@ -7,7 +7,7 @@
 //! without a restart.
 
 use memex_core::{new_id, now, Error, Result};
-use memex_notify::{Event, NotifyError};
+use memex_notify::{AddressKind, Event, NotifyError};
 use memex_store::{NotifyChannel, Store};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -32,6 +32,115 @@ pub fn set_instance_name(store: &Store, name: &str) -> Result<()> {
 /// Stores whether members may create brains.
 pub fn set_allow_member_brains(store: &Store, allowed: bool) -> Result<()> {
     store.set_setting("allow_member_brains", if allowed { "true" } else { "false" })
+}
+
+/// Accepted values of the `registration` setting; the first one is the default.
+pub const REGISTRATION_MODES: &[&str] = &["closed", "open"];
+
+/// Whole-number settings where 0 means "no limit": the cap on the number
+/// of accounts, and the two per-member quotas.
+pub const LIMIT_SETTINGS: &[&str] = &["max_accounts", "max_brains_per_member", "max_storage_mb_per_member"];
+/// Settings holding the address of a legal page shown at sign-up.
+pub const LINK_SETTINGS: &[&str] = &["terms_url", "privacy_url"];
+
+/// Largest value accepted for a limit; far above any real use, and small
+/// enough that mebibytes still fit in an `i64` once turned into bytes.
+pub const LIMIT_MAX: i64 = 1_000_000_000;
+
+/// True when an enabled channel can write to an e-mail address.
+pub fn has_email_channel(store: &Store) -> Result<bool> {
+    Ok(store.list_notify_channels()?.iter().any(|c| {
+        c.enabled && memex_notify::provider(&c.kind).is_some_and(|p| p.address == AddressKind::Email)
+    }))
+}
+
+/// Opens or closes registration.
+///
+/// Opening needs a channel that sends e-mail: without one nobody could
+/// confirm their address, so nobody could ever sign in. It also lets
+/// members create brains (`allow_member_brains`), because an account that
+/// can hold nothing is of no use to someone who signed up on their own;
+/// the administrator can turn that back off afterwards. Closing changes
+/// nothing else.
+pub fn set_registration(store: &Store, mode: &str) -> Result<()> {
+    if !REGISTRATION_MODES.contains(&mode) {
+        return Err(Error::invalid("error-invalid", "registration must be closed or open"));
+    }
+    if mode == "open" {
+        if !has_email_channel(store)? {
+            return Err(Error::conflict(
+                "error-registration-no-email",
+                "open registration needs an e-mail channel: add one in the notification settings first",
+            ));
+        }
+        if store.get_setting("registration")?.as_deref() != Some("open") {
+            set_allow_member_brains(store, true)?;
+        }
+    }
+    store.set_setting("registration", mode)
+}
+
+/// Stores one of [`LIMIT_SETTINGS`]; 0 removes the limit.
+pub fn set_limit(store: &Store, key: &str, value: i64) -> Result<()> {
+    if !LIMIT_SETTINGS.contains(&key) {
+        return Err(Error::invalid("error-invalid", "unknown limit"));
+    }
+    if !(0..=LIMIT_MAX).contains(&value) {
+        return Err(Error::invalid("error-invalid", format!("{key} must be between 0 and {LIMIT_MAX}")));
+    }
+    store.set_setting(key, &value.to_string())
+}
+
+/// Stores one of [`LINK_SETTINGS`]: an `http(s)` address, or nothing.
+pub fn set_link(store: &Store, key: &str, url: &str) -> Result<()> {
+    if !LINK_SETTINGS.contains(&key) {
+        return Err(Error::invalid("error-invalid", "unknown link"));
+    }
+    let url = url.trim();
+    let valid = url.is_empty()
+        || (url.len() <= 500
+            && url::Url::parse(url)
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()));
+    if !valid {
+        return Err(Error::invalid("error-invalid", format!("{key} must be an http(s) address")));
+    }
+    store.set_setting(key, url)
+}
+
+/// The settings of a public instance, as stored.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct Hosting {
+    /// `closed` or `open`.
+    pub registration: String,
+    /// Whether an e-mail channel exists; registration is only really open
+    /// with one.
+    pub email_channel: bool,
+    pub max_accounts: i64,
+    pub max_brains_per_member: i64,
+    pub max_storage_mb_per_member: i64,
+    pub terms_url: String,
+    pub privacy_url: String,
+}
+
+impl Hosting {
+    /// Whether sign-ups are accepted right now.
+    pub fn accepts_sign_ups(&self) -> bool {
+        self.registration == "open" && self.email_channel
+    }
+}
+
+pub fn hosting(store: &Store) -> Result<Hosting> {
+    let text = |key: &str| Ok::<_, Error>(store.get_setting(key)?.unwrap_or_default());
+    let number = |key: &str| Ok::<_, Error>(text(key)?.trim().parse::<i64>().unwrap_or(0).max(0));
+    Ok(Hosting {
+        registration: if text("registration")? == "open" { "open" } else { "closed" }.to_string(),
+        email_channel: has_email_channel(store)?,
+        max_accounts: number("max_accounts")?,
+        max_brains_per_member: number("max_brains_per_member")?,
+        max_storage_mb_per_member: number("max_storage_mb_per_member")?,
+        terms_url: text("terms_url")?,
+        privacy_url: text("privacy_url")?,
+    })
 }
 
 /// Stores the update mode after checking it is one of [`UPDATE_MODES`].
@@ -163,6 +272,71 @@ mod tests {
         assert!(update_channel(&store, &created.id, broken).is_err());
         assert_eq!(store.get_notify_channel(&created.id).unwrap().unwrap(), edited);
         assert!(update_channel(&store, "ghost", ChannelChange::default()).is_err());
+    }
+
+    fn email_channel(store: &Store) -> NotifyChannel {
+        let config = json!({ "api_key": "re_secret", "from": "Memex <memex@example.org>" });
+        create_channel(store, "resend", ChannelChange { config: Some(config), ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn registration_opens_only_with_an_e_mail_channel() {
+        let store = Store::memory().unwrap();
+        assert_eq!(hosting(&store).unwrap().registration, "closed");
+        assert!(set_registration(&store, "sometimes").is_err());
+        assert_eq!(set_registration(&store, "open").unwrap_err().code, "error-registration-no-email");
+        // A webhook reaches a team, not a person's mailbox.
+        let hook = json!({ "url": "https://example.org/hook" });
+        create_channel(&store, "webhook", ChannelChange { config: Some(hook), ..Default::default() })
+            .unwrap();
+        assert!(set_registration(&store, "open").is_err());
+        assert_eq!(store.get_setting("allow_member_brains").unwrap(), None, "a refusal changes nothing");
+
+        let channel = email_channel(&store);
+        set_registration(&store, "open").unwrap();
+        assert!(hosting(&store).unwrap().accepts_sign_ups());
+        // Opening lets members create brains; the administrator may then
+        // decide otherwise, and saving "open" again respects that.
+        assert_eq!(store.get_setting("allow_member_brains").unwrap().as_deref(), Some("true"));
+        set_allow_member_brains(&store, false).unwrap();
+        set_registration(&store, "open").unwrap();
+        assert_eq!(store.get_setting("allow_member_brains").unwrap().as_deref(), Some("false"));
+
+        // The channel goes away: the setting stays, sign-ups stop.
+        update_channel(&store, &channel.id, ChannelChange { enabled: Some(false), ..Default::default() })
+            .unwrap();
+        let now = hosting(&store).unwrap();
+        assert_eq!((now.registration.as_str(), now.accepts_sign_ups()), ("open", false));
+        set_registration(&store, "closed").unwrap();
+        assert_eq!(store.get_setting("allow_member_brains").unwrap().as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn limits_and_links_are_checked() {
+        let store = Store::memory().unwrap();
+        for key in LIMIT_SETTINGS {
+            assert!(set_limit(&store, key, -1).is_err());
+            assert!(set_limit(&store, key, LIMIT_MAX + 1).is_err());
+            set_limit(&store, key, 10).unwrap();
+        }
+        assert!(set_limit(&store, "instance_name", 3).is_err());
+        let stored = hosting(&store).unwrap();
+        assert_eq!(
+            (stored.max_accounts, stored.max_brains_per_member, stored.max_storage_mb_per_member),
+            (10, 10, 10)
+        );
+        set_limit(&store, "max_accounts", 0).unwrap();
+        assert_eq!(hosting(&store).unwrap().max_accounts, 0);
+
+        for bad in ["example.org/terms", "javascript:alert(1)", "ftp://example.org/terms"] {
+            assert!(set_link(&store, "terms_url", bad).is_err(), "{bad}");
+        }
+        assert!(set_link(&store, "update_mode", "https://example.org").is_err());
+        set_link(&store, "terms_url", " https://example.org/terms ").unwrap();
+        set_link(&store, "privacy_url", "https://example.org/privacy").unwrap();
+        assert_eq!(hosting(&store).unwrap().terms_url, "https://example.org/terms");
+        set_link(&store, "terms_url", "").unwrap();
+        assert_eq!(hosting(&store).unwrap().terms_url, "");
     }
 
     #[test]

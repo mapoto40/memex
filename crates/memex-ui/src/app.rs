@@ -18,6 +18,10 @@ use std::rc::Rc;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Page {
     Login,
+    /// Open registration.
+    SignUp,
+    /// Landing page of the link that confirms an e-mail address.
+    VerifyEmail(String),
     Setup,
     Invite(String),
     Reset(String),
@@ -47,6 +51,8 @@ impl Page {
         match seg(0) {
             "" => Page::Root,
             "login" => Page::Login,
+            "signup" => Page::SignUp,
+            "verify-email" => Page::VerifyEmail(seg(1).to_string()),
             "setup" => Page::Setup,
             "invite" => Page::Invite(seg(1).to_string()),
             "reset-password" => Page::Reset(seg(1).to_string()),
@@ -71,7 +77,16 @@ impl Page {
     }
 
     fn needs_session(&self) -> bool {
-        !matches!(self, Page::Login | Page::Setup | Page::Invite(_) | Page::Reset(_) | Page::Connect)
+        !matches!(
+            self,
+            Page::Login
+                | Page::SignUp
+                | Page::VerifyEmail(_)
+                | Page::Setup
+                | Page::Invite(_)
+                | Page::Reset(_)
+                | Page::Connect
+        )
     }
 
     fn in_shell(&self) -> bool {
@@ -83,6 +98,8 @@ impl Page {
 #[derive(Debug, Clone, PartialEq)]
 enum Area {
     Login,
+    SignUp,
+    VerifyEmail(String),
     Setup,
     Invite(String),
     Reset(String),
@@ -206,6 +223,8 @@ fn Routed() -> impl IntoView {
 
     let area = Memo::new(move |_| match page.get() {
         Page::Login => Area::Login,
+        Page::SignUp => Area::SignUp,
+        Page::VerifyEmail(token) => Area::VerifyEmail(token),
         Page::Setup => Area::Setup,
         Page::Invite(token) => Area::Invite(token),
         Page::Reset(token) => Area::Reset(token),
@@ -217,6 +236,8 @@ fn Routed() -> impl IntoView {
 
     move || match area.get() {
         Area::Login => view! { <pages::auth::Login /> }.into_any(),
+        Area::SignUp => view! { <pages::auth::SignUp /> }.into_any(),
+        Area::VerifyEmail(token) => view! { <pages::auth::VerifyEmail token=token /> }.into_any(),
         Area::Setup => view! { <pages::auth::Setup /> }.into_any(),
         Area::Invite(token) => view! { <pages::auth::Invite token=token /> }.into_any(),
         Area::Reset(token) => view! { <pages::auth::Reset token=token /> }.into_any(),

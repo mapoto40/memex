@@ -22,7 +22,7 @@ use std::time::Duration;
 pub const UPDATE_PUBLIC_KEY: &str = "RWQOjJpH18VD434N3EV2R0VoxzTHkI2Wfw0PqLPSbyUuIjJinNbpJR/h";
 
 /// Default release feed: the latest GitHub release.
-pub const DEFAULT_FEED_URL: &str = "https://api.github.com/repos/mapoto40/memex/releases/latest";
+pub const DEFAULT_FEED_URL: &str = memex_core::RELEASE_FEED_URL;
 
 /// Database setting holding the update mode (`auto`, `notify`, `manual`).
 pub const MODE_SETTING: &str = "update_mode";

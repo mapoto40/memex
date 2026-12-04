@@ -158,7 +158,10 @@ fn target(method: &Method, segments: &[&str]) -> Target {
         | ["me", "password"]
         | ["me", "authorizations", ..]
         | ["me", "notifications"]
-        | ["brains", _, "grants", ..] => Target::Remote,
+        | ["me", "usage"]
+        | ["brains", _, "grants", ..]
+        | ["brains", _, "shares", ..]
+        | ["brains", _, "export"] => Target::Remote,
         ["me"] if *method != Method::GET => Target::Remote,
         ["brains"] if *method == Method::POST => Target::Remote,
         ["brains", _] if matches!(*method, Method::PATCH | Method::DELETE) => Target::Remote,
@@ -538,6 +541,10 @@ mod tests {
             (Method::DELETE, "brains/b1"),
             (Method::GET, "brains/b1/grants"),
             (Method::PUT, "brains/b1/grants"),
+            (Method::GET, "brains/b1/shares"),
+            (Method::DELETE, "brains/b1/shares/s1"),
+            (Method::GET, "brains/b1/export"),
+            (Method::GET, "me/usage"),
             (Method::GET, "oauth/consent"),
             (Method::POST, "password-reset"),
         ] {

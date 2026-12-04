@@ -29,13 +29,17 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET | `/status` | → `{version, setup_required, instance_name, public_url, languages: [{code, name}]}` (public) |
+| GET | `/status` | → `{version, setup_required, instance_name, public_url, languages: [{code, name}], repository_url}` (public). While sign-ups are open, also `registration: true`, `terms_url`, `privacy_url`. |
 | POST | `/auth/bootstrap` | `{key, email, name, password, locale?}` → `{user}` + cookie. First admin only. |
 | POST | `/auth/login` | `{email, password, device_name?}` → `{user}` + cookie, or `{user, token}` when `device_name` is set |
 | POST | `/auth/logout` | → 204 |
-| GET | `/me` | → `{user, can_create_brain, delegated}` |
-| PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user}`. Changing `email` requires `current_password`. |
+| POST | `/auth/register` | `{email, name, password, locale?, accept_terms?}` → 202. Open registration (see below). |
+| POST | `/auth/verify/{token}` | → `{email}`. Confirms an e-mail address; signs nobody in. |
+| POST | `/auth/verify/resend` | `{email}` → 204 always. Sends the confirmation link again. |
+| GET | `/me` | → `{user, can_create_brain, delegated, pending_email}` |
+| PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user, pending_email?}`. Changing `email` requires `current_password`. |
 | DELETE | `/me` | `{password}` → 204. Deletes the caller's own account (see below). |
+| GET | `/me/usage` | → `{usage: {brains, max_brains, storage_bytes, max_storage_bytes, owned: [{id, slug, name, bytes}]}}`. A limit of `0` means none. |
 | POST | `/me/password` | `{current, new}` → `{user}` (other sessions are closed) |
 | GET | `/me/authorizations` | → `{authorizations: [{id, client_id, client_name, scope, created_at, last_used, restrictions: [{brain_id, path, level}]}]}` — the "Connected AIs" |
 | DELETE | `/me/authorizations/{id}` | → 204, revokes every token of that client |
@@ -47,9 +51,38 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 `DELETE /me` needs the current password (wrong → 403 `error-credentials`)
 and a first-party session. The account goes with its sessions, AI
 connections and tokens, grants, devices and notification preferences; the
-invitations it created are revoked. Notes it wrote stay, and the history
-keeps the author's name. The last active administrator is refused with 409
+invitations it created are revoked, and the brains it created are moved to
+the trash. Notes it wrote in other brains stay, and the history keeps the
+author's name. The last active administrator is refused with 409
 `error-last-admin`.
+
+### Open registration
+
+Only while the `registration` setting is `open` and an e-mail channel
+exists ([hosting](hosting.md)); otherwise `POST /auth/register` answers 403
+`error-registration-closed` or 409 `error-registration-no-email`.
+
+- `POST /auth/register` answers 202 whether the address is new or already
+  has an account; the address itself is told which by e-mail. Other
+  refusals: 400 `error-terms-required` (legal links are set and
+  `accept_terms` is not `true`), 409 `error-registration-full`
+  (`max_accounts` reached), 429.
+- The account is a member and cannot sign in until
+  `POST /auth/verify/{token}` was called with the token of the link:
+  `POST /auth/login` answers 403 `error-email-unverified` (only to the
+  right password). A link works once, for 24 hours; a new one replaces the
+  previous one.
+- While sign-ups are open, `PATCH /me` does not change `email` at once: it
+  sends a link to the new address and answers with `pending_email`, the
+  same way whether or not that address is taken.
+
+### Quotas
+
+`POST /brains` answers 403 `error-quota-brains` when a member already owns
+`max_brains_per_member` brains. A write that would take the files of the
+brains its owner created past `max_storage_mb_per_member` answers 413
+`error-quota-storage`. Administrators, and the brains they created, are
+not limited.
 
 ## Invitations and password resets
 
@@ -65,12 +98,15 @@ keeps the author's name. The last active administrator is refused with 409
 | POST | `/password-reset/{token}` | `{password}` → `{user}` + cookie |
 
 A member may only attach grants on folders it owns; only admins can invite admins; guests cannot invite.
+While sign-ups are open, a member can only invite guests, and accepting an
+invitation that was not sent by an administrator answers 409
+`error-registration-full` once `max_accounts` is reached.
 
 ## Users
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET | `/users` | → `{users}`. Admins: full records. Members: `{id, name, email, role}`. Guests: themselves. |
+| GET | `/users` | → `{users, directory}`. Admins: full records, with `verified`. Members: `{id, name, email, role}` of everyone, or only themselves (`directory: false`) while sign-ups are open. Guests: themselves. |
 | PATCH | `/users/{id}` | admin. `{role?, disabled?}` → `{user}` |
 | DELETE | `/users/{id}` | admin → 204 |
 | POST | `/users/{id}/reset-link` | admin → `{url}` (to pass on by hand when no channel is configured) |
@@ -94,8 +130,27 @@ A member may only attach grants on folders it owns; only admins can invite admin
 | GET | `/brains/{brain}/graph` | → `{nodes: [{path, title, degree}], edges: [{source, target}]}` |
 | GET | `/brains/{brain}/changes?limit=` | → `{changes, now}` recent activity |
 | GET | `/brains/{brain}/grants` | → `{grants: [{path, user_id, user_name, user_email, level}]}` on folders the caller owns |
-| PUT | `/brains/{brain}/grants` | `{path, user_id, level}` → 204 |
+| PUT | `/brains/{brain}/grants` | `{path, user_id, level}` or `{path, email, level}` → 204. See [Sharing by e-mail](#sharing-by-e-mail). |
 | DELETE | `/brains/{brain}/grants?path=&user_id=` | → 204 |
+| GET | `/brains/{brain}/shares` | → `{shares: [{id, path, email, level, created_at, expires_at}]}`: shares that wait for an account, on folders the caller owns |
+| DELETE | `/brains/{brain}/shares/{id}` | → 204, cancels a waiting share |
+| GET | `/brains/{brain}/export` | → a `.tar.gz` archive of the files the caller can read, under a folder named after the brain |
+
+### Sharing by e-mail
+
+`PUT /brains/{brain}/grants` with `email` shares `path` with whoever reads
+that address, as `read` or `editor`. It requires owning `path` and is
+limited to 30 calls an hour per person.
+
+- The address has a confirmed account: the grant is set and the person is
+  notified.
+- It has none, and sign-ups are open: the share waits (30 days) and the
+  address is invited to sign up; the grant is set when an account confirms
+  that address. The answer is 204 in both cases.
+- It has none, and sign-ups are closed: 404, nobody could take it up.
+
+While sign-ups are open, `user_id` is only accepted for someone who
+already has a grant in the brain (404 otherwise).
 
 A rename is two changes in one commit: a `delete` of the old path with
 `moved_to`, and a `put` of the new one with `moved_from` (both `null` on
@@ -144,7 +199,7 @@ The web editor saves with `mode=merge&base=<hash it loaded>`.
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, public_url, public_url_is_configured}`; PATCH the first three |
+| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, registration, max_accounts, max_brains_per_member, max_storage_mb_per_member, terms_url, privacy_url, email_channel, public_url, public_url_is_configured}`; PATCH all but the last three. `registration: "open"` without an e-mail channel → 409 `error-registration-no-email`. See [hosting](hosting.md). |
 | GET | `/admin/audit?before=&limit=` | → `{entries: [{id, at, user_id, actor, client, action, target, detail}]}` |
 | GET | `/admin/notify/providers` | → `{providers: [{kind, label_key, address, fields: [{name, label_key, secret, required, placeholder, kind, options}]}]}` |
 | GET / POST | `/admin/notify/channels` | POST `{kind, name, config, enabled?}` → `{channel}` |

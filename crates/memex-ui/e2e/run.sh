@@ -8,10 +8,11 @@
 #
 # After the main suite, the `desktop` and `semantic` suites run against the
 # same server; parts that need a backend which is not there are reported as
-# "skipped: backend not available".
+# "skipped: backend not available". The `hosted` suite (open registration,
+# quotas, sharing by e-mail) then runs against a server of its own.
 #
-# Each language gets a fresh server on a free port with a temporary data
-# directory; the setup key is read from the server log.
+# Each server is fresh, on a free port, with a temporary data directory;
+# the setup key is read from the server log.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,8 +30,9 @@ if [ -z "${SKIP_BUILD:-}" ]; then
 fi
 [ -x "$BIN" ] || { echo "missing $BIN: run cargo build -p memex-cli" >&2; exit 1; }
 
-status=0
-for lang in $LANGS; do
+# Starts a server on a free port with a temporary data directory. Sets
+# `work`, `port` and `pid`, and `key` to the setup key read from its log.
+start_server() {
   work="$(mktemp -d "${TMPDIR:-/tmp}/memex-e2e-XXXXXX")"
   port="$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
   printf 'data_dir = "%s/data"\nlisten = "127.0.0.1:%s"\n' "$work" "$port" > "$work/config.toml"
@@ -48,6 +50,17 @@ for lang in $LANGS; do
     kill "$pid" 2>/dev/null || true
     exit 1
   fi
+}
+
+stop_server() {
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  rm -rf "$work"
+}
+
+status=0
+for lang in $LANGS; do
+  start_server
   echo "== e2e ($lang) on http://127.0.0.1:$port =="
   if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/suite.js"; then
     status=1
@@ -62,8 +75,16 @@ for lang in $LANGS; do
       fi
     done
   fi
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
-  rm -rf "$work"
+  stop_server
+
+  # Hosted mode opens sign-ups, which changes what members see of each
+  # other: it gets a server of its own.
+  start_server
+  if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/hosted.js"; then
+    status=1
+    echo "-- server log (tail) --" >&2
+    tail -n 30 "$work/server.log" >&2
+  fi
+  stop_server
 done
 exit $status

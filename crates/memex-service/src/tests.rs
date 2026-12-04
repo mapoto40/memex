@@ -733,3 +733,261 @@ fn renames_are_recorded_as_moves() {
     let edit = &e.svc.history(&e.admin, &e.brain.id, &plain.meta().path, 1).unwrap()[0];
     assert_eq!((edit.moved_from.as_deref(), edit.moved_to.as_deref()), (None, None));
 }
+
+/// Limits follow the account that created the brain, whoever writes, and
+/// never apply to administrators.
+#[test]
+fn quotas_bind_members_and_the_brains_they_created() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    e.svc.store.set_setting("max_brains_per_member", "2").unwrap();
+    e.svc.store.set_setting("max_storage_mb_per_member", "1").unwrap();
+    let member = user(&e.svc, "member", Role::Member);
+    let first = e.svc.create_brain(&member, "One").unwrap();
+    let second = e.svc.create_brain(&member, "Two").unwrap();
+    let refused = e.svc.create_brain(&member, "Three").unwrap_err();
+    assert_eq!(
+        (refused.kind, refused.code.as_str()),
+        (memex_core::ErrorKind::Forbidden, "error-quota-brains")
+    );
+    for n in 0..4 {
+        e.svc.create_brain(&e.admin, &format!("Admin {n}")).unwrap();
+    }
+
+    let write = |p: &Principal, brain: &Brain, path: &str, size: usize| {
+        e.svc.write(p, &brain.id, path, vec![b'x'; size], WriteMode::Overwrite)
+    };
+    const KIB: usize = 1024;
+    write(&member, &first, "a.bin", 600 * KIB).unwrap();
+    // The limit counts both brains together.
+    let over = write(&member, &second, "b.bin", 500 * KIB).unwrap_err();
+    assert_eq!((over.kind, over.code.as_str()), (memex_core::ErrorKind::TooLarge, "error-quota-storage"));
+    assert!(e.svc.stat(&member, &second.id, "b.bin").is_err(), "nothing was written");
+    write(&member, &second, "b.bin", 400 * KIB).unwrap();
+    // Someone else writing in the member's brain uses the member's space,
+    // an administrator included.
+    assert_eq!(write(&e.admin, &first, "c.bin", 100 * KIB).unwrap_err().code, "error-quota-storage");
+    // Replacing a file counts the difference only; moving and deleting
+    // always work.
+    write(&member, &first, "a.bin", 610 * KIB).unwrap();
+    assert_eq!(write(&member, &first, "a.bin", 700 * KIB).unwrap_err().code, "error-quota-storage");
+    e.svc.rename(&member, &first.id, "a.bin", "moved.bin").unwrap();
+    e.svc.delete(&member, &second.id, "b.bin", None).unwrap();
+    write(&member, &first, "d.bin", 300 * KIB).unwrap();
+
+    let usage = e.svc.usage(&member).unwrap();
+    assert_eq!((usage.brains, usage.max_brains), (2, 2));
+    assert_eq!((usage.storage_bytes, usage.max_storage_bytes), (910 * KIB as i64, 1024 * KIB as i64));
+    assert_eq!(usage.owned.iter().map(|b| b.bytes).collect::<Vec<_>>(), vec![910 * KIB as i64, 0]);
+
+    // The administrator's own brains have no limit.
+    write(&e.admin, &e.brain, "big.bin", 2048 * KIB).unwrap();
+    let admin_usage = e.svc.usage(&e.admin).unwrap();
+    assert_eq!((admin_usage.max_brains, admin_usage.max_storage_bytes), (0, 0));
+    assert_eq!(admin_usage.brains, 5);
+
+    // A lowered limit blocks growth, not tidying up.
+    e.svc.store.set_setting("max_storage_mb_per_member", "0").unwrap();
+    write(&member, &first, "e.bin", 900 * KIB).unwrap();
+    e.svc.store.set_setting("max_storage_mb_per_member", "1").unwrap();
+    assert!(write(&member, &first, "f.bin", 1).is_err());
+    write(&member, &first, "e.bin", 10).unwrap();
+    e.svc.delete(&member, &first.id, "d.bin", None).unwrap();
+}
+
+/// Files that appeared on disk are recorded even over the limit: they are
+/// there already, and hiding them from the index would lose track of them.
+#[test]
+fn files_found_on_disk_are_recorded_over_the_limit() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let member = user(&e.svc, "member", Role::Member);
+    let brain = e.svc.create_brain(&member, "Mine").unwrap();
+    e.svc.store.set_setting("max_storage_mb_per_member", "1").unwrap();
+    std::fs::write(e.svc.brain_dir(&brain).join("dropped.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+    assert_eq!(e.svc.reconcile(&brain.id).unwrap().added, 1);
+    assert_eq!(e.svc.usage(&member).unwrap().storage_bytes, 2 * 1024 * 1024);
+    assert_eq!(
+        e.svc.write(&member, &brain.id, "n.md", b"x".to_vec(), WriteMode::Overwrite).unwrap_err().code,
+        "error-quota-storage"
+    );
+}
+
+/// Where anyone can sign up, the address of a member's brain does not tell
+/// whether someone else already used the name.
+#[test]
+fn slugs_reveal_nothing_between_strangers() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let (ada, bob) = (user(&e.svc, "ada", Role::Member), user(&e.svc, "bob", Role::Member));
+    // A team instance keeps its readable addresses.
+    assert_eq!(e.svc.create_brain(&ada, "Notes").unwrap().slug, "notes");
+    assert_eq!(e.svc.create_brain(&bob, "Notes").unwrap().slug, "notes-2");
+
+    e.svc.store.set_setting("registration", "open").unwrap();
+    let (first, second) =
+        (e.svc.create_brain(&ada, "Plans").unwrap().slug, e.svc.create_brain(&bob, "Plans").unwrap().slug);
+    for slug in [&first, &second] {
+        let suffix = slug.strip_prefix("plans-").unwrap();
+        assert!(suffix.len() == 6 && suffix.chars().all(|c| c.is_ascii_hexdigit()), "{slug}");
+    }
+    assert_ne!(first, second);
+    assert!(e.svc.create_brain(&bob, &"x".repeat(80)).unwrap().slug.len() <= 48);
+    assert_eq!(e.svc.create_brain(&e.admin, "Plans").unwrap().slug, "plans");
+}
+
+/// Deleting an account takes the brains it created to the trash, where an
+/// administrator can still find them, and leaves the others alone.
+#[test]
+fn the_brains_of_a_deleted_account_go_to_the_trash() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let member = user(&e.svc, "member", Role::Member);
+    let mine = e.svc.create_brain(&member, "Mine").unwrap();
+    e.svc.write(&member, &mine.id, "n.md", b"kept".to_vec(), WriteMode::Overwrite).unwrap();
+    e.svc.set_grant(&e.admin, &e.brain.id, "", &member.user_id, Level::Editor).unwrap();
+    put(&e, &member, "theirs.md", "written in someone else's brain");
+
+    let client = delegate(&member, &mine, "", Level::Editor);
+    assert!(e.svc.trash_brains_created_by(&client).is_err(), "not something a client can do");
+    assert_eq!(e.svc.trash_brains_created_by(&member).unwrap(), vec!["mine".to_string()]);
+    assert!(e.svc.store.get_brain(&mine.id).unwrap().is_none());
+    assert!(!e.svc.brain_dir(&mine).exists());
+    let trashed: Vec<_> = std::fs::read_dir(e.svc.data_dir().join("trash"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("mine-"))
+        .collect();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(std::fs::read(trashed[0].join("files/n.md")).unwrap(), b"kept");
+    assert!(trashed[0].join("history.git").exists());
+    assert!(e.svc.read(&e.admin, &e.brain.id, "theirs.md").is_ok());
+    assert!(e.svc.trash_brains_created_by(&member).unwrap().is_empty());
+}
+
+#[test]
+fn an_export_holds_what_the_caller_can_read() {
+    let e = env();
+    put(&e, &e.admin, "Clients/Martin/brief.md", "# Brief");
+    put(&e, &e.admin, "Finance/budget.md", "secret");
+    e.svc.write(&e.admin, &e.brain.id, "logo.bin", vec![0, 159, 146, 150], WriteMode::Overwrite).unwrap();
+    let guest = user(&e.svc, "guest", Role::Guest);
+    e.svc.set_grant(&e.admin, &e.brain.id, "Clients", &guest.user_id, Level::Read).unwrap();
+
+    let entries = |p: &Principal| {
+        let mut archive = Vec::new();
+        let count = e.svc.export(p, &e.brain.id, &mut archive).unwrap();
+        let mut found = Vec::new();
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()));
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+            found.push((entry.path().unwrap().to_string_lossy().into_owned(), bytes));
+        }
+        assert_eq!(count, found.len());
+        found
+    };
+    let all = entries(&e.admin);
+    assert_eq!(
+        all.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(),
+        vec!["mon-agence/Clients/Martin/brief.md", "mon-agence/Finance/budget.md", "mon-agence/logo.bin"]
+    );
+    assert_eq!(all[2].1, vec![0, 159, 146, 150]);
+    let partial = entries(&guest);
+    assert_eq!(partial, vec![("mon-agence/Clients/Martin/brief.md".to_string(), b"# Brief".to_vec())]);
+    let stranger = user(&e.svc, "stranger", Role::Member);
+    assert_eq!(e.svc.export(&stranger, &e.brain.id, Vec::new()).unwrap_err().code, "error-not-found");
+}
+
+/// On an open instance a folder is shared by typing an exact address; the
+/// answer never depends on a lookup the owner could not make otherwise.
+#[test]
+fn sharing_by_e_mail_grants_or_waits() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let owner = user(&e.svc, "owner", Role::Member);
+    let mate = user(&e.svc, "mate", Role::Member);
+    let brain = e.svc.create_brain(&owner, "Clients").unwrap();
+    e.svc.write(&owner, &brain.id, "Martin/brief.md", b"# Brief".to_vec(), WriteMode::Overwrite).unwrap();
+    let share = |who: &Principal, path: &str, email: &str, level| {
+        e.svc.share_by_email(who, &brain.id, path, email, level)
+    };
+
+    // A closed instance has a directory and nobody to wait for.
+    assert_eq!(share(&owner, "", "new@example.test", Level::Read).unwrap_err().code, "error-not-found");
+    e.svc.store.set_setting("registration", "open").unwrap();
+
+    // Only owners share, only as reader or editor, only with an address.
+    assert!(share(&mate, "", "x@example.test", Level::Read).is_err());
+    assert_eq!(share(&owner, "", "mate@example.test", Level::Owner).unwrap_err().code, "error-invalid");
+    assert_eq!(share(&owner, "", "not an address", Level::Read).unwrap_err().code, "error-invalid");
+    assert_eq!(share(&owner, "", "Owner@Example.test", Level::Read).unwrap(), Shared::Nothing);
+
+    // An account: the folder is theirs to read at once.
+    let Shared::Granted(found) = share(&owner, "Martin", " Mate@Example.test ", Level::Read).unwrap() else {
+        panic!("a confirmed account gets the grant")
+    };
+    assert_eq!(found.id, mate.user_id);
+    assert!(e.svc.read(&mate, &brain.id, "Martin/brief.md").is_ok());
+    assert!(e.svc.write(&mate, &brain.id, "Martin/x.md", b"x".to_vec(), WriteMode::Overwrite).is_err());
+    assert!(e.svc.list_brains(&mate).unwrap().iter().any(|b| b.brain.id == brain.id));
+
+    // No account: the share waits, and sharing again replaces it.
+    assert_eq!(
+        share(&owner, "", "new@example.test", Level::Read).unwrap(),
+        Shared::Pending { email: "new@example.test".into() }
+    );
+    share(&owner, "", "NEW@example.test", Level::Editor).unwrap();
+    let waiting = e.svc.list_pending_shares(&owner, &brain.id).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!((waiting[0].email.as_str(), waiting[0].level), ("new@example.test", Level::Editor));
+    assert_eq!(waiting[0].expires_at - waiting[0].created_at, PENDING_SHARE_TTL);
+    // A reader of the brain sees neither the grants nor what waits.
+    assert!(e.svc.list_pending_shares(&mate, &brain.id).unwrap().is_empty());
+    assert!(e.svc.cancel_pending_share(&mate, &brain.id, &waiting[0].id).is_err());
+    e.svc.cancel_pending_share(&owner, &brain.id, &waiting[0].id).unwrap();
+    assert!(e.svc.list_pending_shares(&owner, &brain.id).unwrap().is_empty());
+
+    // An account id is no way around the address: it only works for
+    // people who are in the brain already.
+    let stranger = user(&e.svc, "stranger", Role::Member);
+    assert_eq!(
+        e.svc.set_grant(&owner, &brain.id, "", &stranger.user_id, Level::Read).unwrap_err().code,
+        "error-not-found"
+    );
+    e.svc.set_grant(&owner, &brain.id, "Martin", &mate.user_id, Level::Editor).unwrap();
+}
+
+/// What is shared with someone counts for the owner of the brain only.
+#[test]
+fn a_collaborator_uses_the_owner_s_quota() {
+    let e = env();
+    for (key, value) in [
+        ("allow_member_brains", "true"),
+        ("registration", "open"),
+        ("max_brains_per_member", "1"),
+        ("max_storage_mb_per_member", "1"),
+    ] {
+        e.svc.store.set_setting(key, value).unwrap();
+    }
+    let owner = user(&e.svc, "owner", Role::Member);
+    let mate = user(&e.svc, "mate", Role::Member);
+    let shared = e.svc.create_brain(&owner, "Clients").unwrap();
+    e.svc.share_by_email(&owner, &shared.id, "", "mate@example.test", Level::Editor).unwrap();
+
+    // Owning nothing, the collaborator works in the shared brain.
+    e.svc.write(&mate, &shared.id, "a.bin", vec![0; 700 * 1024], WriteMode::Overwrite).unwrap();
+    let (mine, theirs) = (e.svc.usage(&mate).unwrap(), e.svc.usage(&owner).unwrap());
+    assert_eq!((mine.brains, mine.storage_bytes), (0, 0));
+    assert_eq!((theirs.brains, theirs.storage_bytes), (1, 700 * 1024));
+    // The shared brain takes none of the collaborator's own allowance…
+    let own = e.svc.create_brain(&mate, "Mine").unwrap();
+    e.svc.write(&mate, &own.id, "b.bin", vec![0; 900 * 1024], WriteMode::Overwrite).unwrap();
+    // …and what they write there is limited by the owner's.
+    assert_eq!(
+        e.svc.write(&mate, &shared.id, "c.bin", vec![0; 400 * 1024], WriteMode::Overwrite).unwrap_err().code,
+        "error-quota-storage"
+    );
+    assert_eq!(e.svc.create_brain(&owner, "Second").unwrap_err().code, "error-quota-brains");
+}

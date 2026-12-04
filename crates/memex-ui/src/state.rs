@@ -270,7 +270,7 @@ impl AppState {
         if !i18n::has_stored_choice() && !user.locale.is_empty() {
             i18n::set_locale(&user.locale);
         }
-        self.session.set(Session::SignedIn(Me { user, can_create_brain: false, delegated: false }));
+        self.session.set(Session::SignedIn(Me { user, ..Default::default() }));
         let this = *self;
         spawn_local(async move {
             this.load_me().await;
@@ -341,6 +341,24 @@ impl AppState {
 
     pub fn is_desktop_untracked(&self) -> bool {
         self.status.with_untracked(|s| s.as_ref().map(|s| s.desktop).unwrap_or(false))
+    }
+
+    /// Addresses of the "report a bug" and "suggest an idea" forms, once
+    /// the server has said where the project lives.
+    pub fn feedback_urls(&self) -> Option<(String, String)> {
+        use crate::logic::feedback;
+        let (repository, server_version) =
+            self.status.with(|s| s.as_ref().map(|s| (s.repository_url.clone(), s.version.clone())))?;
+        if repository.is_empty() {
+            return None;
+        }
+        let shell = self.app_info.get();
+        let version =
+            shell.as_ref().map(|i| i.version.clone()).filter(|v| !v.is_empty()).unwrap_or(server_version);
+        let user_agent = util::window().and_then(|w| w.navigator().user_agent().ok()).unwrap_or_default();
+        let platform =
+            feedback::platform(shell.as_ref().map(|i| (i.platform.as_str(), i.arch.as_str())), &user_agent);
+        Some((feedback::bug_url(&repository, &version, &platform), feedback::idea_url(&repository)))
     }
 
     /// Asks the shell what it is (once, at startup). Nothing happens in a browser.

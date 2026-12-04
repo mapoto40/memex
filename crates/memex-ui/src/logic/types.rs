@@ -70,6 +70,17 @@ pub struct Status {
     /// Desktop only: the local instance is linked to a server.
     #[serde(default)]
     pub connected: bool,
+    /// Anyone can create an account here.
+    #[serde(default)]
+    pub registration: bool,
+    /// Links shown on the sign-up page, with a box to tick; empty when unset.
+    #[serde(default)]
+    pub terms_url: String,
+    #[serde(default)]
+    pub privacy_url: String,
+    /// Where the project lives; issues are reported there.
+    #[serde(default)]
+    pub repository_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -87,6 +98,9 @@ pub struct User {
     pub disabled: bool,
     #[serde(default)]
     pub created_at: i64,
+    /// Administrators only: `false` until the address was confirmed.
+    #[serde(default)]
+    pub verified: Option<bool>,
 }
 
 impl User {
@@ -110,6 +124,69 @@ pub struct Me {
     pub can_create_brain: bool,
     #[serde(default)]
     pub delegated: bool,
+    /// A new address that still waits for its confirmation link.
+    #[serde(default)]
+    pub pending_email: Option<String>,
+}
+
+/// Answer to a profile change.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct ProfileSaved {
+    pub user: User,
+    #[serde(default)]
+    pub pending_email: Option<String>,
+}
+
+/// A brain the account created, with the size of its files.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct OwnedBrain {
+    pub id: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub bytes: i64,
+}
+
+/// What an account uses against its quotas; a limit of 0 means none.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct Usage {
+    #[serde(default)]
+    pub brains: i64,
+    #[serde(default)]
+    pub max_brains: i64,
+    #[serde(default)]
+    pub storage_bytes: i64,
+    #[serde(default)]
+    pub max_storage_bytes: i64,
+    #[serde(default)]
+    pub owned: Vec<OwnedBrain>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct UsageEnvelope {
+    pub usage: Usage,
+}
+
+/// A folder shared with an address that has no account yet.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct PendingShare {
+    pub id: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub level: Level,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct PendingShares {
+    #[serde(default)]
+    pub shares: Vec<PendingShare>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -406,6 +483,14 @@ pub struct Grants {
 pub struct Users {
     #[serde(default)]
     pub users: Vec<User>,
+    /// `false` where members are strangers to each other: there is nobody
+    /// to pick from, a folder is shared by typing an address.
+    #[serde(default = "yes")]
+    pub directory: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -550,6 +635,22 @@ pub struct AdminSettings {
     pub public_url: String,
     #[serde(default)]
     pub public_url_is_configured: bool,
+    /// `closed` or `open`.
+    #[serde(default)]
+    pub registration: String,
+    /// Whether the instance can send e-mail, which open sign-ups need.
+    #[serde(default)]
+    pub email_channel: bool,
+    #[serde(default)]
+    pub max_accounts: i64,
+    #[serde(default)]
+    pub max_brains_per_member: i64,
+    #[serde(default)]
+    pub max_storage_mb_per_member: i64,
+    #[serde(default)]
+    pub terms_url: String,
+    #[serde(default)]
+    pub privacy_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]

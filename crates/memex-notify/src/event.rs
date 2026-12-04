@@ -12,6 +12,13 @@ pub enum Event {
     Invitation,
     /// The recipient asked for (or was sent) a password-reset link.
     PasswordReset,
+    /// The recipient must confirm that they read this address (sign-up on
+    /// an open instance, or a change of address).
+    EmailVerification,
+    /// Someone signed up with an address that already has an account.
+    AccountExists,
+    /// A folder was shared with an address that has no account yet.
+    ShareInvitation,
     /// The recipient was granted access to a brain, a folder or a note.
     AccessGranted,
     /// An AI client was connected to the recipient's account.
@@ -51,6 +58,9 @@ impl Event {
         match self {
             Event::Invitation => "invitation",
             Event::PasswordReset => "password_reset",
+            Event::EmailVerification => "email_verification",
+            Event::AccountExists => "account_exists",
+            Event::ShareInvitation => "share_invitation",
             Event::AccessGranted => "access_granted",
             Event::AiConnected => "ai_connected",
             Event::UpdateAvailable => "update_available",
@@ -68,6 +78,9 @@ impl Event {
         &[
             Event::Invitation,
             Event::PasswordReset,
+            Event::EmailVerification,
+            Event::AccountExists,
+            Event::ShareInvitation,
             Event::AccessGranted,
             Event::AiConnected,
             Event::UpdateAvailable,
@@ -75,10 +88,14 @@ impl Event {
         ]
     }
 
-    /// Whether users can choose channels for this event in their preferences
-    /// (everything but [`Event::Test`]).
+    /// Whether users can choose channels for this event in their
+    /// preferences. Not the test message, and not the messages written to a
+    /// bare address that has no confirmed account behind it yet.
     pub fn user_configurable(&self) -> bool {
-        !matches!(self, Event::Test)
+        !matches!(
+            self,
+            Event::Test | Event::EmailVerification | Event::AccountExists | Event::ShareInvitation
+        )
     }
 
     /// Translation key of the event name shown in preferences.
@@ -86,6 +103,9 @@ impl Event {
         match self {
             Event::Invitation => "notify-event-invitation",
             Event::PasswordReset => "notify-event-password-reset",
+            Event::EmailVerification => "notify-event-email-verification",
+            Event::AccountExists => "notify-event-account-exists",
+            Event::ShareInvitation => "notify-event-share-invitation",
             Event::AccessGranted => "notify-event-access-granted",
             Event::AiConnected => "notify-event-ai-connected",
             Event::UpdateAvailable => "notify-event-update-available",
@@ -97,6 +117,9 @@ impl Event {
         match self {
             Event::Invitation => "notify-invitation-subject",
             Event::PasswordReset => "notify-password-reset-subject",
+            Event::EmailVerification => "notify-email-verification-subject",
+            Event::AccountExists => "notify-account-exists-subject",
+            Event::ShareInvitation => "notify-share-invitation-subject",
             Event::AccessGranted => "notify-access-granted-subject",
             Event::AiConnected => "notify-ai-connected-subject",
             Event::UpdateAvailable => "notify-update-available-subject",
@@ -109,6 +132,9 @@ impl Event {
         match self {
             Event::Invitation => Some("notify-invitation-action"),
             Event::PasswordReset => Some("notify-password-reset-action"),
+            Event::EmailVerification => Some("notify-email-verification-action"),
+            Event::AccountExists => Some("notify-account-exists-action"),
+            Event::ShareInvitation => Some("notify-share-invitation-action"),
             Event::AccessGranted => Some("notify-access-granted-action"),
             Event::AiConnected => Some("notify-ai-connected-action"),
             Event::UpdateAvailable => Some("notify-update-available-action"),
@@ -122,6 +148,12 @@ impl Event {
             when("role", "notify-invitation-role"),
         ];
         const PASSWORD_RESET: &[Paragraph] = &[always("notify-password-reset-body")];
+        const EMAIL_VERIFICATION: &[Paragraph] = &[always("notify-email-verification-body")];
+        const ACCOUNT_EXISTS: &[Paragraph] = &[always("notify-account-exists-body")];
+        const SHARE_INVITATION: &[Paragraph] = &[
+            when_or("actor", "notify-share-invitation-body", "notify-share-invitation-body-anon"),
+            always("notify-share-invitation-how"),
+        ];
         const ACCESS_GRANTED: &[Paragraph] = &[
             when_or("actor", "notify-access-granted-body", "notify-access-granted-body-anon"),
             when("path", "notify-access-granted-path"),
@@ -134,6 +166,9 @@ impl Event {
         match self {
             Event::Invitation => INVITATION,
             Event::PasswordReset => PASSWORD_RESET,
+            Event::EmailVerification => EMAIL_VERIFICATION,
+            Event::AccountExists => ACCOUNT_EXISTS,
+            Event::ShareInvitation => SHARE_INVITATION,
             Event::AccessGranted => ACCESS_GRANTED,
             Event::AiConnected => AI_CONNECTED,
             Event::UpdateAvailable => UPDATE_AVAILABLE,
@@ -426,8 +461,9 @@ mod tests {
             assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!(event.as_str()));
         }
         assert_eq!(Event::parse("nope"), None);
-        assert_eq!(Event::all().len(), 6);
+        assert_eq!(Event::all().len(), 9);
         assert!(!Event::Test.user_configurable());
+        assert!(!Event::EmailVerification.user_configurable());
         assert_eq!(Event::all().iter().filter(|e| e.user_configurable()).count(), 5);
     }
 

@@ -1,4 +1,4 @@
-//! Sign-in, first-time setup, invitation and password-reset screens.
+//! Sign-in, sign-up, first-time setup, invitation and password-reset screens.
 
 use crate::api;
 use crate::components::icons::Logo;
@@ -87,6 +87,10 @@ pub fn Login() -> impl IntoView {
     let busy = RwSignal::new(false);
     let forgot = RwSignal::new(false);
     let reset_sent = RwSignal::new(false);
+    // The account exists but its address was never confirmed: offer the link again.
+    let unverified = RwSignal::new(false);
+    let resent = RwSignal::new(false);
+    let open = move || state.status.with(|s| s.as_ref().map(|s| s.registration).unwrap_or(false));
 
     // Already signed in (or just signed in): leave the login screen.
     Effect::new(move |_| {
@@ -102,13 +106,32 @@ pub fn Login() -> impl IntoView {
         }
         busy.set(true);
         error.set(None);
+        unverified.set(false);
+        resent.set(false);
         let body = json!({ "email": email.get_untracked().trim(), "password": password.get_untracked() });
         spawn_local(async move {
             match api::send::<_, UserEnvelope>("POST", "/auth/login", &body).await {
                 Ok(res) => state.signed_in(res.user),
-                Err(e) => error.set(Some(e.text())),
+                Err(e) => {
+                    unverified.set(e.code == "error-email-unverified");
+                    error.set(Some(e.text()));
+                }
             }
             busy.set(false);
+        });
+    };
+
+    let resend = move |_| {
+        let address = email.get_untracked().trim().to_string();
+        spawn_local(async move {
+            match resend_verification(&address).await {
+                Ok(()) => {
+                    error.set(None);
+                    unverified.set(false);
+                    resent.set(true);
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
         });
     };
 
@@ -158,6 +181,14 @@ pub fn Login() -> impl IntoView {
                     <Field label="ui-email" value=email kind="email" autocomplete="username" name="email" required=true />
                     <Field label="ui-password" value=password kind="password" autocomplete="current-password" name="password" required=true />
                     <FormError error=error />
+                    <Show when=move || unverified.get()>
+                        <button class="btn block" type="button" data-action="resend-verification" on:click=resend>
+                            {tr("ui-verify-resend")}
+                        </button>
+                    </Show>
+                    <Show when=move || resent.get()>
+                        <p class="notice" role="status">{tr("ui-verify-resent")}</p>
+                    </Show>
                     <button class="btn primary block" type="submit" disabled=move || busy.get()>
                         {tr("ui-login-submit")}
                     </button>
@@ -165,13 +196,221 @@ pub fn Login() -> impl IntoView {
                         forgot.set(true);
                         error.set(None);
                     }>{tr("ui-forgot-link")}</button>
+                    <Show when=open>
+                        <a class="link-btn" href="/signup" data-action="signup">{tr("ui-signup-link")}</a>
+                    </Show>
                 </form>
             </Show>
         </AuthLayout>
     }
 }
 
-/// Fields shared by setup and invitation: name, e-mail, password.
+/// Asks for a new confirmation link. The server answers the same whether
+/// or not an account waits for that address.
+async fn resend_verification(email: &str) -> Result<(), api::ApiError> {
+    api::exec("POST", "/auth/verify/resend", Some(&json!({ "email": email }))).await
+}
+
+/// Open registration: name, e-mail and password, then a link by e-mail.
+#[component]
+pub fn SignUp() -> impl IntoView {
+    let state = app();
+    let name = RwSignal::new(String::new());
+    // A folder shared with someone who has no account brings them here
+    // with their address.
+    let email = RwSignal::new(util::query_param(&util::location_search(), "email").unwrap_or_default());
+    let password = RwSignal::new(String::new());
+    let website = RwSignal::new(String::new());
+    let accepted = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let sent = RwSignal::new(None::<String>);
+    let resent = RwSignal::new(false);
+
+    Effect::new(move |_| {
+        if matches!(state.session.get(), state::Session::SignedIn(_)) {
+            state::nav_replace("/");
+        }
+    });
+
+    let status = move || state.status.get();
+    let links = move || {
+        status()
+            .map(|s| (s.terms_url, s.privacy_url))
+            .filter(|(terms, privacy)| !(terms.is_empty() && privacy.is_empty()))
+    };
+
+    let submit = move |e: SubmitEvent| {
+        e.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let address = email.get_untracked().trim().to_string();
+        let body = json!({
+            "name": name.get_untracked().trim(),
+            "email": address,
+            "password": password.get_untracked(),
+            "locale": i18n::locale_untracked(),
+            "accept_terms": accepted.get_untracked(),
+            "website": website.get_untracked(),
+        });
+        spawn_local(async move {
+            match api::exec("POST", "/auth/register", Some(&body)).await {
+                Ok(()) => sent.set(Some(address)),
+                Err(e) => error.set(Some(e.text())),
+            }
+            busy.set(false);
+        });
+    };
+
+    let resend = move |_| {
+        let Some(address) = sent.get_untracked() else { return };
+        spawn_local(async move {
+            match resend_verification(&address).await {
+                Ok(()) => resent.set(true),
+                Err(e) => error.set(Some(e.text())),
+            }
+        });
+    };
+
+    view! {
+        <AuthLayout>
+            {move || match (status(), sent.get()) {
+                (None, _) => view! { <crate::components::ui::Skeleton lines=4 /> }.into_any(),
+                (Some(_), Some(address)) => view! {
+                    <div class="form" data-screen="signup-sent">
+                        <h1>{tr("ui-signup-sent-title")}</h1>
+                        <p class="muted">{move || ta("ui-signup-sent", &[("email", &address)])}</p>
+                        <FormError error=error />
+                        <Show
+                            when=move || resent.get()
+                            fallback=move || view! {
+                                <button class="btn block" type="button" data-action="resend-verification" on:click=resend>
+                                    {tr("ui-verify-resend")}
+                                </button>
+                            }
+                        >
+                            <p class="notice" role="status">{tr("ui-verify-resent")}</p>
+                        </Show>
+                        <a class="link-btn" href="/login">{tr("ui-back-to-login")}</a>
+                    </div>
+                }
+                    .into_any(),
+                (Some(s), None) if !s.registration => view! {
+                    <div class="form" data-screen="signup-closed">
+                        <h1>{tr("ui-signup-closed-title")}</h1>
+                        <p class="muted">{tr("ui-signup-closed")}</p>
+                        <a class="btn block" href="/login">{tr("ui-back-to-login")}</a>
+                    </div>
+                }
+                    .into_any(),
+                (Some(_), None) => view! {
+                    <form class="form" on:submit=submit data-form="signup">
+                        <h1>{move || ta("ui-signup-title", &[("instance", &state.instance_name())])}</h1>
+                        <p class="muted">{tr("ui-signup-hint")}</p>
+                        <AccountFields name=name email=email password=password />
+                        // Nobody sees or reaches this field; a program that
+                        // fills in every field of a form gives itself away.
+                        <div class="sr-only" aria-hidden="true">
+                            <label>
+                                {tr("ui-signup-leave-empty")}
+                                <input type="text" name="website" tabindex="-1" autocomplete="off" bind:value=website />
+                            </label>
+                        </div>
+                        {move || links().map(|(terms, privacy)| view! {
+                            <label class="check" data-field="terms">
+                                <input type="checkbox" name="accept_terms" required=true bind:checked=accepted />
+                                <span>
+                                    {tr("ui-signup-accept")}
+                                    {(!terms.is_empty()).then(|| view! {
+                                        " " <a href=terms.clone() target="_blank" rel="noopener noreferrer" data-link="terms">{tr("ui-signup-terms")}</a>
+                                    })}
+                                    {(!privacy.is_empty()).then(|| view! {
+                                        " " <a href=privacy.clone() target="_blank" rel="noopener noreferrer" data-link="privacy">{tr("ui-signup-privacy")}</a>
+                                    })}
+                                </span>
+                            </label>
+                        })}
+                        <FormError error=error />
+                        <button class="btn primary block" type="submit" disabled=move || busy.get()>
+                            {tr("ui-signup-submit")}
+                        </button>
+                        <a class="link-btn" href="/login">{tr("ui-signup-have-account")}</a>
+                    </form>
+                }
+                    .into_any(),
+            }}
+        </AuthLayout>
+    }
+}
+
+/// Landing page of a confirmation link: confirms the address, then sends
+/// the person to the sign-in page (or back to the app after a change of
+/// address made while signed in).
+#[component]
+pub fn VerifyEmail(token: String) -> impl IntoView {
+    let state = app();
+    let outcome = RwSignal::new(None::<Result<String, String>>);
+    spawn_local(async move {
+        #[derive(serde::Deserialize)]
+        struct Confirmed {
+            #[serde(default)]
+            email: String,
+        }
+        let path = format!("/auth/verify/{}", util::encode_query(&token));
+        match api::post_empty::<Confirmed>(&path).await {
+            Ok(confirmed) => {
+                outcome.set(Some(Ok(confirmed.email)));
+                // Signed in on this device: the profile shows the new address.
+                if matches!(state.session.get_untracked(), state::Session::SignedIn(_)) {
+                    state.load_me().await;
+                }
+            }
+            Err(e) if e.is_not_found() => outcome.set(Some(Err(t("ui-verify-failed")))),
+            Err(e) => outcome.set(Some(Err(e.text()))),
+        }
+    });
+    let signed_in = move || matches!(state.session.get(), state::Session::SignedIn(_));
+
+    view! {
+        <AuthLayout>
+            {move || match outcome.get() {
+                None => view! {
+                    <div class="form" aria-busy="true">
+                        <h1>{tr("ui-verify-title")}</h1>
+                        <crate::components::ui::Skeleton lines=2 />
+                    </div>
+                }
+                    .into_any(),
+                Some(Ok(address)) => view! {
+                    <div class="form" data-screen="verified">
+                        <h1>{tr("ui-verify-done-title")}</h1>
+                        <p class="notice ok" role="status">{move || ta("ui-verify-done", &[("email", &address)])}</p>
+                        <Show
+                            when=signed_in
+                            fallback=|| view! { <a class="btn primary block" href="/login">{tr("ui-login-submit")}</a> }
+                        >
+                            <a class="btn primary block" href="/">{tr("ui-verify-continue")}</a>
+                        </Show>
+                    </div>
+                }
+                    .into_any(),
+                Some(Err(message)) => view! {
+                    <div class="form" data-screen="verify-failed">
+                        <h1>{tr("ui-verify-failed-title")}</h1>
+                        <p class="form-error" role="alert">{message}</p>
+                        <a class="btn block" href="/login">{tr("ui-back-to-login")}</a>
+                    </div>
+                }
+                    .into_any(),
+            }}
+        </AuthLayout>
+    }
+}
+
+/// Fields shared by setup, sign-up and invitation: name, e-mail, password.
 #[component]
 fn AccountFields(
     name: RwSignal<String>,

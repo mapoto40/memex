@@ -51,6 +51,10 @@ pub struct Inner {
     pub login_limiter: RateLimiter,
     pub signup_limiter: RateLimiter,
     pub register_limiter: RateLimiter,
+    /// Confirmation links sent again, per address they go to.
+    pub verify_limiter: RateLimiter,
+    /// Folders shared by e-mail address, per account that shares.
+    pub share_limiter: RateLimiter,
     pub channels: crate::notifier::ChannelCache,
 }
 
@@ -76,6 +80,8 @@ impl AppState {
             login_limiter: RateLimiter::new(10, Duration::from_secs(300)),
             signup_limiter: RateLimiter::new(20, Duration::from_secs(3600)),
             register_limiter: RateLimiter::new(30, Duration::from_secs(3600)),
+            verify_limiter: RateLimiter::new(3, Duration::from_secs(3600)),
+            share_limiter: RateLimiter::new(30, Duration::from_secs(3600)),
             channels: Default::default(),
         }))
     }

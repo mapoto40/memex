@@ -104,13 +104,18 @@ that sends a link therefore also works without this crate being configured.
 |---|---|---|
 | `invitation` | someone is invited to create an account | `inviter`, `role` |
 | `password_reset` | a password-reset link is issued | — |
+| `email_verification` | an address must be confirmed: at sign-up on an instance with open registration, or when it changes there | — |
+| `account_exists` | someone signs up with an address that already has an account (sent to that address) | — |
+| `share_invitation` | a folder is shared with an address that has no account yet; `url` is the sign-up page | `actor`, `brain` |
 | `access_granted` | a user gets access to a brain, a folder or a note | `actor`, `brain`, `path`, `level` |
 | `ai_connected` | an AI application (MCP client) is connected to the account; `url` is the page where it can be revoked | `client` |
 | `update_available` | a new version of Memex is published (administrators) | `version`, `current` |
 | `test` | an administrator presses "Send a test message" | — |
 
 Users choose their channels per event in their preferences, for every event
-except `test`.
+except `test` and the three that go to a bare e-mail address
+(`email_verification`, `account_exists`, `share_invitation`). Those are the
+reason [open registration](hosting.md) needs an e-mail channel.
 
 Missing parameters render as empty text, and the sentences built around the
 optional ones (`inviter`, `role`, `actor`, `path`, `level`, `current`) are

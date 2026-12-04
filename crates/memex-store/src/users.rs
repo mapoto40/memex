@@ -73,6 +73,32 @@ fn invitation_from(r: &Row<'_>) -> rusqlite::Result<Invitation> {
     })
 }
 
+/// A folder shared with an e-mail address that has no confirmed account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingShare {
+    pub id: String,
+    pub brain_id: String,
+    pub path: String,
+    pub email: String,
+    pub level: Level,
+    pub created_by: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+fn pending_share_from(r: &Row<'_>) -> rusqlite::Result<PendingShare> {
+    Ok(PendingShare {
+        id: r.get("id")?,
+        brain_id: r.get("brain_id")?,
+        path: r.get("path")?,
+        email: r.get("email")?,
+        level: Level::parse(&r.get::<_, String>("level")?).unwrap_or(Level::None),
+        created_by: r.get("created_by")?,
+        created_at: r.get("created_at")?,
+        expires_at: r.get("expires_at")?,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
@@ -86,10 +112,20 @@ impl Store {
     // ----- users ------------------------------------------------------
 
     pub fn create_user(&self, user: &User, password_hash: &str) -> Result<()> {
+        self.insert_user(user, password_hash, true)
+    }
+
+    /// Creates an account whose e-mail address is not confirmed yet: it
+    /// cannot sign in until [`Store::confirm_email`] is called for it.
+    pub fn create_unverified_user(&self, user: &User, password_hash: &str) -> Result<()> {
+        self.insert_user(user, password_hash, false)
+    }
+
+    fn insert_user(&self, user: &User, password_hash: &str, verified: bool) -> Result<()> {
         self.conn()
             .execute(
-                "INSERT INTO users(id, email, name, password_hash, role, locale, disabled, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO users(id, email, name, password_hash, role, locale, disabled, created_at, verified)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     user.id,
                     user.email,
@@ -98,7 +134,8 @@ impl Store {
                     user.role.as_str(),
                     user.locale,
                     user.disabled as i64,
-                    user.created_at
+                    user.created_at,
+                    verified as i64
                 ],
             )
             .map_err(|e| match db_err(e) {
@@ -185,6 +222,120 @@ impl Store {
         Ok(())
     }
 
+    // ----- e-mail confirmation ----------------------------------------
+
+    /// False for an account created by open registration whose address was
+    /// never confirmed.
+    pub fn is_verified(&self, user_id: &str) -> Result<bool> {
+        let verified: Option<i64> = self
+            .conn()
+            .query_row("SELECT verified FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        Ok(verified.unwrap_or(0) != 0)
+    }
+
+    /// Ids of the accounts whose address is not confirmed.
+    pub fn unverified_user_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut st = conn.prepare("SELECT id FROM users WHERE verified = 0").map_err(db_err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    /// Someone signed up again with an address that was never confirmed:
+    /// the pending account takes the new name and password, and its two
+    /// days start again. Does nothing to a confirmed account.
+    pub fn restart_unverified_user(
+        &self,
+        user_id: &str,
+        name: &str,
+        password_hash: &str,
+        locale: &str,
+    ) -> Result<()> {
+        self.conn()
+            .execute(
+                "UPDATE users SET name = ?2, password_hash = ?3, locale = ?4, created_at = ?5
+                 WHERE id = ?1 AND verified = 0",
+                params![user_id, name, password_hash, locale, memex_core::now()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Stores the link that proves `user_id` reads `email`. Earlier links
+    /// of the account stop working: only the last message sent counts.
+    pub fn create_email_verification(
+        &self,
+        token_hash: &str,
+        user_id: &str,
+        email: &str,
+        expires_at: i64,
+    ) -> Result<()> {
+        self.tx(|c| {
+            c.execute("DELETE FROM email_verifications WHERE user_id = ?1", params![user_id])?;
+            c.execute(
+                "INSERT INTO email_verifications(token_hash, user_id, email, expires_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![token_hash, user_id, email, expires_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Atomically consumes a confirmation link and returns `(user id,
+    /// address)`. `None` when it is unknown, used or expired.
+    pub fn take_email_verification(&self, token_hash: &str) -> Result<Option<(String, String)>> {
+        self.tx(|c| {
+            let found: Option<(String, String)> = c
+                .query_row(
+                    "SELECT user_id, email FROM email_verifications WHERE token_hash = ?1 AND expires_at > ?2",
+                    params![token_hash, memex_core::now()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if found.is_some() {
+                c.execute("DELETE FROM email_verifications WHERE token_hash = ?1", params![token_hash])?;
+            }
+            Ok(found)
+        })
+    }
+
+    /// The address a confirmation link was last sent to and not opened yet.
+    pub fn pending_email(&self, user_id: &str) -> Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT email FROM email_verifications WHERE user_id = ?1 AND expires_at > ?2",
+                params![user_id, memex_core::now()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Records that `user_id` proved they read `email`: it becomes the
+    /// address of the account, which may sign in from now on.
+    pub fn confirm_email(&self, user_id: &str, email: &str) -> Result<()> {
+        self.conn()
+            .execute("UPDATE users SET email = ?2, verified = 1 WHERE id = ?1", params![user_id, email])
+            .map_err(|e| match db_err(e) {
+                e if e.code == "error-exists" => {
+                    Error::conflict("error-email-taken", "this e-mail address is already used")
+                }
+                e => e,
+            })?;
+        Ok(())
+    }
+
+    /// Deletes the accounts created before `created_before` whose address
+    /// was never confirmed. They never signed in, so they own nothing.
+    /// Returns how many were removed.
+    pub fn purge_unverified(&self, created_before: i64) -> Result<usize> {
+        self.conn()
+            .execute("DELETE FROM users WHERE verified = 0 AND created_at <= ?1", params![created_before])
+            .map_err(db_err)
+    }
+
     // ----- sessions ---------------------------------------------------
 
     pub fn create_session(
@@ -229,7 +380,7 @@ impl Store {
         Ok(())
     }
 
-    /// Removes expired sessions, codes and reset tokens.
+    /// Removes expired sessions, codes, reset tokens and confirmation links.
     pub fn purge_expired(&self) -> Result<()> {
         let now = memex_core::now();
         let conn = self.conn();
@@ -238,6 +389,9 @@ impl Store {
             .map_err(db_err)?;
         conn.execute("DELETE FROM oauth_tokens WHERE refresh_expires <= ?1", params![now]).map_err(db_err)?;
         conn.execute("DELETE FROM password_resets WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
+        conn.execute("DELETE FROM email_verifications WHERE expires_at <= ?1", params![now])
+            .map_err(db_err)?;
+        conn.execute("DELETE FROM pending_shares WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
         Ok(())
     }
 
@@ -306,6 +460,30 @@ impl Store {
         let mut st = conn.prepare("SELECT * FROM brains ORDER BY name COLLATE NOCASE").map_err(db_err)?;
         let rows = st.query_map([], brain_from).map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    /// Brains created by a user, with the size of their current files in
+    /// bytes. This is what the per-account quotas count.
+    pub fn brains_created_by(&self, user_id: &str) -> Result<Vec<(Brain, i64)>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare("SELECT * FROM brains WHERE created_by = ?1 ORDER BY name COLLATE NOCASE")
+            .map_err(db_err)?;
+        let rows =
+            st.query_map(params![user_id], |r| Ok((brain_from(r)?, r.get("bytes")?))).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    /// `(number of brains, bytes of their current files)` for the brains a
+    /// user created. Two indexed reads, whatever the number of files.
+    pub fn usage_of(&self, user_id: &str) -> Result<(i64, i64)> {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM brains WHERE created_by = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)
     }
 
     pub fn rename_brain(&self, id: &str, name: &str) -> Result<()> {
@@ -438,6 +616,66 @@ impl Store {
                 params![brain_id, path, like_prefix(path)],
             )?;
             Ok(())
+        })
+    }
+
+    // ----- pending shares ---------------------------------------------
+
+    /// Records (or replaces) a share waiting for `share.email` to get a
+    /// confirmed account.
+    pub fn upsert_pending_share(&self, share: &PendingShare) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT INTO pending_shares(id, brain_id, path, email, level, created_by, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(brain_id, path, email) DO UPDATE SET
+                    level = excluded.level, created_by = excluded.created_by,
+                    created_at = excluded.created_at, expires_at = excluded.expires_at",
+                params![
+                    share.id,
+                    share.brain_id,
+                    share.path,
+                    share.email,
+                    share.level.as_str(),
+                    share.created_by,
+                    share.created_at,
+                    share.expires_at
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Shares of a brain that still wait, oldest first.
+    pub fn list_pending_shares(&self, brain_id: &str) -> Result<Vec<PendingShare>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare(
+                "SELECT * FROM pending_shares WHERE brain_id = ?1 AND expires_at > ?2 ORDER BY created_at, id",
+            )
+            .map_err(db_err)?;
+        let rows = st.query_map(params![brain_id, memex_core::now()], pending_share_from).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    pub fn delete_pending_share(&self, brain_id: &str, id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM pending_shares WHERE brain_id = ?1 AND id = ?2", params![brain_id, id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Atomically removes and returns the shares waiting for `email`.
+    pub fn take_pending_shares(&self, email: &str) -> Result<Vec<PendingShare>> {
+        self.tx(|c| {
+            let shares = {
+                let mut st =
+                    c.prepare("SELECT * FROM pending_shares WHERE email = ?1 AND expires_at > ?2")?;
+                let rows = st.query_map(params![email, memex_core::now()], pending_share_from)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            c.execute("DELETE FROM pending_shares WHERE email = ?1", params![email])?;
+            Ok(shares)
         })
     }
 

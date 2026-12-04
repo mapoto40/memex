@@ -460,6 +460,18 @@ pub fn UserMenu() -> impl IntoView {
                 }
             })
             .collect_view()}
+        // Links that leave the app: a new tab in a browser, the system
+        // browser from the desktop and mobile apps.
+        {move || state.feedback_urls().map(|(bug, idea)| view! {
+            <div class="menu-sep"></div>
+            <div class="menu-label" data-menu="help">{tr("ui-help-feedback")}</div>
+            <a class="menu-item" role="menuitem" href=bug target="_blank" rel="noopener noreferrer" data-action="report-bug">
+                {icon("bug")}{tr("ui-report-bug")}
+            </a>
+            <a class="menu-item" role="menuitem" href=idea target="_blank" rel="noopener noreferrer" data-action="suggest-idea">
+                {icon("bulb")}{tr("ui-suggest-idea")}
+            </a>
+        })}
         <div class="menu-sep"></div>
         <button class="menu-item" role="menuitem" type="button" on:click=move |_| state.sign_out()>
             {icon("logout")}

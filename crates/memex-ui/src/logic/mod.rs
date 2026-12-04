@@ -3,6 +3,7 @@
 
 pub mod desktop;
 pub mod diff;
+pub mod feedback;
 pub mod frontmatter;
 pub mod fuzzy;
 pub mod graph;

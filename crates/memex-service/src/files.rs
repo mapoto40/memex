@@ -146,6 +146,11 @@ impl Service {
         if ops.is_empty() {
             return Ok(Vec::new());
         }
+        // Files found on disk are there already: recording them cannot be
+        // refused, only what Memex itself is asked to write.
+        if !options.found {
+            self.check_storage_quota(brain, &ops)?;
+        }
         let vault = self.vault(brain)?;
         let message = match &p.client {
             Some(client) => format!("{message}\n\nVia: {} ({client})", p.via.as_str()),

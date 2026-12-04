@@ -55,6 +55,12 @@ fn paths(name: &str) -> &'static str {
         "trash" => {
             r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>"#
         }
+        "bug" => {
+            r#"<rect x="8" y="7" width="8" height="12" rx="4"/><path d="M12 7V4M9.5 4l1 2M14.5 4l-1 2M4 13h4M16 13h4M5 8l3 2M19 8l-3 2M5 19l3-2M19 19l-3-2"/>"#
+        }
+        "bulb" => {
+            r#"<path d="M9 18h6M10 21h4M8.5 14.5a6 6 0 1 1 7 0c-.6.6-1 1.4-1 2.3V18h-5v-1.2c0-.9-.4-1.7-1-2.3z"/>"#
+        }
         "upload" => r#"<path d="M12 16V4M7 9l5-5 5 5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>"#,
         "download" => r#"<path d="M12 4v12M7 11l5 5 5-5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>"#,
         "link" => {

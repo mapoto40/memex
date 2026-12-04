@@ -199,6 +199,8 @@ fn Members() -> impl IntoView {
                                                     <td>
                                                         {if disabled {
                                                             view! { <span class="pill danger">{tr("ui-status-disabled")}</span> }.into_any()
+                                                        } else if user.get_value().verified == Some(false) {
+                                                            view! { <span class="pill neutral" data-status="unverified">{tr("ui-status-unverified")}</span> }.into_any()
                                                         } else {
                                                             view! { <span class="pill ok">{tr("ui-status-active")}</span> }.into_any()
                                                         }}
@@ -331,7 +333,11 @@ fn Invitations() -> impl IntoView {
     let state = app();
     let is_admin = state.me_untracked().map(|m| m.user.is_admin()).unwrap_or(false);
     let list = RwSignal::new(None::<Invitations>);
-    let role = RwSignal::new("member".to_string());
+    // Where anyone can sign up, members invite guests into a folder;
+    // member accounts come from the sign-up page.
+    let guests_only =
+        !is_admin && state.status.with_untracked(|s| s.as_ref().map(|s| s.registration).unwrap_or(false));
+    let role = RwSignal::new(if guests_only { "guest" } else { "member" }.to_string());
     let email = RwSignal::new(String::new());
     let ttl = RwSignal::new("168".to_string());
     let max_uses = RwSignal::new("1".to_string());
@@ -463,8 +469,8 @@ fn Invitations() -> impl IntoView {
                     <span class="field-label">{tr("ui-role")}</span>
                     <select class="select" style="width:100%" name="role" bind:value=role>
                         {is_admin.then(|| view! { <option value="admin">{move || role_label("admin")}</option> })}
-                        <option value="member" selected>{move || role_label("member")}</option>
-                        <option value="guest">{move || role_label("guest")}</option>
+                        {(!guests_only).then(|| view! { <option value="member" selected>{move || role_label("member")}</option> })}
+                        <option value="guest" selected=guests_only>{move || role_label("guest")}</option>
                     </select>
                     <span class="field-hint">{move || t(&format!("ui-role-{}-hint", role.get()))}</span>
                 </label>
@@ -1252,6 +1258,118 @@ fn InstanceSettings() -> impl IntoView {
                             </div>
                         </dd>
                     </dl>
+                    <FormError error=error />
+                    <div class="row"><button class="btn primary" type="submit">{tr("ui-save")}</button></div>
+                }
+                    .into_any(),
+            }}
+        </form>
+        <HostingSettings allow_member_brains=allow />
+    }
+}
+
+/// Settings of an instance that strangers can join: sign-ups, limits and
+/// the links to the legal pages.
+#[component]
+fn HostingSettings(
+    /// The switch of the form above: opening sign-ups turns it on.
+    allow_member_brains: RwSignal<bool>,
+) -> impl IntoView {
+    let state = app();
+    let loaded = RwSignal::new(None::<AdminSettings>);
+    let registration = RwSignal::new("closed".to_string());
+    let max_accounts = RwSignal::new(String::new());
+    let max_brains = RwSignal::new(String::new());
+    let max_storage = RwSignal::new(String::new());
+    let terms = RwSignal::new(String::new());
+    let privacy = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+
+    let show = move |s: AdminSettings| {
+        registration.set(if s.registration == "open" { "open" } else { "closed" }.to_string());
+        max_accounts.set(s.max_accounts.to_string());
+        max_brains.set(s.max_brains_per_member.to_string());
+        max_storage.set(s.max_storage_mb_per_member.to_string());
+        terms.set(s.terms_url.clone());
+        privacy.set(s.privacy_url.clone());
+        loaded.set(Some(s));
+    };
+    spawn_local(async move {
+        match api::get::<AdminSettings>("/admin/settings").await {
+            Ok(s) => show(s),
+            Err(_) => loaded.set(Some(AdminSettings::default())),
+        }
+    });
+
+    let save = move |e: SubmitEvent| {
+        e.prevent_default();
+        // An empty box is "no limit", like 0.
+        let number = |value: RwSignal<String>| {
+            let text = value.get_untracked();
+            if text.trim().is_empty() {
+                Some(0)
+            } else {
+                text.trim().parse::<i64>().ok()
+            }
+        };
+        let (Some(accounts), Some(brains), Some(storage)) =
+            (number(max_accounts), number(max_brains), number(max_storage))
+        else {
+            error.set(Some(tu("ui-limit-invalid")));
+            return;
+        };
+        let body = json!({
+            "registration": registration.get_untracked(),
+            "max_accounts": accounts,
+            "max_brains_per_member": brains,
+            "max_storage_mb_per_member": storage,
+            "terms_url": terms.get_untracked().trim(),
+            "privacy_url": privacy.get_untracked().trim(),
+        });
+        spawn_local(async move {
+            match api::send::<_, AdminSettings>("PATCH", "/admin/settings", &body).await {
+                Ok(s) => {
+                    error.set(None);
+                    allow_member_brains.set(s.allow_member_brains);
+                    show(s);
+                    state.load_status().await;
+                    state.success(tu("ui-saved"));
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
+        });
+    };
+
+    view! {
+        <form class="panel" on:submit=save data-form="hosting">
+            <h2>{tr("ui-admin-hosting")}</h2>
+            <p class="muted">{tr("ui-admin-hosting-hint")}</p>
+            {move || match loaded.get() {
+                None => view! { <Skeleton lines=4 /> }.into_any(),
+                Some(s) => view! {
+                    <label class="field" style="max-width:420px">
+                        <span class="field-label">{tr("ui-registration")}</span>
+                        <select class="select" style="width:100%" name="registration" bind:value=registration>
+                            <option value="closed" selected=s.registration != "open">{tr("ui-registration-closed")}</option>
+                            <option value="open" selected=s.registration == "open">{tr("ui-registration-open")}</option>
+                        </select>
+                        <span class="field-hint">{tr("ui-registration-hint")}</span>
+                    </label>
+                    {(!s.email_channel).then(|| view! {
+                        <p class="notice warn" data-note="needs-email">
+                            {tr("ui-registration-needs-email")} " "
+                            <a href="/admin/notifications">{tr("ui-admin-channels")}</a>
+                        </p>
+                    })}
+                    <div class="grid2">
+                        <Field label="ui-max-accounts" value=max_accounts kind="number" name="max_accounts" />
+                        <Field label="ui-max-brains" value=max_brains kind="number" name="max_brains_per_member" />
+                        <Field label="ui-max-storage" value=max_storage kind="number" name="max_storage_mb_per_member" hint=Signal::derive(|| t("ui-limit-hint")) />
+                    </div>
+                    <div class="grid2">
+                        <Field label="ui-terms-url" value=terms kind="url" name="terms_url" placeholder=Signal::derive(|| "https://".to_string()) />
+                        <Field label="ui-privacy-url" value=privacy kind="url" name="privacy_url" placeholder=Signal::derive(|| "https://".to_string()) hint=Signal::derive(|| t("ui-legal-hint")) />
+                    </div>
                     <FormError error=error />
                     <div class="row"><button class="btn primary" type="submit">{tr("ui-save")}</button></div>
                 }

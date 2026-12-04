@@ -13,6 +13,23 @@ pub use path::NotePath;
 pub use perm::{Action, Level, Principal, Restriction, Role, Via};
 pub use types::*;
 
+/// The one place that names the project's GitHub repository (`owner/name`).
+/// A fork changes it here; the release feed, the links to the source and
+/// the "Help & feedback" links of the app all derive from it.
+macro_rules! repository {
+    () => {
+        "mapoto40/memex"
+    };
+}
+
+/// GitHub repository of the project, as `owner/name`.
+pub const REPOSITORY: &str = repository!();
+/// Web address of the repository.
+pub const REPOSITORY_URL: &str = concat!("https://github.com/", repository!());
+/// GitHub API address describing the latest release.
+pub const RELEASE_FEED_URL: &str =
+    concat!("https://api.github.com/repos/", repository!(), "/releases/latest");
+
 /// Maximum size of a single file stored in a brain (50 MiB).
 pub const MAX_FILE_SIZE: u64 = 50 * 1024 * 1024;
 

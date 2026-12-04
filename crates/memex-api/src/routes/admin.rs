@@ -30,12 +30,20 @@ pub fn routes() -> Router<AppState> {
 
 fn settings_json(state: &AppState, headers: &HeaderMap) -> Value {
     let get = |k: &str| state.svc.store.get_setting(k).ok().flatten();
+    let hosting = admin::hosting(&state.svc.store).unwrap_or_default();
     json!({
         "instance_name": state.instance_name(),
         "allow_member_brains": state.svc.setting_bool("allow_member_brains", false),
         "update_mode": get("update_mode").unwrap_or_else(|| admin::DEFAULT_UPDATE_MODE.into()),
         "public_url": state.base_url(headers),
         "public_url_is_configured": !state.public_url().is_empty(),
+        "registration": hosting.registration,
+        "email_channel": hosting.email_channel,
+        "max_accounts": hosting.max_accounts,
+        "max_brains_per_member": hosting.max_brains_per_member,
+        "max_storage_mb_per_member": hosting.max_storage_mb_per_member,
+        "terms_url": hosting.terms_url,
+        "privacy_url": hosting.privacy_url,
     })
 }
 
@@ -53,6 +61,12 @@ struct SettingsPatch {
     instance_name: Option<String>,
     allow_member_brains: Option<bool>,
     update_mode: Option<String>,
+    registration: Option<String>,
+    max_accounts: Option<i64>,
+    max_brains_per_member: Option<i64>,
+    max_storage_mb_per_member: Option<i64>,
+    terms_url: Option<String>,
+    privacy_url: Option<String>,
 }
 
 async fn patch_settings(
@@ -77,6 +91,27 @@ async fn patch_settings(
             }
             if let Some(mode) = b.update_mode {
                 admin::set_update_mode(&svc.store, &mode)?;
+            }
+            let limits = [
+                ("max_accounts", b.max_accounts),
+                ("max_brains_per_member", b.max_brains_per_member),
+                ("max_storage_mb_per_member", b.max_storage_mb_per_member),
+            ];
+            for (key, value) in limits {
+                if let Some(value) = value {
+                    admin::set_limit(&svc.store, key, value)?;
+                }
+            }
+            for (key, url) in [("terms_url", b.terms_url), ("privacy_url", b.privacy_url)] {
+                if let Some(url) = url {
+                    admin::set_link(&svc.store, key, &url)?;
+                }
+            }
+            // Last, and after `allow_member_brains`: opening registration
+            // turns that switch on, which must not be undone by the value
+            // the form sent along.
+            if let Some(mode) = b.registration {
+                admin::set_registration(&svc.store, &mode)?;
             }
             svc.store.audit(&memex_store::AuditEntry {
                 user_id: Some(caller.user.id.clone()),

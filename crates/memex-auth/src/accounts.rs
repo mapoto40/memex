@@ -1,4 +1,5 @@
-//! First-run bootstrap, login, sessions, invitations and password resets.
+//! First-run bootstrap, login, sessions, open registration, invitations and
+//! password resets.
 
 use crate::crypto::{check_password_strength, hash_password, hash_token, new_token, verify_password};
 use memex_core::{new_id, now, Error, Grant, Principal, Result, Role, User, Via};
@@ -6,6 +7,10 @@ use memex_store::{AuditEntry, Invitation, InvitationGrant, Store};
 
 pub const SESSION_TTL: i64 = 30 * 24 * 3600;
 pub const RESET_TTL: i64 = 24 * 3600;
+/// How long a link confirming an e-mail address works.
+pub const VERIFY_TTL: i64 = 24 * 3600;
+/// How long an account may stay unconfirmed before it is removed.
+pub const UNVERIFIED_TTL: i64 = 48 * 3600;
 const ADMIN_KEY_SETTING: &str = "admin_key_hash";
 
 /// Hash verified when the e-mail is unknown, so that response time does not
@@ -130,6 +135,15 @@ pub fn login(store: &Store, email: &str, password: &str, user_agent: &str) -> Re
         Some((user, hash)) => {
             if !verify_password(password, &hash) || user.disabled {
                 return Err(bad());
+            }
+            // Said only to someone who knows the password, so it tells
+            // nothing about the account to anyone else.
+            if !store.is_verified(&user.id)? {
+                return Err(Error::new(
+                    memex_core::ErrorKind::Forbidden,
+                    "error-email-unverified",
+                    "confirm your e-mail address with the link you received before signing in",
+                ));
             }
             let token = open_session(store, &user, user_agent)?;
             audit(store, &user, "auth.login", "");
@@ -258,15 +272,10 @@ pub fn admin_delete_user(store: &Store, admin: &User, target_id: &str) -> Result
     Ok(())
 }
 
-/// Deletes the caller's own account after checking their password.
-///
-/// Everything attached to the account goes with it: sessions, AI
-/// connections and their tokens, grants, devices and notification
-/// preferences are removed with the row, and the invitations they created
-/// are revoked. What they wrote stays, and the history keeps their name.
-/// The last active administrator cannot leave: nobody could administer the
-/// instance afterwards.
-pub fn delete_own_account(store: &Store, user: &User, password: &str) -> Result<()> {
+/// Whether `user` may delete their own account: the password must be
+/// right, and the last active administrator cannot leave, since nobody
+/// could administer the instance afterwards.
+pub fn check_own_account_deletion(store: &Store, user: &User, password: &str) -> Result<()> {
     let hash = store.get_password_hash(&user.id)?.ok_or_else(|| Error::not_found("user"))?;
     if !verify_password(password, &hash) {
         return Err(Error::new(memex_core::ErrorKind::Forbidden, "error-credentials", "wrong password"));
@@ -277,10 +286,208 @@ pub fn delete_own_account(store: &Store, user: &User, password: &str) -> Result<
             "the last administrator cannot be removed or demoted",
         ));
     }
+    Ok(())
+}
+
+/// Removes an account whose deletion was allowed by
+/// [`check_own_account_deletion`].
+///
+/// Everything attached to the account goes with it: sessions, AI
+/// connections and their tokens, grants, devices and notification
+/// preferences are removed with the row, and the invitations they created
+/// are revoked. What they wrote in other people's brains stays, and the
+/// history keeps their name. The brains they created are not touched
+/// here: the service moves them to the trash first.
+pub fn remove_own_account(store: &Store, user: &User) -> Result<()> {
     store.revoke_invitations_by(&user.id)?;
     store.delete_user(&user.id)?;
     audit(store, user, "user.deleted_own_account", &user.email);
     Ok(())
+}
+
+/// Deletes the caller's own account after checking their password.
+pub fn delete_own_account(store: &Store, user: &User, password: &str) -> Result<()> {
+    check_own_account_deletion(store, user, password)?;
+    remove_own_account(store, user)
+}
+
+// ----- open registration ------------------------------------------------
+
+/// What a sign-up did. The caller answers the same way in both cases and
+/// sends a different message to the address, so that only the person who
+/// reads the mailbox learns whether it already had an account.
+#[derive(Debug)]
+pub enum SignUp {
+    /// The account waits for its address to be confirmed with `token`.
+    Pending { user: User, token: String },
+    /// The address already has a confirmed account. Nothing was changed.
+    Exists { user: User },
+}
+
+fn new_verification(store: &Store, user_id: &str, email: &str) -> Result<String> {
+    let token = new_token();
+    store.create_email_verification(&hash_token(&token), user_id, email, now() + VERIFY_TTL)?;
+    Ok(token)
+}
+
+/// Open registration: creates a member account that cannot sign in until
+/// its address is confirmed. `max_accounts` caps the size of the instance
+/// (0: no cap).
+///
+/// Signing up again with an address that was never confirmed replaces the
+/// pending name and password: the person who ends up opening the link is
+/// the one who typed them last.
+pub fn register(
+    store: &Store,
+    email: &str,
+    name: &str,
+    password: &str,
+    locale: &str,
+    max_accounts: i64,
+) -> Result<SignUp> {
+    check_password_strength(password)?;
+    let email = clean_email(email)?;
+    let name = clean_name(name)?;
+    if max_accounts > 0 && store.count_users()? >= max_accounts {
+        return Err(Error::conflict(
+            "error-registration-full",
+            "this instance does not accept new accounts at the moment",
+        ));
+    }
+    // Hashed before the address is looked up: the time a sign-up takes
+    // must not depend on whether the address already has an account.
+    let hash = hash_password(password)?;
+    let existing = |store: &Store| -> Result<Option<SignUp>> {
+        let Some((user, _)) = store.get_user_by_email(&email)? else { return Ok(None) };
+        if store.is_verified(&user.id)? {
+            return Ok(Some(SignUp::Exists { user }));
+        }
+        store.restart_unverified_user(&user.id, &name, &hash, locale)?;
+        let user = User { name: name.clone(), locale: locale.to_string(), ..user };
+        let token = new_verification(store, &user.id, &user.email)?;
+        Ok(Some(SignUp::Pending { user, token }))
+    };
+    if let Some(outcome) = existing(store)? {
+        return Ok(outcome);
+    }
+    let user = User {
+        id: new_id(),
+        email: email.clone(),
+        name: name.clone(),
+        role: Role::Member,
+        locale: locale.to_string(),
+        disabled: false,
+        created_at: now(),
+    };
+    match store.create_unverified_user(&user, &hash) {
+        Ok(()) => {}
+        // Two sign-ups for the same address at the same moment: the second
+        // one finds the account the first one just created.
+        Err(e) if e.code == "error-email-taken" => {
+            return existing(store)?.ok_or_else(|| Error::internal("account vanished during sign-up"));
+        }
+        Err(e) => return Err(e),
+    }
+    let token = new_verification(store, &user.id, &user.email)?;
+    audit(store, &user, "user.registered", &user.email);
+    Ok(SignUp::Pending { user, token })
+}
+
+/// A new confirmation link for an account that still waits for one. `None`
+/// when there is nothing to send: unknown address, address already
+/// confirmed, account disabled.
+pub fn renew_verification(store: &Store, email: &str) -> Result<Option<(User, String)>> {
+    match store.get_user_by_email(email)? {
+        Some((user, _)) if !user.disabled && !store.is_verified(&user.id)? => {
+            let token = new_verification(store, &user.id, &user.email)?;
+            Ok(Some((user, token)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Consumes a confirmation link: the address it was sent to becomes the
+/// confirmed address of the account.
+pub fn confirm_email(store: &Store, token: &str) -> Result<User> {
+    let invalid =
+        || Error::new(memex_core::ErrorKind::NotFound, "error-token-invalid", "this link is no longer valid");
+    let (user_id, email) = store.take_email_verification(&hash_token(token.trim()))?.ok_or_else(invalid)?;
+    let mut user = store.get_user(&user_id)?.ok_or_else(invalid)?;
+    let first = !store.is_verified(&user.id)?;
+    // The address may have been taken by another account since the link
+    // was sent; the link is then worth nothing.
+    store.confirm_email(&user.id, &email).map_err(|e| {
+        if e.code == "error-email-taken" {
+            invalid()
+        } else {
+            e
+        }
+    })?;
+    user.email = email;
+    audit(store, &user, if first { "user.email_confirmed" } else { "user.email_changed" }, &user.email);
+    apply_pending_shares(store, &user)?;
+    Ok(user)
+}
+
+/// Turns the shares that waited for the address `user` just confirmed into
+/// grants. Like an invitation, a share is only as good as its author is
+/// now: it is dropped when they are gone, disabled, or no longer own the
+/// folder. A grant the person already holds there is left as it is.
+fn apply_pending_shares(store: &Store, user: &User) -> Result<()> {
+    for share in store.take_pending_shares(&user.email)? {
+        let Some(author) = store.get_user(&share.created_by)?.filter(|u| !u.disabled) else { continue };
+        let still_owner = author.role == Role::Admin || {
+            let grants = store.user_grants(&share.brain_id, &author.id)?;
+            memex_core::perm::resolve(grants.iter().map(|(p, l)| (p.as_str(), *l)), &share.path)
+                >= memex_core::Level::Owner
+        };
+        let already =
+            store.user_grants(&share.brain_id, &user.id)?.iter().any(|(path, _)| *path == share.path);
+        if still_owner && !already && author.id != user.id {
+            store.set_grant(&Grant {
+                brain_id: share.brain_id.clone(),
+                path: share.path.clone(),
+                user_id: user.id.clone(),
+                level: share.level,
+            })?;
+            audit(
+                store,
+                &author,
+                "grant.set",
+                &format!("{} → {} (pending share)", user.email, share.level.as_str()),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Starts changing the address of an account to one that must be
+/// confirmed first (instances with open registration). Returns the cleaned
+/// address and the token to send there, or no token when the address
+/// belongs to another account: the caller answers the same way, so the
+/// request cannot be used to test which addresses have an account.
+pub fn request_email_change(
+    store: &Store,
+    user: &User,
+    new_email: &str,
+    current_password: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    let email = clean_email(new_email)?;
+    let hash = store.get_password_hash(&user.id)?.unwrap_or_default();
+    if !current_password.map(|pw| verify_password(pw, &hash)).unwrap_or(false) {
+        return Err(Error::new(memex_core::ErrorKind::Forbidden, "error-credentials", "wrong password"));
+    }
+    if store.get_user_by_email(&email)?.is_some() {
+        return Ok((email, None));
+    }
+    let token = new_verification(store, &user.id, &email)?;
+    Ok((email, Some(token)))
+}
+
+/// Removes the accounts that were never confirmed within
+/// [`UNVERIFIED_TTL`]. Returns how many.
+pub fn purge_unverified(store: &Store) -> Result<usize> {
+    store.purge_unverified(now() - UNVERIFIED_TTL)
 }
 
 // ----- invitations ------------------------------------------------------
@@ -424,6 +631,11 @@ pub fn reset_password(store: &Store, token: &str, new: &str) -> Result<User> {
     let id = store.take_password_reset(&hash_token(token.trim()))?.ok_or_else(invalid)?;
     let user = store.get_user(&id)?.ok_or_else(invalid)?;
     set_password(store, &user, new)?;
+    // The link was sent to the account's address, or handed over by an
+    // administrator: either way the account is vouched for.
+    if !store.is_verified(&user.id)? {
+        store.confirm_email(&user.id, &user.email)?;
+    }
     // A reset means the account may have been in someone else's hands:
     // AI connections authorized meanwhile must not outlive it.
     for a in store.list_oauth_authorizations(&user.id)? {
@@ -634,6 +846,127 @@ mod tests {
         reset_password(&store, &token, "brand-new-password").unwrap();
         assert!(reset_password(&store, &token, "brand-new-password2").is_err());
         assert!(login(&store, &admin.email, "brand-new-password", "").is_ok());
+    }
+
+    #[test]
+    fn registration_needs_a_confirmed_address() {
+        let (store, _admin) = setup();
+        assert_eq!(
+            register(&store, "ada@x.io", "Ada", "short", "en", 0).unwrap_err().code,
+            "error-password-weak"
+        );
+        assert_eq!(register(&store, "not-an-address", "Ada", PW, "en", 0).unwrap_err().code, "error-invalid");
+        let SignUp::Pending { user, token } = register(&store, "Ada@X.io", "Ada", PW, "fr", 0).unwrap()
+        else {
+            panic!("a new address gets a pending account")
+        };
+        assert_eq!((user.role, user.email.as_str(), user.locale.as_str()), (Role::Member, "ada@x.io", "fr"));
+
+        // The right password is not enough before the link is opened, and
+        // a wrong one learns nothing about the state of the account.
+        assert_eq!(login(&store, "ada@x.io", PW, "").unwrap_err().code, "error-email-unverified");
+        assert_eq!(login(&store, "ada@x.io", "wrong-wrong-wrong", "").unwrap_err().code, "error-credentials");
+
+        // Signing up again replaces what is pending; the first link dies.
+        let SignUp::Pending { user: again, token: second } =
+            register(&store, "ada@x.io", "Ada L.", "another-long-one", "en", 0).unwrap()
+        else {
+            panic!("an unconfirmed address is still pending")
+        };
+        assert_eq!(again.id, user.id);
+        assert_eq!(store.count_users().unwrap(), 2);
+        assert_eq!(confirm_email(&store, &token).unwrap_err().code, "error-token-invalid");
+        // "Send it again" does the same.
+        let (_, third) = renew_verification(&store, "ada@x.io").unwrap().unwrap();
+        assert_eq!(confirm_email(&store, &second).unwrap_err().code, "error-token-invalid");
+
+        let confirmed = confirm_email(&store, &third).unwrap();
+        assert_eq!(confirmed.id, user.id);
+        assert_eq!(confirm_email(&store, &third).unwrap_err().code, "error-token-invalid", "single use");
+        assert!(login(&store, "ada@x.io", PW, "").is_err(), "the replaced password is gone");
+        let (signed_in, _) = login(&store, "ada@x.io", "another-long-one", "").unwrap();
+        assert_eq!(signed_in.name, "Ada L.");
+
+        // A confirmed address: nothing changes, and nothing is left to resend.
+        assert!(matches!(
+            register(&store, "ada@x.io", "Mallory", PW, "en", 0).unwrap(),
+            SignUp::Exists { .. }
+        ));
+        assert!(login(&store, "ada@x.io", "another-long-one", "").is_ok());
+        assert!(renew_verification(&store, "ada@x.io").unwrap().is_none());
+        assert!(renew_verification(&store, "ghost@x.io").unwrap().is_none());
+    }
+
+    #[test]
+    fn registration_stops_at_the_account_cap() {
+        let (store, _admin) = setup();
+        assert!(matches!(register(&store, "a@x.io", "A", PW, "en", 2).unwrap(), SignUp::Pending { .. }));
+        // Full: the answer is the same for a new address and a known one.
+        assert_eq!(register(&store, "b@x.io", "B", PW, "en", 2).unwrap_err().code, "error-registration-full");
+        assert_eq!(register(&store, "a@x.io", "A", PW, "en", 2).unwrap_err().code, "error-registration-full");
+        assert!(register(&store, "b@x.io", "B", PW, "en", 0).is_ok(), "0 means no cap");
+    }
+
+    #[test]
+    fn links_expire_and_unconfirmed_accounts_are_purged() {
+        let (store, admin) = setup();
+        let SignUp::Pending { user, .. } = register(&store, "late@x.io", "Late", PW, "en", 0).unwrap() else {
+            panic!()
+        };
+        store.create_email_verification(&hash_token("old"), &user.id, &user.email, now() - 1).unwrap();
+        assert_eq!(confirm_email(&store, "old").unwrap_err().code, "error-token-invalid");
+
+        // Young accounts are kept; confirmed ones are never touched.
+        assert_eq!(purge_unverified(&store).unwrap(), 0);
+        assert_eq!(store.purge_unverified(now() + 1).unwrap(), 1);
+        assert!(store.get_user(&user.id).unwrap().is_none());
+        assert!(store.get_user(&admin.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_password_reset_confirms_the_address() {
+        let (store, _admin) = setup();
+        let SignUp::Pending { user, token } = register(&store, "ada@x.io", "Ada", PW, "en", 0).unwrap()
+        else {
+            panic!()
+        };
+        let reset = create_password_reset(&store, &user.id).unwrap();
+        reset_password(&store, &reset, "brand-new-password").unwrap();
+        assert!(login(&store, "ada@x.io", "brand-new-password", "").is_ok());
+        // The sign-up link still works once, and changes nothing.
+        assert!(confirm_email(&store, &token).is_ok());
+    }
+
+    #[test]
+    fn an_address_change_waits_for_its_link() {
+        let (store, admin) = setup();
+        let other = create_user(&store, "taken@x.io", "T", PW, Role::Member, "en").unwrap();
+        assert_eq!(
+            request_email_change(&store, &admin, "new@x.io", Some("nope-nope-nope")).unwrap_err().code,
+            "error-credentials"
+        );
+        // An address in use gets no link, and the caller cannot tell.
+        let (clean, token) = request_email_change(&store, &admin, " Taken@X.io ", Some(PW)).unwrap();
+        assert_eq!((clean.as_str(), token), ("taken@x.io", None));
+
+        let (_, token) = request_email_change(&store, &admin, "new@x.io", Some(PW)).unwrap();
+        let token = token.unwrap();
+        assert_eq!(store.get_user(&admin.id).unwrap().unwrap().email, "admin@example.test");
+        assert_eq!(store.pending_email(&admin.id).unwrap().as_deref(), Some("new@x.io"));
+        // Someone else takes the address meanwhile: the link is dead.
+        let (_, raced) = request_email_change(&store, &admin, "raced@x.io", Some(PW)).unwrap();
+        update_profile(&store, &other, "T", "raced@x.io", "en", Some(PW)).unwrap();
+        assert_eq!(confirm_email(&store, &raced.unwrap()).unwrap_err().code, "error-token-invalid");
+        assert_eq!(
+            confirm_email(&store, &token).unwrap_err().code,
+            "error-token-invalid",
+            "replaced by a later request"
+        );
+
+        let (_, token) = request_email_change(&store, &admin, "new@x.io", Some(PW)).unwrap();
+        assert_eq!(confirm_email(&store, &token.unwrap()).unwrap().email, "new@x.io");
+        assert!(login(&store, "new@x.io", PW, "").is_ok());
+        assert!(store.pending_email(&admin.id).unwrap().is_none());
     }
 
     #[test]

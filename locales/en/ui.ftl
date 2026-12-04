@@ -574,7 +574,7 @@ ui-moved-from = Moved from { $path }
 ui-moved-to = Moved to { $path }
 ui-delete-account = Delete my account
 ui-delete-account-hint = Closes your account on this server for good.
-ui-delete-account-explain = Your account, your sessions, your connected AIs and your notification settings are deleted. The notes you wrote stay in the brains they belong to. This cannot be undone.
+ui-delete-account-explain = Your account, your sessions, your connected AIs and your notification settings are deleted, and so are the brains you created. The notes you wrote in other people's brains stay there. This cannot be undone.
 ui-delete-account-type = Type your e-mail address ({ $email }) to confirm
 ui-delete-account-confirm = Delete my account for good
 ui-delete-account-unavailable = Deleting an account is not available on this server. Ask an administrator.
@@ -591,3 +591,69 @@ ui-format-italic = Italic
 ui-format-list = List
 ui-format-task = Task
 ui-format-link = Link to a note
+
+# --- Open registration ---
+ui-signup-link = Create an account
+ui-signup-title = Create your account on { $instance }
+ui-signup-hint = We will send you a link to confirm your e-mail address. You can sign in once you have opened it.
+ui-signup-submit = Create my account
+ui-signup-have-account = I already have an account
+ui-signup-leave-empty = Leave this field empty
+ui-signup-accept = I accept the conditions of this service:
+ui-signup-terms = terms of service
+ui-signup-privacy = privacy policy
+ui-signup-closed-title = Sign-ups are closed
+ui-signup-closed = This instance does not accept sign-ups. Ask one of its members for an invitation.
+ui-signup-sent-title = Check your inbox
+ui-signup-sent = We sent a link to { $email }. Open it to confirm your address, then sign in. The link works for 24 hours.
+ui-verify-resend = Send the link again
+ui-verify-resent = If an account is waiting for this address, a new link is on its way.
+ui-verify-title = Confirming your address…
+ui-verify-done-title = Your address is confirmed
+ui-verify-done = { $email } is confirmed. You can sign in with it.
+ui-verify-continue = Continue
+ui-verify-failed-title = This link no longer works
+ui-verify-failed = It was already used, or it has expired. Sign in, or ask for a new link from the sign-in page.
+ui-email-pending = We sent a link to { $email }. Your address changes once you have opened it.
+ui-status-unverified = Address not confirmed
+
+# --- Hosting settings ---
+ui-admin-hosting = Sign-ups and limits
+ui-admin-hosting-hint = For an instance that people you do not know can join. While sign-ups are open, members do not see the list of accounts: they share a folder by typing the exact e-mail address of a person.
+ui-registration = Sign-ups
+ui-registration-closed = Closed: by invitation only
+ui-registration-open = Open: anyone can create an account
+ui-registration-hint = New accounts are members and must confirm their e-mail address. Opening sign-ups also lets members create brains.
+ui-registration-needs-email = Open sign-ups need an e-mail channel, to send the confirmation links. Add one here:
+ui-max-accounts = Maximum number of accounts
+ui-max-brains = Brains per member
+ui-max-storage = Storage per member (MiB)
+ui-limit-hint = 0 means no limit. Administrators are not limited.
+ui-limit-invalid = A limit is a whole number, 0 or more.
+ui-terms-url = Terms of service (link)
+ui-privacy-url = Privacy policy (link)
+ui-legal-hint = When set, the sign-up page shows these links with a box to tick.
+
+# --- Usage and leaving ---
+ui-usage = Usage and data
+ui-usage-hint = What counts is the size of the files in the brains you created, including what other people write in them. Brains shared with you count for their owner.
+ui-usage-brains = Brains you own
+ui-usage-storage = Storage
+ui-usage-of = { $used } of { $max }
+ui-usage-unlimited = { $used } (no limit)
+ui-usage-none = You do not own any brain.
+ui-usage-export-hint = Download an archive (.tar.gz) of a brain to keep a copy of everything in it.
+ui-delete-account-brains = Deleted with your account, for everyone they are shared with: { $names }. Download their archive first if you want to keep them.
+
+# --- Sharing by e-mail ---
+ui-share-email = E-mail address of the person
+ui-share-send = Share
+ui-share-email-hint = Type the exact address. Someone who has no account yet is invited to create one, and finds the folder once their address is confirmed.
+ui-share-email-done = Done. { $email } is told by e-mail.
+ui-share-pending = Waiting for an account
+ui-share-pending-hint = These addresses have not created or confirmed their account yet. A share that nobody takes up is dropped after 30 days.
+
+# --- Help and feedback ---
+ui-help-feedback = Help & feedback
+ui-report-bug = Report a bug
+ui-suggest-idea = Suggest an idea

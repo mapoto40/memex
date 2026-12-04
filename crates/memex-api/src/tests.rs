@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+mod hosted;
 mod semantic;
 
 const PW: &str = "a-long-password";
@@ -74,6 +75,14 @@ impl Server {
             .await
             .unwrap();
         v["brain"]["id"].as_str().unwrap().to_string()
+    }
+
+    /// Id of the brain called `name` among those `c` sees.
+    async fn brain_id(&self, c: &Client, name: &str) -> String {
+        let v: Value = c.get(self.api("/brains")).send().await.unwrap().json().await.unwrap();
+        let brains = v["brains"].as_array().unwrap();
+        let found = brains.iter().find(|b| b["name"] == name).expect("brain");
+        found["id"].as_str().unwrap().to_string()
     }
 
     async fn put(&self, c: &Client, brain: &str, path: &str, body: &str) -> Value {

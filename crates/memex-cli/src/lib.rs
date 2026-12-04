@@ -23,7 +23,7 @@ pub mod update;
 pub mod util;
 
 /// GitHub repository releases are published to.
-pub const REPOSITORY: &str = "mapoto40/memex";
+pub const REPOSITORY: &str = memex_core::REPOSITORY;
 /// Name of the systemd service.
 pub const SERVICE_NAME: &str = "memex.service";
 /// System user and group the service runs as.

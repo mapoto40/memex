@@ -150,6 +150,7 @@ models/<id>/        embedding model of semantic search, when enabled
 - [Installation](docs/install.md) · [Backups](docs/backup.md) · [Updates](docs/updates.md)
 - [Connecting AIs over MCP](docs/mcp.md)
 - [Notifications](docs/notifications.md)
+- [Hosting for other people](docs/hosting.md): open sign-ups, quotas, privacy
 - [Semantic search](docs/semantic-search.md)
 - [Security model](docs/security.md)
 - [Desktop and mobile apps](docs/apps.md) · [How the desktop app works](docs/desktop.md)

@@ -238,4 +238,44 @@ pub const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE oauth_authorizations ADD COLUMN create_brains INTEGER NOT NULL DEFAULT 0;
     "#,
+    // 5 — open registration (e-mail confirmation) and per-account quotas
+    r#"
+    -- 0 until the person has opened the link sent to their address. Only
+    -- accounts created by open registration start unconfirmed; an account
+    -- that is not confirmed cannot sign in and is purged after two days.
+    ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 1;
+
+    -- Links proving that a person reads an address: the account's own at
+    -- sign-up, a new one when they change it. One live link per account.
+    CREATE TABLE email_verifications (
+        token_hash TEXT PRIMARY KEY,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        email      TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX email_verifications_user ON email_verifications(user_id);
+
+    -- A folder shared with an address that has no confirmed account yet.
+    -- It becomes a grant when an account confirms that address.
+    CREATE TABLE pending_shares (
+        id         TEXT PRIMARY KEY,
+        brain_id   TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        path       TEXT NOT NULL,
+        email      TEXT NOT NULL COLLATE NOCASE,
+        level      TEXT NOT NULL CHECK (level IN ('read','editor')),
+        created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        UNIQUE (brain_id, path, email)
+    );
+    CREATE INDEX pending_shares_email ON pending_shares(email);
+
+    -- Total size of the brain's current files, kept in step with the file
+    -- index, so a storage quota is checked without adding up every row.
+    ALTER TABLE brains ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+    UPDATE brains SET bytes = (
+        SELECT COALESCE(SUM(size), 0) FROM files WHERE files.brain_id = brains.id AND files.deleted = 0
+    );
+    CREATE INDEX brains_creator ON brains(created_by);
+    "#,
 ];
