@@ -221,7 +221,7 @@ is never logged and never written to `desktop.json`.
 
 The shell chooses both folders. Internals go to the OS application-data
 directory of the app, a folder named after the app's identifier (for
-example `io.github.mapoto40.memex`) under the per-OS base path:
+example `io.github.mlafraise.memex`) under the per-OS base path:
 
 | | Base of `app_data_dir` | Replicas (`default_brains_dir`) |
 |---|---|---|

@@ -18,7 +18,7 @@ pub use types::*;
 /// the "Help & feedback" links of the app all derive from it.
 macro_rules! repository {
     () => {
-        "mapoto40/memex"
+        "mlafraise/memex"
     };
 }
 

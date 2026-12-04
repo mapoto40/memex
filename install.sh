@@ -1,7 +1,7 @@
 #!/bin/sh
 # Memex installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/mapoto40/memex/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/mlafraise/memex/main/install.sh | sh
 #
 # Downloads the memex binary for this machine from GitHub Releases, checks its
 # SHA-256, installs it as /usr/local/bin/memex and starts the interactive
@@ -19,7 +19,7 @@
 
 set -eu
 
-REPO="mapoto40/memex"
+REPO="mlafraise/memex"
 tmp=""
 
 lang=en

@@ -16,7 +16,7 @@ or `sudo memex update --mode <mode>`):
 
 The check runs about a minute after the server starts and then every six
 hours. It reads the latest release of
-[`mapoto40/memex`](https://github.com/mapoto40/memex/releases) from the
+[`mlafraise/memex`](https://github.com/mlafraise/memex/releases) from the
 GitHub API. No information about your instance is sent other than what any
 HTTP request reveals (IP address, `memex/<version>` user agent).
 
@@ -110,6 +110,6 @@ Running the installer again replaces the binary with the latest release
 (checksum verified) and keeps data and configuration:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mapoto40/memex/main/install.sh | MEMEX_NO_RUN=1 sh
+curl -fsSL https://raw.githubusercontent.com/mlafraise/memex/main/install.sh | MEMEX_NO_RUN=1 sh
 sudo systemctl restart memex
 ```

@@ -6,7 +6,7 @@ show them in the same interface as the web app, online or not.
 
 | | Systems | Installed from |
 | --- | --- | --- |
-| Desktop | Linux x86_64 (deb, rpm, AppImage), macOS 11+ (Apple Silicon and Intel), Windows 10/11 x86_64 | the [GitHub release](https://github.com/mapoto40/memex/releases/latest) |
+| Desktop | Linux x86_64 (deb, rpm, AppImage), macOS 11+ (Apple Silicon and Intel), Windows 10/11 x86_64 | the [GitHub release](https://github.com/mlafraise/memex/releases/latest) |
 | Mobile | Android 8+ (arm64, x86_64), iOS/iPadOS 16+ | Google Play / TestFlight, or the APK attached to the release |
 
 An app needs a Memex server and an account on it (or an invitation, or
@@ -51,10 +51,10 @@ GNOME; plain GNOME needs the *AppIndicator* extension).
 
 | | Notes (default) | App data | Logs |
 | --- | --- | --- | --- |
-| Linux | `~/Memex` | `~/.local/share/io.github.mapoto40.memex` (`$XDG_DATA_HOME`) | `~/.local/share/io.github.mapoto40.memex/logs` |
-| macOS | `~/Memex` | `~/Library/Application Support/io.github.mapoto40.memex` | `~/Library/Logs/io.github.mapoto40.memex` |
-| Windows | `%USERPROFILE%\Memex` | `%APPDATA%\io.github.mapoto40.memex` | `%LOCALAPPDATA%\io.github.mapoto40.memex\logs` |
-| Android | `Android/data/io.github.mapoto40.memex/files/Documents` on the shared storage | the app's private storage | the app's private storage |
+| Linux | `~/Memex` | `~/.local/share/io.github.mlafraise.memex` (`$XDG_DATA_HOME`) | `~/.local/share/io.github.mlafraise.memex/logs` |
+| macOS | `~/Memex` | `~/Library/Application Support/io.github.mlafraise.memex` | `~/Library/Logs/io.github.mlafraise.memex` |
+| Windows | `%USERPROFILE%\Memex` | `%APPDATA%\io.github.mlafraise.memex` | `%LOCALAPPDATA%\io.github.mlafraise.memex\logs` |
+| Android | `Android/data/io.github.mlafraise.memex/files/Documents` on the shared storage | the app's private storage | the app's private storage |
 | iOS | the app's *Documents* folder (*Files → On My iPhone → Memex*) | the app's container | the app's container |
 
 - **Notes** are plain files, one folder per brain. On desktop the folder
@@ -103,7 +103,7 @@ running one.
 
 **Desktop.** The app looks for a new version 30 seconds after it starts
 and every six hours, by reading
-`https://github.com/mapoto40/memex/releases/latest/download/latest.json`.
+`https://github.com/mlafraise/memex/releases/latest/download/latest.json`.
 Nothing but that request leaves the machine (GitHub sees the IP address).
 Pre-releases are never offered.
 

@@ -3,7 +3,7 @@
 Memex is a single program, `memex`. Installing it takes one command:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mapoto40/memex/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/mlafraise/memex/main/install.sh | sh
 ```
 
 The script downloads the binary for your machine (Linux, x86_64 or aarch64),

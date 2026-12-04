@@ -49,7 +49,7 @@ class Assemble(unittest.TestCase):
 
     def test_a_complete_release(self):
         release(self.dir, "1.2.0")
-        manifest = latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex", " Fixes.\n", ALL, WHEN)
+        manifest = latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex", " Fixes.\n", ALL, WHEN)
         self.assertEqual(manifest["version"], "1.2.0")
         self.assertEqual(manifest["notes"], "Fixes.")
         self.assertEqual(manifest["pub_date"], "2026-12-03T10:30:00Z")
@@ -58,7 +58,7 @@ class Assemble(unittest.TestCase):
             manifest["platforms"]["darwin-aarch64"],
             {
                 "signature": "signature of macos_aarch64.app.tar.gz",
-                "url": "https://github.com/mapoto40/memex/releases/download/v1.2.0/Memex_1.2.0_macos_aarch64.app.tar.gz",
+                "url": "https://github.com/mlafraise/memex/releases/download/v1.2.0/Memex_1.2.0_macos_aarch64.app.tar.gz",
             },
         )
         self.assertTrue(manifest["platforms"]["linux-x86_64"]["url"].endswith("/Memex_1.2.0_linux_x86_64.AppImage"))
@@ -69,7 +69,7 @@ class Assemble(unittest.TestCase):
 
     def test_a_pre_release(self):
         release(self.dir, "1.2.0-rc.1")
-        manifest = latest_json.assemble(self.dir, "v1.2.0-rc.1", "mapoto40/memex", required=ALL)
+        manifest = latest_json.assemble(self.dir, "v1.2.0-rc.1", "mlafraise/memex", required=ALL)
         self.assertEqual(manifest["version"], "1.2.0-rc.1")
         self.assertIn("/download/v1.2.0-rc.1/Memex_1.2.0-rc.1_", manifest["platforms"]["linux-x86_64"]["url"])
 
@@ -78,48 +78,48 @@ class Assemble(unittest.TestCase):
         os.remove(os.path.join(self.dir, "Memex_1.2.0_windows_x86_64-setup.exe"))
         os.remove(os.path.join(self.dir, "Memex_1.2.0_windows_x86_64-setup.exe.sig"))
         with self.assertRaisesRegex(latest_json.Refused, "windows-x86_64"):
-            latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex", required=ALL)
+            latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex", required=ALL)
         # Without the requirement, the others are listed.
-        manifest = latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex")
+        manifest = latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex")
         self.assertNotIn("windows-x86_64", manifest["platforms"])
 
     def test_an_unsigned_bundle_does_not_count(self):
         release(self.dir, "1.2.0")
         os.remove(os.path.join(self.dir, "Memex_1.2.0_macos_x86_64.app.tar.gz.sig"))
         with self.assertRaisesRegex(latest_json.Refused, "darwin-x86_64"):
-            latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex", required=ALL)
+            latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex", required=ALL)
 
     def test_an_empty_signature_is_refused(self):
         release(self.dir, "1.2.0")
         write(self.dir, "Memex_1.2.0_linux_x86_64.AppImage.sig", "\n")
         with self.assertRaisesRegex(latest_json.Refused, "empty"):
-            latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex")
+            latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex")
 
     def test_unsigned_builds_give_no_manifest(self):
         release(self.dir, "1.2.0", signed=False)
         with self.assertRaisesRegex(latest_json.Refused, "no signed update bundle"):
-            latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex")
+            latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex")
 
     def test_other_versions_are_ignored(self):
         release(self.dir, "1.2.0")
         release(self.dir, "1.1.0")
-        manifest = latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex", required=ALL)
+        manifest = latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex", required=ALL)
         for entry in manifest["platforms"].values():
             self.assertIn("Memex_1.2.0_", entry["url"])
         # 1.2.0 is not a prefix match for 1.2.0-rc.1 and the reverse.
         with self.assertRaises(latest_json.Refused):
-            latest_json.assemble(self.dir, "v1.2.0-rc.1", "mapoto40/memex")
+            latest_json.assemble(self.dir, "v1.2.0-rc.1", "mlafraise/memex")
 
     def test_bad_arguments(self):
         release(self.dir, "1.2.0")
         for tag in ["1.2.0", "v1.2", "latest", "v1.2.0/../x", ""]:
             with self.assertRaises(latest_json.Refused):
-                latest_json.assemble(self.dir, tag, "mapoto40/memex")
+                latest_json.assemble(self.dir, tag, "mlafraise/memex")
         for repo in ["memex", "a/b/c", "a b/c", ""]:
             with self.assertRaises(latest_json.Refused):
                 latest_json.assemble(self.dir, "v1.2.0", repo)
         with self.assertRaisesRegex(latest_json.Refused, "unknown platform"):
-            latest_json.assemble(self.dir, "v1.2.0", "mapoto40/memex", required=["linux-amd64"])
+            latest_json.assemble(self.dir, "v1.2.0", "mlafraise/memex", required=["linux-amd64"])
 
     def test_the_command_writes_the_file(self):
         release(self.dir, "1.2.0")

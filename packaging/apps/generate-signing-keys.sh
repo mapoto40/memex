@@ -78,7 +78,7 @@ cat <<DONE
 Keys written to $out
 
 1. Send the secrets to GitHub:
-     gh secret set -f "$out/secrets.env" --repo mapoto40/memex
+     gh secret set -f "$out/secrets.env" --repo mlafraise/memex
 
 2. Put this value in apps/desktop/src-tauri/tauri.conf.json as
    plugins.updater.pubkey, and commit:

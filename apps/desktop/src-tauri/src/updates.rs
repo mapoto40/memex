@@ -15,7 +15,7 @@ pub const PUBKEY_PLACEHOLDER: &str = "REPLACE_WITH_THE_UPDATER_PUBLIC_KEY";
 
 /// Where a package-managed copy sends the user.
 #[cfg(desktop)]
-const DOWNLOAD_PAGE: &str = "https://github.com/mapoto40/memex/releases/latest";
+const DOWNLOAD_PAGE: &str = "https://github.com/mlafraise/memex/releases/latest";
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct UpdateInfo {
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(updater["requireSignedVersion"], true);
         assert_eq!(
             updater["endpoints"],
-            serde_json::json!(["https://github.com/mapoto40/memex/releases/latest/download/latest.json"])
+            serde_json::json!(["https://github.com/mlafraise/memex/releases/latest/download/latest.json"])
         );
     }
 }

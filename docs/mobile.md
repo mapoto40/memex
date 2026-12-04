@@ -57,7 +57,7 @@ the app) are optional and need a domain you control: add an entry
 `{ "scheme": ["https"], "host": "<domain>", "pathPrefix": ["/connect"] }`
 there, serve `/.well-known/assetlinks.json` (Android; contains the SHA-256
 of the signing certificate) and `/.well-known/apple-app-site-association`
-(iOS; contains `<TeamID>.io.github.mapoto40.memex`) from that domain, and extend
+(iOS; contains `<TeamID>.io.github.mlafraise.memex`) from that domain, and extend
 `links::connect_path` to accept that `https` form. Not done: there is no
 project domain to associate.
 
@@ -104,7 +104,7 @@ Set once in `apps/desktop/src-tauri/tauri.conf.json`:
 
 | Setting | Value | Notes |
 | --- | --- | --- |
-| `identifier` | `io.github.mapoto40.memex` | Android application id and iOS bundle id. **Cannot be changed after the first store upload.** It is derived from the owner's GitHub account; to use a domain of your own instead, see [desktop-release.md](desktop-release.md#bundle-identifier). |
+| `identifier` | `io.github.mlafraise.memex` | Android application id and iOS bundle id. **Cannot be changed after the first store upload.** It is derived from the owner's GitHub account; to use a domain of your own instead, see [desktop-release.md](desktop-release.md#bundle-identifier). |
 | `productName` | `Memex` | Name under the icon. |
 | `bundle.android.minSdkVersion` | 26 (Android 8.0) | The system WebView is still updated there; the interface needs a recent one. |
 | `bundle.iOS.minimumSystemVersion` | 16.0 | The interface uses CSS features Safari gained in 15.4. |
@@ -192,7 +192,7 @@ Repository variable (not secret) `PLAY_RELEASE_STATUS`: `draft`
    (uninstall first; notes in the app's folder are deleted with it, the
    server has them).
 3. **Create the app** in Play Console: name *Memex*, type *App*, free.
-   The package name is fixed by the first upload: `io.github.mapoto40.memex`.
+   The package name is fixed by the first upload: `io.github.mlafraise.memex`.
 4. **First upload by hand.** Google's API cannot create the first
    release. Run the workflow, download `Memex_X.Y.Z_android.aab` from
    its artifacts, and upload it in *Testing → Internal testing → Create
@@ -305,7 +305,7 @@ Run `prepare-android.sh` again whenever `gen/android` is regenerated.
    number and verification, one to several weeks.
 2. **Bundle ID.** developer.apple.com → *Certificates, IDs & Profiles →
    Identifiers → +* → *App IDs → App* → explicit bundle ID
-   `io.github.mapoto40.memex`. No capability needs to be enabled (add *Associated
+   `io.github.mlafraise.memex`. No capability needs to be enabled (add *Associated
    Domains* only if you set up universal links).
 3. **App record.** App Store Connect → *Apps → +* → *New App*: platform
    iOS, name *Memex* (must be unique on the store; have a fallback),
@@ -319,7 +319,7 @@ Run `prepare-android.sh` again whenever `gen/android` is regenerated.
    If your organization does not allow that (cloud-managed certificates
    need the *Admin* role), sign manually: create an *Apple Distribution*
    certificate and an *App Store* provisioning profile for
-   `io.github.mapoto40.memex`, and set `IOS_CERTIFICATE`,
+   `io.github.mlafraise.memex`, and set `IOS_CERTIFICATE`,
    `IOS_CERTIFICATE_PASSWORD`, `IOS_MOBILE_PROVISION`.
 5. **App privacy** (App Store Connect → *App Privacy*): **Data Not
    Collected**. Apple's definition of "collect" is data the developer or

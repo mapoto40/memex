@@ -43,7 +43,7 @@ suffix such as `-rc.1`).
 
 ## Bundle identifier
 
-The apps are identified by `io.github.mapoto40.memex`, set in one place:
+The apps are identified by `io.github.mlafraise.memex`, set in one place:
 `identifier` in `apps/desktop/src-tauri/tauri.conf.json`. Everything else
 derives from it: the Android application id and the iOS bundle id, the
 macOS bundle id, the data and log folders on every system, the Windows
@@ -57,7 +57,7 @@ first release**, then update the folder names in [apps.md](apps.md) and
 the identifier quoted in [mobile.md](mobile.md):
 
 ```sh
-grep -rn "io.github.mapoto40.memex" apps docs
+grep -rn "io.github.mlafraise.memex" apps docs
 ```
 
 After a release it must not change. On the stores it cannot (a new

@@ -3,7 +3,7 @@
 
     packaging/apps/latest-json.py --dir dist --tag v1.2.0 \
         --require linux-x86_64,darwin-aarch64,darwin-x86_64,windows-x86_64 \
-        [--repo mapoto40/memex] [--notes-file notes.md] [--output dist/latest.json]
+        [--repo mlafraise/memex] [--notes-file notes.md] [--output dist/latest.json]
 
 `--dir` holds the installers under the names given by collect.sh, each
 update bundle next to its `.sig` (the signature made by the Tauri bundler
@@ -98,7 +98,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Assemble the updater manifest of the desktop app.")
     parser.add_argument("--dir", required=True, help="directory holding the installers and their .sig files")
     parser.add_argument("--tag", required=True, help="release tag, e.g. v1.2.0")
-    parser.add_argument("--repo", default="mapoto40/memex", help="GitHub repository, owner/name")
+    parser.add_argument("--repo", default="mlafraise/memex", help="GitHub repository, owner/name")
     parser.add_argument("--notes-file", help="file holding the release notes shown in the update prompt")
     parser.add_argument("--require", default="", help="comma-separated platforms that must be present")
     parser.add_argument("--output", help="where to write the manifest (default: <dir>/latest.json)")

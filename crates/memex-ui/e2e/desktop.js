@@ -333,7 +333,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'open_external' && c[1].url === 'https://example.org/page'), 'external links are handed to the shell');
     assert(new URL(shell.url()).pathname.endsWith('liens.md') && (await ctx.pages()).length === 2, 'the app window did not navigate or open a tab');
     // So do "Report a bug" and "Suggest an idea", with what the shell says of itself.
-    const repository = 'https://github.com/mapoto40/memex/issues/new';
+    const repository = 'https://github.com/mlafraise/memex/issues/new';
     for (const [action, expected] of [
       ['report-bug', `${repository}?template=bug.yml&version=1.2.3&platform=macos%20aarch64%20app`],
       ['suggest-idea', `${repository}?template=idea.yml`],

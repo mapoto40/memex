@@ -6,7 +6,7 @@ description = "Memex desktop and mobile app: a native window around the memex-de
 version = "0.1.0-rc.3"
 edition = "2021"
 license = "FSL-1.1-ALv2"
-repository = "https://github.com/mapoto40/memex"
+repository = "https://github.com/mlafraise/memex"
 rust-version = "1.88"
 publish = false
 

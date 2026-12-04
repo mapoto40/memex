@@ -40,7 +40,7 @@ pub fn unit(spec: &UnitSpec) -> String {
 #   systemctl edit memex.service
 [Unit]
 Description=Memex - shared brain for humans and their AIs
-Documentation=https://github.com/mapoto40/memex
+Documentation=https://github.com/mlafraise/memex
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0

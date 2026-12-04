@@ -13,7 +13,7 @@ const { suite, assert, eventually, sleep, listen, LANG, PASSWORD } = require('./
 const BASE = process.env.BASE;
 const KEY = process.env.SETUP_KEY;
 const EMAIL = 'admin.hosted@example.org';
-const REPOSITORY = 'https://github.com/mapoto40/memex';
+const REPOSITORY = 'https://github.com/mlafraise/memex';
 const T = {
   en: {
     needsEmail: 'need an e-mail channel', signupTitle: 'Create your account', inbox: 'Check your inbox',

@@ -42,7 +42,7 @@ of a user, with exactly that user's rights — never more.
 On a Debian or Ubuntu server (x86_64 or arm64):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mapoto40/memex/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/mlafraise/memex/main/install.sh | sh
 ```
 
 The script downloads the binary, checks it, and starts an interactive
