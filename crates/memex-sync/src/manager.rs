@@ -574,8 +574,13 @@ impl Engine {
         self.discover_running = true;
         tracing::debug!("asking the server for the brains");
         let (api, host, tx) = (self.api.clone(), self.host.clone(), self.tx.clone());
+        // Both answers are small. A connection that died without a word
+        // (a laptop waking up, a router dropping its table) would
+        // otherwise hold this check, and the "offline" state with it, for
+        // as long as a large download is allowed to take.
+        let patience = self.cfg.tuning.connect_timeout * 2;
         tokio::spawn(async move {
-            let result = async {
+            let answers = async {
                 #[derive(Deserialize)]
                 struct Me {
                     user: RemoteUser,
@@ -588,6 +593,12 @@ impl Engine {
                 }
                 let me: Me = api.get("/api/v1/me", &[]).await?;
                 let brains: Brains = api.get("/api/v1/brains", &[]).await?;
+                Ok::<_, Error>((me, brains))
+            };
+            let result = async {
+                let (me, brains) = tokio::time::timeout(patience, answers)
+                    .await
+                    .unwrap_or_else(|_| Err(network("the server did not answer in time")))?;
                 let user = RemoteUser { can_create_brain: me.can_create_brain, ..me.user };
                 // Ids and slugs become file and folder names.
                 if let Some(bad) =
