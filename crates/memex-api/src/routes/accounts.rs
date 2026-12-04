@@ -310,6 +310,7 @@ async fn verify_email(State(state): State<AppState>, Path(token): Path<String>) 
 
 async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let can_create_brain = state.svc.can_create_brain(&caller.principal);
+    let brains_private = state.svc.registration_open();
     let delegated = !caller.principal.is_first_party();
     let user = caller.user;
     let id = user.id.clone();
@@ -322,6 +323,8 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
         "can_create_brain": can_create_brain,
         "delegated": delegated,
         "pending_email": pending_email,
+        // The administrator role opens no brain here (open registration).
+        "brains_private": brains_private,
     })))
 }
 
@@ -628,8 +631,14 @@ async fn list_invitations(State(state): State<AppState>, caller: Caller) -> ApiR
     let caller = caller.first_party()?;
     let list = state
         .run(move |svc| {
-            let all = svc.store.list_invitations()?;
+            let mut all = svc.store.list_invitations()?;
             Ok(if caller.user.role == Role::Admin {
+                // The folders other people invite into are theirs to know.
+                if svc.registration_open() {
+                    for inv in all.iter_mut().filter(|inv| inv.created_by != caller.user.id) {
+                        inv.grants.clear();
+                    }
+                }
                 all
             } else {
                 all.into_iter().filter(|i| i.created_by == caller.user.id).collect()
@@ -803,8 +812,18 @@ async fn list_users(State(state): State<AppState>, caller: Caller) -> ApiResult<
     let caller = caller.first_party()?;
     let role = caller.user.role;
     let me = caller.user.id.clone();
-    let (users, unverified, open) = state
-        .run(|svc| Ok((svc.store.list_users()?, svc.store.unverified_user_ids()?, svc.registration_open())))
+    let (users, unverified, open, usage) = state
+        .run(move |svc| {
+            let users = svc.store.list_users()?;
+            // Totals only: how much each account holds, not what.
+            let mut usage = std::collections::HashMap::new();
+            if role == Role::Admin {
+                for u in &users {
+                    usage.insert(u.id.clone(), svc.store.usage_of(&u.id)?);
+                }
+            }
+            Ok((users, svc.store.unverified_user_ids()?, svc.registration_open(), usage))
+        })
         .await?;
     let directory = role == Role::Admin || (role == Role::Member && !open);
     let users: Vec<Value> = match role {
@@ -813,6 +832,9 @@ async fn list_users(State(state): State<AppState>, caller: Caller) -> ApiResult<
             .map(|u| {
                 let mut user = json!(u);
                 user["verified"] = json!(!unverified.contains(&u.id));
+                let (brains, bytes) = usage.get(&u.id).copied().unwrap_or_default();
+                user["brains"] = json!(brains);
+                user["storage_bytes"] = json!(bytes);
                 user
             })
             .collect(),
@@ -860,7 +882,19 @@ async fn delete_user(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let caller = caller.admin()?;
-    state.run(move |svc| accounts::admin_delete_user(&svc.store, &caller.user, &id)).await?;
+    state
+        .run(move |svc| {
+            accounts::check_admin_deletion(&svc.store, &id)?;
+            // Where administrators do not open other people's brains,
+            // those of a deleted account would be left with nobody to
+            // answer for them: they go to the trash with it.
+            if svc.registration_open() {
+                svc.trash_brains_of_deleted_account(&caller.principal, &id)?;
+            }
+            accounts::admin_delete_user(&svc.store, &caller.user, &id)
+        })
+        .await?;
+    state.svc.emit(memex_service::Event::BrainsChanged);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -872,7 +906,22 @@ async fn reset_link(
     caller: Caller,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    caller.admin()?;
-    let token = state.run(move |svc| accounts::create_password_reset(&svc.store, &id)).await?;
+    let caller = caller.admin()?;
+    let token = state
+        .run(move |svc| {
+            // A reset link opens the account, and with it its brains: where
+            // administrators do not read them, they only make their own.
+            // People reset their password by e-mail, which open
+            // registration requires.
+            if svc.registration_open() && id != caller.user.id {
+                return Err(Error::new(
+                    memex_core::ErrorKind::Forbidden,
+                    "error-reset-link-private",
+                    "reset links for other accounts are not available while registration is open",
+                ));
+            }
+            accounts::create_password_reset(&svc.store, &id)
+        })
+        .await?;
     Ok(Json(json!({ "url": format!("{}/reset-password/{token}", state.base_url(&headers)) })))
 }

@@ -658,7 +658,7 @@ impl Service {
         access: &Access,
         path: &NotePath,
     ) -> Result<Vec<FileMeta>> {
-        if !p.is_admin() {
+        if !self.admin_reads_all(p) {
             for (granted, _) in self.store.user_grants(&brain.id, &p.user_id)? {
                 if memex_core::path::is_prefix(path.as_str(), &granted)
                     && access.level(&granted) < Level::Editor

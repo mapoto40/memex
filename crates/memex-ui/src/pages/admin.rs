@@ -85,6 +85,9 @@ fn Members() -> impl IntoView {
     let state = app();
     let is_admin = state.me_untracked().map(|m| m.user.is_admin()).unwrap_or(false);
     let my_id = state.me_untracked().map(|m| m.user.id).unwrap_or_default();
+    // Where administrators do not open other people's brains, they do not
+    // open their accounts either.
+    let brains_private = state.me_untracked().map(|m| m.brains_private).unwrap_or(false);
     let users = RwSignal::new(None::<Vec<User>>);
     let reset_link = RwSignal::new(None::<(String, String)>);
     let deleting = RwSignal::new(None::<User>);
@@ -158,7 +161,7 @@ fn Members() -> impl IntoView {
                                 <tr>
                                     <th>{tr("ui-name")}</th>
                                     <th>{tr("ui-role")}</th>
-                                    {is_admin.then(|| view! { <th>{tr("ui-status")}</th><th class="hide-m">{tr("ui-member-since")}</th><th></th> })}
+                                    {is_admin.then(|| view! { <th>{tr("ui-status")}</th><th class="hide-m">{tr("ui-member-usage")}</th><th class="hide-m">{tr("ui-member-since")}</th><th></th> })}
                                 </tr>
                             </thead>
                             <tbody>
@@ -205,13 +208,21 @@ fn Members() -> impl IntoView {
                                                             view! { <span class="pill ok">{tr("ui-status-active")}</span> }.into_any()
                                                         }}
                                                     </td>
+                                                    <td class="hide-m muted" data-cell="usage">
+                                                        {move || ta("ui-member-usage-value", &[
+                                                            ("n", &user.get_value().brains.unwrap_or(0).to_string()),
+                                                            ("size", &paths::human_size(user.get_value().storage_bytes.unwrap_or(0))),
+                                                        ])}
+                                                    </td>
                                                     <td class="hide-m muted" title=timefmt::absolute(created, util::tz_offset())>
                                                         {move || relative_time(state.now.get().max(created), created)}
                                                     </td>
                                                     <td class="actions">
-                                                        <button class="btn small" type="button" data-action="reset-link" on:click=move |_| make_reset(user.get_value())>
-                                                            {tr("ui-member-reset-link")}
-                                                        </button>
+                                                        {(me || !brains_private).then(|| view! {
+                                                            <button class="btn small" type="button" data-action="reset-link" on:click=move |_| make_reset(user.get_value())>
+                                                                {tr("ui-member-reset-link")}
+                                                            </button>
+                                                        })}
                                                         {(!me).then(|| view! {
                                                             <button class="btn small" type="button" data-action="toggle-disabled"
                                                                 on:click=move |_| patch(user.get_value().id, json!({ "disabled": !disabled }))>
@@ -380,7 +391,7 @@ fn Invitations() -> impl IntoView {
                 let dirs: Vec<String> = tree
                     .entries
                     .into_iter()
-                    .filter(|e| e.is_dir && (is_admin || e.level >= Level::Owner))
+                    .filter(|e| e.is_dir && e.level >= Level::Owner)
                     .map(|e| e.path)
                     .collect();
                 folders.update(|f| {
@@ -624,6 +635,17 @@ fn Invitations() -> impl IntoView {
 
 // ----- brains ----------------------------------------------------------------------
 
+/// The address of a brain as someone reported it: the bare address, or a
+/// link to one of its pages (`https://host/b/<address>/Folder/note.md`).
+fn brain_address(typed: &str) -> String {
+    let typed = typed.trim();
+    let tail = match typed.split_once("/b/") {
+        Some((_, tail)) => tail,
+        None => typed,
+    };
+    tail.split(['/', '?', '#']).next().unwrap_or_default().trim().to_string()
+}
+
 #[component]
 fn BrainsAdmin() -> impl IntoView {
     let state = app();
@@ -632,6 +654,33 @@ fn BrainsAdmin() -> impl IntoView {
     let name = RwSignal::new(String::new());
     let typed = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
+    // An administrator who does not see other people's brains can still
+    // remove one, named by its address.
+    let removes_unseen = state.me_untracked().map(|m| m.user.is_admin() && m.brains_private).unwrap_or(false);
+    let address = RwSignal::new(String::new());
+    let removing = RwSignal::new(None::<String>);
+    let ask_remove = move |e: SubmitEvent| {
+        e.prevent_default();
+        let wanted = brain_address(&address.get_untracked());
+        if !wanted.is_empty() {
+            error.set(None);
+            removing.set(Some(wanted));
+        }
+    };
+    let remove = move |_| {
+        let Some(wanted) = removing.get_untracked() else { return };
+        spawn_local(async move {
+            match api::delete(&format!("/brains/{}", util::encode_query(&wanted))).await {
+                Ok(()) => {
+                    removing.set(None);
+                    address.set(String::new());
+                    state.success(tu("ui-brain-deleted"));
+                    state.load_brains().await;
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
+        });
+    };
 
     let rename = move |e: SubmitEvent| {
         e.prevent_default();
@@ -706,6 +755,31 @@ fn BrainsAdmin() -> impl IntoView {
                 </table>
             </div>
         </div>
+        {removes_unseen.then(|| view! {
+            <div class="panel" data-panel="remove-brain">
+                <h2>{tr("ui-admin-private-brains")}</h2>
+                <p class="muted">{tr("ui-admin-private-brains-hint")}</p>
+                <form class="form" data-form="remove-brain" on:submit=ask_remove>
+                    <Field label="ui-admin-remove-brain-address" value=address name="brain-address" />
+                    <p class="muted">{tr("ui-admin-remove-brain-hint")}</p>
+                    <div class="row">
+                        <button class="btn danger" type="submit" disabled=move || brain_address(&address.get()).is_empty()>
+                            {tr("ui-brain-delete")}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        })}
+        {move || removing.get().map(|wanted| view! {
+            <Dialog title=Signal::derive(|| t("ui-brain-delete")) on_close=move |_| removing.set(None)>
+                <p class="notice warn">{ta("ui-admin-remove-brain-confirm", &[("address", &wanted)])}</p>
+                <FormError error=error />
+                <div class="dialog-actions">
+                    <button class="btn" type="button" on:click=move |_| removing.set(None)>{tr("ui-cancel")}</button>
+                    <button class="btn danger" type="button" data-action="confirm-remove" on:click=remove>{tr("ui-brain-delete")}</button>
+                </div>
+            </Dialog>
+        })}
         <Show when=move || renaming.get().is_some()>
             <Dialog title=Signal::derive(|| t("ui-brain-rename")) on_close=move |_| renaming.set(None)>
                 <form class="form" on:submit=rename>
@@ -1354,6 +1428,7 @@ fn HostingSettings(
                             <option value="open" selected=s.registration == "open">{tr("ui-registration-open")}</option>
                         </select>
                         <span class="field-hint">{tr("ui-registration-hint")}</span>
+                        <span class="field-hint" data-hint="admins">{tr("ui-registration-admins-hint")}</span>
                     </label>
                     {(!s.email_channel).then(|| view! {
                         <p class="notice warn" data-note="needs-email">

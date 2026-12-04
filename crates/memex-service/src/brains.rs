@@ -2,6 +2,9 @@ use crate::{require_first_party, Event, Service};
 use memex_core::{new_id, now, slugify, Brain, Error, Grant, Level, Principal, Restriction, Result, Role};
 use serde::Serialize;
 
+/// Detail of the audit entry of a brain that left with its creator's account.
+pub const WITH_ACCOUNT: &str = "account deleted";
+
 /// A brain as seen by one principal.
 #[derive(Debug, Clone, Serialize)]
 pub struct BrainInfo {
@@ -131,13 +134,21 @@ impl Service {
 
     /// Deletes a brain. Its files and history are moved to `trash/` in the
     /// data directory rather than destroyed, so a mistake can be undone by
-    /// an administrator.
+    /// whoever operates the server.
+    ///
+    /// An administrator may delete any brain, including one they cannot
+    /// open: removing what should not be hosted does not take reading it.
     pub fn delete_brain(&self, p: &Principal, brain_id: &str) -> Result<()> {
         require_first_party(p)?;
-        let (brain, access) = self.open_brain(p, brain_id)?;
-        if access.level("") < Level::Owner {
-            return Err(Error::forbidden());
-        }
+        let brain = if p.is_admin() {
+            self.store.get_brain(brain_id)?.ok_or_else(|| Error::not_found("brain"))?
+        } else {
+            let (brain, access) = self.open_brain(p, brain_id)?;
+            if access.level("") < Level::Owner {
+                return Err(Error::forbidden());
+            }
+            brain
+        };
         self.trash(&brain)?;
         self.audit(p, "brain.deleted", &brain.slug, "");
         self.emit(Event::BrainsChanged);
@@ -170,10 +181,26 @@ impl Service {
     /// Returns the slugs of the brains that were removed.
     pub fn trash_brains_created_by(&self, p: &Principal) -> Result<Vec<String>> {
         require_first_party(p)?;
+        self.trash_brains_of(p, &p.user_id)
+    }
+
+    /// Moves every brain `user_id` created to the trash, on behalf of the
+    /// administrator `admin` who is deleting that account. Where
+    /// administrators do not open other people's brains, nobody could
+    /// reach them afterwards.
+    pub fn trash_brains_of_deleted_account(&self, admin: &Principal, user_id: &str) -> Result<Vec<String>> {
+        require_first_party(admin)?;
+        if !admin.is_admin() {
+            return Err(Error::forbidden());
+        }
+        self.trash_brains_of(admin, user_id)
+    }
+
+    fn trash_brains_of(&self, actor: &Principal, user_id: &str) -> Result<Vec<String>> {
         let mut slugs = Vec::new();
-        for (brain, _) in self.store.brains_created_by(&p.user_id)? {
+        for (brain, _) in self.store.brains_created_by(user_id)? {
             self.trash(&brain)?;
-            self.audit(p, "brain.deleted", &brain.slug, "account deleted");
+            self.audit(actor, "brain.deleted", &brain.slug, WITH_ACCOUNT);
             slugs.push(brain.slug);
         }
         if !slugs.is_empty() {

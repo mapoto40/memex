@@ -18,6 +18,7 @@ error-token-invalid = This link is no longer valid.
 error-setup-done = This instance is already set up.
 error-brain-creation-disabled = Creating brains is disabled on this instance.
 error-last-admin = The last administrator cannot be removed or demoted.
+error-reset-link-private = While sign-ups are open, an administrator cannot make a reset link for someone else: people reset their password by e-mail.
 error-not-markdown = This operation only works on Markdown notes.
 error-no-match = The text to replace was not found in the note.
 error-ambiguous-match = The text to replace appears more than once in the note.

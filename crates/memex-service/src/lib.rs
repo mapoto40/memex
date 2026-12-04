@@ -16,7 +16,7 @@ mod quota;
 pub mod retrieve;
 pub mod semantic;
 
-pub use brains::BrainInfo;
+pub use brains::{BrainInfo, WITH_ACCOUNT};
 pub use events::Event;
 pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
 pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};
@@ -33,6 +33,7 @@ use memex_store::{AuditEntry, Store};
 use memex_vault::Vault;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -63,6 +64,8 @@ pub struct Service {
     /// Paths that reconciliation leaves out of the index (see
     /// [`Service::set_ignore`]).
     ignore: std::sync::RwLock<Option<IgnoreRule>>,
+    /// See [`Service::scope_admins`].
+    admins_scoped: AtomicBool,
 }
 
 /// Decides whether a brain-relative path is left out of the index.
@@ -97,6 +100,7 @@ impl Service {
             links: retrieve::LinkCache::default(),
             write_locks: Mutex::default(),
             ignore: std::sync::RwLock::new(None),
+            admins_scoped: AtomicBool::new(false),
         })
     }
 
@@ -207,10 +211,31 @@ impl Service {
         self.links.forget(brain_id);
     }
 
+    /// True when being an administrator gives `p` every brain.
+    ///
+    /// That is the rule of an instance whose accounts come from
+    /// invitations. Where anyone can sign up (`registration` is `open`)
+    /// administrators run the instance without being given what people
+    /// keep on it: they hold the rights of their grants, like a member.
+    /// The setting is read at each call, so changing it applies at once.
+    pub fn admin_reads_all(&self, p: &Principal) -> bool {
+        p.is_admin() && !self.admins_scoped.load(Ordering::Relaxed) && !self.registration_open()
+    }
+
+    /// Makes the administrator role give no right on brains, whatever the
+    /// `registration` setting. The desktop app sets it: its local account
+    /// holds exactly the levels the server computed, folder by folder.
+    pub fn scope_admins(&self) {
+        self.admins_scoped.store(true, Ordering::Relaxed);
+    }
+
     /// The rights of `p` on `brain`.
     pub fn access(&self, p: &Principal, brain: &Brain) -> Result<Access> {
-        let grants = if p.is_admin() { Vec::new() } else { self.store.user_grants(&brain.id, &p.user_id)? };
-        Ok(Access::new(p, &brain.id, grants))
+        if self.admin_reads_all(p) {
+            return Ok(Access::new(p, &brain.id, Vec::new()));
+        }
+        let grants = self.store.user_grants(&brain.id, &p.user_id)?;
+        Ok(Access::new(p, &brain.id, grants).without_admin_rights())
     }
 
     /// Loads a brain the principal can see at least part of. A brain the
@@ -247,7 +272,7 @@ impl Service {
     /// then share it, and a few rules get stricter so that they learn
     /// nothing about each other.
     pub fn registration_open(&self) -> bool {
-        matches!(self.store.get_setting("registration"), Ok(Some(v)) if v == "open")
+        self.store.registration_open()
     }
 
     /// Reads a boolean instance setting.

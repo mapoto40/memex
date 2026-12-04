@@ -258,7 +258,9 @@ pub fn admin_update_user(
     Ok(target)
 }
 
-pub fn admin_delete_user(store: &Store, admin: &User, target_id: &str) -> Result<()> {
+/// The account an administrator asked to delete, if that is allowed: the
+/// last active administrator stays.
+pub fn check_admin_deletion(store: &Store, target_id: &str) -> Result<User> {
     let target = store.get_user(target_id)?.ok_or_else(|| Error::not_found("user"))?;
     if target.role == Role::Admin && !target.disabled && store.count_active_admins()? <= 1 {
         return Err(Error::conflict(
@@ -266,6 +268,11 @@ pub fn admin_delete_user(store: &Store, admin: &User, target_id: &str) -> Result
             "the last administrator cannot be removed or demoted",
         ));
     }
+    Ok(target)
+}
+
+pub fn admin_delete_user(store: &Store, admin: &User, target_id: &str) -> Result<()> {
+    let target = check_admin_deletion(store, target_id)?;
     store.revoke_invitations_by(&target.id)?;
     store.delete_user(&target.id)?;
     audit(store, admin, "user.deleted", &target.email);
@@ -429,6 +436,12 @@ pub fn confirm_email(store: &Store, token: &str) -> Result<User> {
     Ok(user)
 }
 
+/// Whether the role of `user` alone makes them owner of every folder: true
+/// for an administrator, except where anyone can sign up.
+fn owns_as_admin(store: &Store, user: &User) -> bool {
+    user.role == Role::Admin && !store.registration_open()
+}
+
 /// Turns the shares that waited for the address `user` just confirmed into
 /// grants. Like an invitation, a share is only as good as its author is
 /// now: it is dropped when they are gone, disabled, or no longer own the
@@ -436,7 +449,7 @@ pub fn confirm_email(store: &Store, token: &str) -> Result<User> {
 fn apply_pending_shares(store: &Store, user: &User) -> Result<()> {
     for share in store.take_pending_shares(&user.email)? {
         let Some(author) = store.get_user(&share.created_by)?.filter(|u| !u.disabled) else { continue };
-        let still_owner = author.role == Role::Admin || {
+        let still_owner = owns_as_admin(store, &author) || {
             let grants = store.user_grants(&share.brain_id, &author.id)?;
             memex_core::perm::resolve(grants.iter().map(|(p, l)| (p.as_str(), *l)), &share.path)
                 >= memex_core::Level::Owner
@@ -589,7 +602,7 @@ pub fn accept_invitation(
     for g in &inv.grants {
         // The brain may have been deleted since the invitation was created,
         // and the author may no longer own the folder.
-        let still_owner = creator.role == Role::Admin || {
+        let still_owner = owns_as_admin(store, &creator) || {
             let grants = store.user_grants(&g.brain_id, &creator.id)?;
             memex_core::perm::resolve(grants.iter().map(|(p, l)| (p.as_str(), *l)), &g.path)
                 >= memex_core::Level::Owner

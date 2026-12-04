@@ -59,9 +59,13 @@ Add an entry when a change settles a question a future reader would ask.
   never 403, across REST, MCP and sync, so folder names do not leak.
 - **A link to an unreadable note looks like a broken link**, so links cannot
   be used to probe which hidden notes exist.
-- **Instance admins can read every brain.** They administer the server and
-  could read the files on disk anyway; a "private from admins" mode would be
-  misleading without encryption.
+- **Instance admins can read every brain of a closed instance.** They
+  administer the server and could read the files on disk anyway. On an
+  instance anyone can join (`registration` is `open`) the role gives no
+  access to brains: the people who run a public instance should not come
+  across other people's notes while doing so. It is documented as an
+  application rule, not as protection against whoever controls the
+  machine ([hosting](hosting.md)).
 - **Members cannot create brains by default** (`allow_member_brains` is
   off); an admin enables it in the settings.
 - **OAuth clients are capped at `editor`.** A delegated client can never

@@ -1107,3 +1107,48 @@ fn conflict_copies_are_recognised_by_name() {
     std::fs::remove_file(e.local("a", &copy)).unwrap();
     assert!(a.notes(&a.local_status().unwrap().tree).is_empty());
 }
+
+/// Where anyone can sign up, sync gives an administrator what their
+/// grants give, and the scope fingerprint follows the setting so that a
+/// replica takes a fresh snapshot when it changes.
+#[test]
+fn an_administrator_of_an_open_instance_syncs_only_what_is_shared() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let owner = user(&e.svc, "owner", Role::Member);
+    let web = Principal { via: Via::Web, ..owner.clone() };
+    let theirs = e.svc.create_brain(&web, "Private").unwrap().id;
+    for path in ["Journal/secret.md", "Shared/plan.md"] {
+        e.svc.write(&web, &theirs, path, b"zebra".to_vec(), WriteMode::Overwrite).unwrap();
+    }
+    let closed = server::snapshot(&e.svc, &e.admin, &theirs).unwrap();
+    assert_eq!(closed.files.len(), 2);
+    assert_eq!(closed.access, vec![AccessEntry { path: String::new(), level: Level::Owner }]);
+
+    e.svc.store.set_setting("registration", "open").unwrap();
+    let hash = closed.files[0].hash.clone();
+    assert!(server::snapshot(&e.svc, &e.admin, &theirs).is_err());
+    assert!(server::changes(&e.svc, &e.admin, &theirs, 0, 100).is_err());
+    assert!(server::blob(&e.svc, &e.admin, &theirs, "Journal/secret.md", &hash).is_err());
+    let push = PushRequest { device_id: None, device_name: None, ops: Vec::new() };
+    assert!(server::push(&e.svc, &e.admin, &theirs, &push).is_err());
+
+    e.svc.share_by_email(&web, &theirs, "Shared", "admin@example.test", Level::Read).unwrap();
+    let open = server::snapshot(&e.svc, &e.admin, &theirs).unwrap();
+    assert_eq!(open.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["Shared/plan.md"]);
+    assert_eq!(
+        open.access,
+        vec![
+            AccessEntry { path: String::new(), level: Level::None },
+            AccessEntry { path: "Shared".into(), level: Level::Read },
+        ]
+    );
+    assert_ne!(open.scope, closed.scope);
+    // The page of changes carries the scope a replica compares.
+    assert_eq!(server::changes(&e.svc, &e.admin, &theirs, 0, 100).unwrap().scope, open.scope);
+
+    e.svc.store.set_setting("registration", "closed").unwrap();
+    let again = server::snapshot(&e.svc, &e.admin, &theirs).unwrap();
+    assert_eq!(again.files.len(), 2);
+    assert_ne!(again.scope, open.scope);
+}

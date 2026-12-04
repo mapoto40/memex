@@ -991,3 +991,116 @@ fn a_collaborator_uses_the_owner_s_quota() {
     );
     assert_eq!(e.svc.create_brain(&owner, "Second").unwrap_err().code, "error-quota-brains");
 }
+
+/// Where anyone can sign up, the administrator role opens no brain: an
+/// administrator holds what was shared with them, like a member. Closing
+/// registration gives the role its reach back, at once.
+#[test]
+fn an_administrator_of_an_open_instance_reads_only_their_brains() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let owner = user(&e.svc, "owner", Role::Member);
+    let theirs = e.svc.create_brain(&owner, "Private").unwrap();
+    e.svc
+        .write(&owner, &theirs.id, "Journal/secret.md", b"# Secret\n\nzebra".to_vec(), WriteMode::Overwrite)
+        .unwrap();
+    e.svc
+        .write(&owner, &theirs.id, "Shared/plan.md", b"# Plan\n\nzebra".to_vec(), WriteMode::Overwrite)
+        .unwrap();
+    put(&e, &e.admin, "mine.md", "# Mine");
+    let b = theirs.id.as_str();
+    let slugs = |p: &Principal| -> Vec<String> {
+        e.svc.list_brains(p).unwrap().into_iter().map(|i| i.brain.slug).collect()
+    };
+    let hidden = |err: memex_core::Error| assert_eq!(err.kind, memex_core::ErrorKind::NotFound, "{err:?}");
+
+    // Closed: the role opens everything.
+    assert_eq!(slugs(&e.admin).len(), 2);
+    assert!(e.svc.read(&e.admin, b, "Journal/secret.md").is_ok());
+
+    e.svc.store.set_setting("registration", "open").unwrap();
+    assert_eq!(slugs(&e.admin), vec![e.brain.slug.clone()]);
+    hidden(e.svc.open_brain(&e.admin, b).unwrap_err());
+    hidden(e.svc.open_brain(&e.admin, &theirs.slug).unwrap_err());
+    hidden(e.svc.tree(&e.admin, b).unwrap_err());
+    hidden(e.svc.read(&e.admin, b, "Journal/secret.md").unwrap_err());
+    hidden(e.svc.stat(&e.admin, b, "Journal/secret.md").unwrap_err());
+    hidden(e.svc.history(&e.admin, b, "Journal/secret.md", 10).unwrap_err());
+    hidden(e.svc.read_version(&e.admin, b, "Journal/secret.md", 1).unwrap_err());
+    hidden(e.svc.recent_changes(&e.admin, b, 10).unwrap_err());
+    hidden(e.svc.changes_since(&e.admin, b, 0, 100).unwrap_err());
+    hidden(e.svc.search(&e.admin, b, "zebra", 10).unwrap_err());
+    hidden(e.svc.search_with(&e.admin, b, "zebra", 10, None).unwrap_err());
+    hidden(e.svc.retrieve(&e.admin, b, "zebra", &RetrieveOptions::default()).unwrap_err());
+    hidden(e.svc.graph(&e.admin, b).unwrap_err());
+    hidden(e.svc.links(&e.admin, b, "Journal/secret.md").unwrap_err());
+    hidden(e.svc.export(&e.admin, b, Vec::new()).unwrap_err());
+    hidden(e.svc.list_grants(&e.admin, b).unwrap_err());
+    hidden(e.svc.list_pending_shares(&e.admin, b).unwrap_err());
+    hidden(e.svc.write(&e.admin, b, "x.md", b"x".to_vec(), WriteMode::Overwrite).unwrap_err());
+    hidden(e.svc.mkdir(&e.admin, b, "Dir").unwrap_err());
+    hidden(e.svc.delete(&e.admin, b, "Journal", None).unwrap_err());
+    hidden(e.svc.rename(&e.admin, b, "Journal", "Diary").unwrap_err());
+    hidden(e.svc.rename_brain(&e.admin, b, "Seen").unwrap_err());
+    hidden(e.svc.set_grant(&e.admin, b, "", &e.admin.user_id, Level::Owner).unwrap_err());
+    hidden(e.svc.share_by_email(&e.admin, b, "", "admin@example.test", Level::Editor).unwrap_err());
+    // An AI client acting for the administrator is held to the same.
+    let client = delegate(&e.admin, &theirs, "", Level::Editor);
+    assert_eq!(slugs(&client), Vec::<String>::new());
+    hidden(e.svc.read(&client, b, "Journal/secret.md").unwrap_err());
+    // Their own brain is untouched.
+    assert_eq!(paths(&e, &e.admin), vec!["mine.md"]);
+
+    // Shared with them, a folder is theirs to read, and nothing else is.
+    e.svc.share_by_email(&owner, b, "Shared", "admin@example.test", Level::Read).unwrap();
+    assert_eq!(slugs(&e.admin).len(), 2);
+    let seen: Vec<String> = e.svc.tree(&e.admin, b).unwrap().into_iter().map(|t| t.path).collect();
+    assert_eq!(seen, vec!["Shared", "Shared/plan.md"]);
+    hidden(e.svc.read(&e.admin, b, "Journal/secret.md").unwrap_err());
+    let hits = e.svc.search(&e.admin, b, "zebra", 10).unwrap();
+    assert_eq!(hits.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), vec!["Shared/plan.md"]);
+    assert_eq!(
+        e.svc.write(&e.admin, b, "Shared/plan.md", b"x".to_vec(), WriteMode::Overwrite).unwrap_err().kind,
+        memex_core::ErrorKind::Forbidden
+    );
+    // A folder holding something they cannot write is not theirs to delete.
+    assert!(e.svc.delete(&e.admin, b, "Shared", None).is_err());
+
+    // Closed again: unchanged from before, with no migration.
+    e.svc.store.set_setting("registration", "closed").unwrap();
+    assert_eq!(slugs(&e.admin).len(), 2);
+    assert!(e.svc.read(&e.admin, b, "Journal/secret.md").is_ok());
+    assert_eq!(e.svc.open_brain(&e.admin, b).unwrap().1.level(""), Level::Owner);
+}
+
+/// Handling abuse does not take reading: an administrator of an open
+/// instance deletes a brain, or an account with its brains, unseen.
+#[test]
+fn an_administrator_removes_what_they_cannot_open() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    e.svc.store.set_setting("registration", "open").unwrap();
+    let owner = user(&e.svc, "owner", Role::Member);
+    let first = e.svc.create_brain(&owner, "First").unwrap();
+    let second = e.svc.create_brain(&owner, "Second").unwrap();
+    e.svc.write(&owner, &first.id, "a.md", b"a".to_vec(), WriteMode::Overwrite).unwrap();
+
+    assert!(e.svc.open_brain(&e.admin, &first.id).is_err());
+    // Not through an AI client, and not by a member who is not the owner.
+    assert!(e.svc.delete_brain(&delegate(&e.admin, &first, "", Level::Editor), &first.id).is_err());
+    let other = user(&e.svc, "other", Role::Member);
+    assert_eq!(e.svc.delete_brain(&other, &first.id).unwrap_err().kind, memex_core::ErrorKind::NotFound);
+    e.svc.delete_brain(&e.admin, &first.slug).unwrap();
+    assert!(e.svc.store.get_brain(&first.id).unwrap().is_none());
+    assert_eq!(
+        e.svc.delete_brain(&e.admin, "no-such-brain").unwrap_err().kind,
+        memex_core::ErrorKind::NotFound
+    );
+
+    assert!(e.svc.trash_brains_of_deleted_account(&other, &owner.user_id).is_err());
+    assert_eq!(e.svc.trash_brains_of_deleted_account(&e.admin, &owner.user_id).unwrap(), vec![second.slug]);
+    assert!(e.svc.store.get_brain(&second.id).unwrap().is_none());
+    // The files are in the trash, not destroyed.
+    let trashed = std::fs::read_dir(e.svc.data_dir().join("trash")).unwrap().count();
+    assert_eq!(trashed, 2);
+}

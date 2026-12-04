@@ -48,8 +48,19 @@ touching anything.
   on the longest matching folder wins, so a deeper grant can widen, narrow or
   remove (`none`) what is inherited.
 - Levels: `read`, `editor` (write), `owner` (manage rights, delete the brain).
-- Roles are instance-wide: `admin` (manages the instance and can read every
-  brain), `member`, `guest` (never creates brains or invitations).
+- Roles are instance-wide: `admin` (manages the instance), `member`,
+  `guest` (never creates brains or invitations).
+- On an instance whose accounts come from invitations (`registration` is
+  `closed`), an administrator can read every brain. While `registration`
+  is `open`, the role gives no right on brains: the same function resolves
+  an administrator's level from their grants alone, so another person's
+  brain is *not found* for them through every interface, and for an AI
+  client acting for them. They can still delete a brain or an account
+  without opening it; audit entries about other people's brains are shown
+  to them without the brain, the folder or the person; they cannot make a
+  password-reset link for another account. The setting is read at each
+  request: changing it applies at once, in both directions
+  ([hosting](hosting.md)).
 - A path the caller cannot read is reported as *not found*, never as
   *forbidden*. Search results, the link graph, backlinks, change feeds,
   history and real-time events are filtered the same way, so the name of a
@@ -157,7 +168,12 @@ team webhook.
 - **No encryption at rest and no end-to-end encryption.** The server
   administrator (and anyone with access to the disk or backups) can read
   every note. Protect the machine and the backups accordingly.
-- **Instance admins can read every brain.**
+- **Instance admins can read every brain** of a closed instance. On an
+  open instance the application refuses them other people's brains, but
+  that is an access rule, not encryption: anyone with access to the disk,
+  the database or a backup reads everything, and an administrator can
+  close registration to get the access back (the change is in the audit
+  log).
 - No two-factor authentication yet.
 - **The owner of a folder can tell whether an address has an account**
   after sharing with it on an open instance: their own list then shows a
@@ -168,13 +184,17 @@ team webhook.
   past.
 - Rate limits are per process and in memory: a restart resets them.
 - **The owner of a sub-folder can deny it to the brain owner.** The deepest
-  grant wins for everyone; only an instance admin is exempt.
+  grant wins for everyone; only an instance admin is exempt, and only on a
+  closed instance.
 - **Sequence numbers reveal the volume of hidden activity.** Change feeds
   are filtered by rights, but the gaps in `seq` show that something changed
   elsewhere in the brain.
 - **Moving a folder out from under a denied ancestor declassifies it.**
   Rights follow paths, so the moved folder inherits from its new parent.
   Only someone who can write both locations can do this.
+- **An administrator of an open instance can tell whether a brain address
+  exists** by asking to delete it, and learns the number and total size of
+  the brains of each account.
 - **The installed binary is owned by the service user**, which is what makes
   self-update possible. [install.md](install.md) describes the trade-off and
   how to use a root-owned binary instead.

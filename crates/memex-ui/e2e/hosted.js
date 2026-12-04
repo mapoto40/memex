@@ -348,6 +348,55 @@ const T = {
     pages.splice(pages.indexOf(small), 1);
   });
 
+  await test('administrators: other people\'s brains are neither listed nor opened; one is removed by its address', async () => {
+    // Zoé gets room for a second brain, the one to remove.
+    await A.patch('/admin/settings', { max_brains_per_member: 2 });
+    const spam = (await zoe.api.post('/brains', { name: 'Spam' })).brain.slug;
+    await zoe.api.write(spam, 'ad.md', 'buy now');
+    await A.post('/brains', { name: 'Operations' });
+
+    assert((await A.get('/me')).brains_private === true, 'the app is told the role opens no brain');
+    const listed = (await A.get('/brains')).brains.map((b) => b.slug);
+    assert(listed.length === 1 && listed[0] === 'operations', 'only their own brain: ' + listed);
+    for (const path of ['', '/tree', '/files/notes/big.md', '/search?q=small', '/graph', '/export']) {
+      assert((await A.raw(`/brains/${slug}${path}`)).status() === 404, `not found for the administrator: ${path}`);
+      assert((await zoe.api.raw(`/brains/${slug}${path}`)).status() === 200, `found for its owner: ${path}`);
+    }
+    assert((await A.raw(`/sync/${slug}/snapshot`)).status() === 404, 'nor through sync');
+
+    await admin.goto(`${BASE}/admin/brains`);
+    await admin.locator('[data-table=brains] tr[data-brain=operations]').waitFor();
+    assert((await admin.locator('[data-table=brains] tbody tr').count()) === 1, 'the list holds their own brain');
+    assert(!(await admin.content()).includes(slug), 'the page does not name the other brains');
+    await shot(admin, 'admin-brains-open-instance');
+
+    // Accounts with their usage in numbers; no reset link into them.
+    await admin.goto(`${BASE}/admin/members`);
+    const row = admin.locator(`[data-table=members] tr[data-email="${ZOE}"]`);
+    await row.locator('[data-cell=usage]', { hasText: '2 brains' }).waitFor();
+    assert((await row.locator('[data-action=reset-link]').count()) === 0, 'no reset link for someone else');
+    assert((await admin.locator(`tr[data-email="${EMAIL}"] [data-action=reset-link]`).count()) === 1, 'one for themself');
+
+    // The audit log tells that brains were made and shared, not which.
+    await admin.goto(`${BASE}/admin/audit`);
+    await admin.locator('[data-table=audit] tbody tr').first().waitFor();
+    const log = await admin.locator('[data-table=audit]').innerText();
+    assert(log.includes('brain.created') && log.includes('operations'), 'their own entries are whole');
+    assert(!log.includes(slug) && !log.includes(spam) && !log.includes('→'), 'the others say neither where nor to whom');
+
+    // Removing what must not be hosted, from a link someone reported.
+    await admin.goto(`${BASE}/admin/brains`);
+    const form = admin.locator('[data-form=remove-brain]');
+    await form.locator('input[name=brain-address]').fill(`${BASE}/b/${spam}/ad.md`);
+    await form.locator('button[type=submit]').click();
+    await admin.locator('.dialog .notice', { hasText: spam }).waitFor();
+    await admin.locator('[data-action=confirm-remove]').click();
+    await admin.locator('.dialog').waitFor({ state: 'detached' });
+    await eventually(async () => !(await zoe.api.get('/brains')).brains.some((b) => b.slug === spam), 'the brain is gone for its owner');
+    assert((await zoe.api.get('/brains')).brains.some((b) => b.slug === slug), 'the other one is untouched');
+    assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
+  });
+
   await test('leaving: the dialog names the brains that go, and the account is deleted with them', async () => {
     const page = zoe.page;
     await page.goto(`${BASE}/settings/profile`);

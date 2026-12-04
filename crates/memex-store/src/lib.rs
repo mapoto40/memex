@@ -168,6 +168,12 @@ impl Store {
         Ok(())
     }
 
+    /// True when the `registration` setting is `open`: anyone may create an
+    /// account, and the people on the instance are strangers to each other.
+    pub fn registration_open(&self) -> bool {
+        matches!(self.get_setting("registration"), Ok(Some(v)) if v == "open")
+    }
+
     pub fn all_settings(&self) -> Result<Vec<(String, String)>> {
         let conn = self.conn();
         let mut st = conn.prepare("SELECT key, value FROM settings ORDER BY key").map_err(db_err)?;

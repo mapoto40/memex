@@ -99,6 +99,7 @@ function suite(label, base) {
       raw: async (p) => ctx.request.get(root + '/api/v1' + p),
       post: async (p, data) => check(await ctx.request.post(root + '/api/v1' + p, { data, headers })),
       put: async (p, data) => check(await ctx.request.put(root + '/api/v1' + p, { data, headers })),
+      patch: async (p, data) => check(await ctx.request.patch(root + '/api/v1' + p, { data, headers })),
       del: async (p) => check(await ctx.request.delete(root + '/api/v1' + p, { headers })),
       write: async (slug, file, body, query = '') =>
         check(await ctx.request.put(`${root}/api/v1/brains/${slug}/files/${enc(file)}${query}`, {

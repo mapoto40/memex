@@ -17,8 +17,11 @@ fn scope(svc: &Service, p: &Principal, brain_id: &str) -> Result<String> {
         .map(|r| (r.path.clone(), r.level.as_str()))
         .collect();
     let grants: Vec<(String, &str)> = grants.iter().map(|(path, l)| (path.clone(), l.as_str())).collect();
+    // An administrator whose role opens nothing here (open registration)
+    // has another scope than one who reads everything.
+    let role = if p.is_admin() && !svc.admin_reads_all(p) { "admin-scoped" } else { p.role.as_str() };
     let material = serde_json::json!({
-        "role": p.role.as_str(),
+        "role": role,
         "grants": grants,
         "caps": if p.restrictions.is_some() { Some(caps) } else { None },
         "write": p.can_write,
@@ -37,7 +40,7 @@ fn access_entries(
     access: &memex_core::perm::Access,
 ) -> Result<Vec<AccessEntry>> {
     let mut paths = std::collections::BTreeSet::from([String::new()]);
-    if !p.is_admin() {
+    if !svc.admin_reads_all(p) {
         paths.extend(svc.store.user_grants(brain_id, &p.user_id)?.into_iter().map(|(path, _)| path));
     }
     paths.extend(p.restrictions.iter().flatten().filter(|r| r.brain_id == brain_id).map(|r| r.path.clone()));

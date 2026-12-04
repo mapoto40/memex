@@ -18,6 +18,7 @@ error-token-invalid = Ce lien n'est plus valide.
 error-setup-done = Cette instance est déjà configurée.
 error-brain-creation-disabled = La création de brains est désactivée sur cette instance.
 error-last-admin = Le dernier administrateur ne peut pas être supprimé ni rétrogradé.
+error-reset-link-private = Tant que les inscriptions sont ouvertes, un administrateur ne peut pas créer de lien de réinitialisation pour quelqu’un d’autre : chacun réinitialise son mot de passe par e-mail.
 error-not-markdown = Cette opération ne fonctionne que sur les notes Markdown.
 error-no-match = Le texte à remplacer est introuvable dans la note.
 error-ambiguous-match = Le texte à remplacer apparaît plusieurs fois dans la note.

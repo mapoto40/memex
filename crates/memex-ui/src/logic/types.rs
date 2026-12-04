@@ -101,6 +101,11 @@ pub struct User {
     /// Administrators only: `false` until the address was confirmed.
     #[serde(default)]
     pub verified: Option<bool>,
+    /// Administrators only: brains the account created, and their size.
+    #[serde(default)]
+    pub brains: Option<i64>,
+    #[serde(default)]
+    pub storage_bytes: Option<i64>,
 }
 
 impl User {
@@ -127,6 +132,10 @@ pub struct Me {
     /// A new address that still waits for its confirmation link.
     #[serde(default)]
     pub pending_email: Option<String>,
+    /// Anyone can sign up here, so the administrator role opens no brain:
+    /// an administrator sees theirs and those shared with them.
+    #[serde(default)]
+    pub brains_private: bool,
 }
 
 /// Answer to a profile change.

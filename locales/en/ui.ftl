@@ -389,7 +389,7 @@ ui-update-restarting = The server is restarting. This page reloads by itself whe
 ui-update-timeout = The server did not come back in time. Check its logs.
 ui-update-manual-hint = This installation cannot update itself (it was not installed by the installer, or its location is read-only). Update it the way you installed it.
 ui-admin-audit = Audit log
-ui-audit-hint = Who did what on this instance: sign-ins, sharing, administration.
+ui-audit-hint = Who did what on this instance: sign-ins, sharing, administration. While sign-ups are open, entries about other people's brains show that something happened, without the brain, the folder or the person.
 ui-audit-none = Nothing recorded yet.
 ui-audit-when = When
 ui-audit-who = Who
@@ -498,7 +498,7 @@ ui-connect-steps = Steps
 ui-connect-welcome = Welcome to Memex
 ui-connect-welcome-hint = This app keeps a copy of your notes on this device and keeps it in sync with your Memex server. A few questions and you are set.
 ui-connect-start = Get started
-ui-connect-server-title = Where is your Memex server?
+ui-connect-server-title = Which server do you use?
 ui-connect-server-hint = Its address, as you type it in a browser. You can also paste an invitation link.
 ui-connect-server = Server address
 ui-connect-server-invalid = This does not look like a server address.
@@ -657,3 +657,25 @@ ui-share-pending-hint = These addresses have not created or confirmed their acco
 ui-help-feedback = Help & feedback
 ui-report-bug = Report a bug
 ui-suggest-idea = Suggest an idea
+
+ui-member-usage = Usage
+ui-member-usage-value = { $n ->
+        [one] { $n } brain · { $size }
+       *[other] { $n } brains · { $size }
+    }
+ui-admin-private-brains = Brains of other people
+ui-admin-private-brains-hint = Anyone can sign up on this instance, so being an administrator does not open other people's brains: you see yours and those shared with you. This is a rule of the application; whoever controls the server can still read the files on its disk.
+ui-admin-remove-brain-address = Address of the brain, or a link to it
+ui-admin-remove-brain-hint = To remove content that must not be hosted here, you can delete a brain without opening it. Its files go to the trash folder of the server.
+ui-admin-remove-brain-confirm = The brain “{ $address }” and its files will be deleted for everyone. This cannot be undone from here.
+ui-registration-admins-hint = While sign-ups are open, administrators do not see other people's brains, and closing them gives that access back at once. The change is written to the audit log.
+
+ui-connect-mode-hint = Memex keeps your notes on a server, with a copy on this device that stays readable offline.
+ui-connect-mode-hosted = Hosted by OpenMemex
+ui-connect-mode-hosted-hint = The official instance ({ $host }). Nothing to install or to type: sign in, or create an account.
+ui-connect-mode-self = Self-hosted
+ui-connect-mode-self-hint = Your own Memex server, or your team's. You give its address.
+ui-connect-hosted-signup-hint = No account yet? Create one in your browser, confirm your e-mail address, then sign in here.
+ui-connect-hosted-signup = Create an account on { $host }
+ui-connect-hosted-unreachable = { $host } cannot be reached right now. Check your connection, or try again later.
+ui-device-change-server-hint = To use another server (the instance hosted by OpenMemex, or your own), disconnect first: the app then asks which server to use.

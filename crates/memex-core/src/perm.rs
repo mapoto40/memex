@@ -199,6 +199,14 @@ impl Access {
         Access { admin: principal.is_admin(), grants, cap, can_write: principal.can_write }
     }
 
+    /// The same rights without what the administrator role adds: only the
+    /// grants count. Used where administrators run an instance without
+    /// being given its contents (open registration).
+    pub fn without_admin_rights(mut self) -> Self {
+        self.admin = false;
+        self
+    }
+
     /// Level the *user* holds, ignoring any delegated cap.
     pub fn user_level(&self, path: &str) -> Level {
         if self.admin {
@@ -307,6 +315,19 @@ mod tests {
         let a = Access::new(&principal(Role::Admin, None), "b", vec![]);
         assert_eq!(a.level("anything"), Level::Owner);
         assert_eq!(a.readable_roots(), vec![String::new()]);
+    }
+
+    #[test]
+    fn admin_without_admin_rights_is_a_member() {
+        let admin = principal(Role::Admin, None);
+        let a = Access::new(&admin, "b", vec![]).without_admin_rights();
+        assert_eq!(a.level("anything"), Level::None);
+        assert!(!a.any());
+        assert!(!a.can_see_dir(""));
+        let a = Access::new(&admin, "b", vec![("Shared".into(), Level::Read)]).without_admin_rights();
+        assert_eq!(a.level("Shared/x.md"), Level::Read);
+        assert_eq!(a.level("x.md"), Level::None);
+        assert_eq!(a.readable_roots(), vec!["Shared".to_string()]);
     }
 
     #[test]

@@ -113,6 +113,7 @@ While `registration` is `open`:
   one, with the same answer whether or not the address is taken.
 - **The address of a brain cannot be guessed.** A member's brain gets a
   random suffix (`notes-3fa9c1`), so a name already in use says nothing.
+- **Administrators do not see other people's brains** (next section).
 - What was already true still is: a path one cannot read is *not found*,
   the audit log and the administration pages are for administrators, and
   real-time events only carry what their recipient may see.
@@ -132,6 +133,57 @@ not confirmed their address.
 
 A closed instance works as before: members see the list of members and
 pick people from it.
+
+## Administrators on an open instance
+
+While `registration` is `open`, the administrator role gives no access to
+what people keep on the instance. An administrator sees and opens the
+brains they created and those shared with them, exactly like a member:
+another person's brain is *not found* for them in the app, the API,
+search, the tree, the graph, the history, exports, sync, real-time events
+and through an AI client connected with their account.
+
+This is a rule of the application, not encryption. Whoever controls the
+machine, or holds a backup, can still read the files (see *What the
+operator can read*). It keeps the people who administer an instance from
+reading notes in the course of that work; it does not protect against the
+operator.
+
+What administrators keep:
+
+- accounts: the list, roles, disabling, deleting, and for each account the
+  number of brains it created and their total size, in numbers only;
+- settings, limits, notification channels, semantic search, updates,
+  backups;
+- **deleting a brain they cannot open**, to remove content that must not
+  be hosted: *Administration → Brains*, with the address of the brain or a
+  link to it (`DELETE /api/v1/brains/{address}`). The brain goes to the
+  trash of the instance; nothing of it is shown;
+- **deleting an account**: the brains it created go to the trash with it,
+  as when someone deletes their own account. (On a closed instance they
+  stay, and the administrators see them.)
+
+What changes for them:
+
+- **Audit log.** Entries about brains, grants and shares made by other
+  people show the action, who did it and when, without the brain, the
+  folder or the person it was shared with. An administrator still reads
+  their own entries in full.
+- **Invitations** made by other people are listed without the folders
+  they open.
+- **Reset links.** An administrator cannot make a password-reset link for
+  another account: it would open that account. People reset their
+  password by e-mail, which open registration requires. `memex reset` on
+  the server still works; it needs the machine.
+- **Nothing is restored from the app.** The trash is a folder on the
+  server, as before; taking a brain back out of it is done on the machine.
+
+The rule follows the setting, both ways and at once, with no migration:
+closing registration gives administrators every brain again, opening it
+takes that away. An administrator can therefore get access back by
+closing sign-ups; that change is written to the audit log
+(`settings.updated`, `registration=closed`). A consent given to an AI
+client follows the same rule at each request.
 
 ## Sharing with teammates
 
@@ -163,6 +215,9 @@ On their account page, a person can:
   in other people's brains stays there. The last administrator cannot
   delete their own account.
 
+An account deleted by an administrator while sign-ups are open leaves the
+same way: its brains go to the trash.
+
 The trash is `trash/` in the data directory. It is never emptied by Memex:
 do it on a schedule that matches what you promise your users, for example
 
@@ -178,7 +233,10 @@ model.
 - Notes are stored as plain files. There is no encryption at rest and no
   end-to-end encryption: whoever administers the server, or holds a
   backup, can read everything.
-- Administrator accounts can open every brain in the app.
+- On a closed instance, administrator accounts can open every brain in
+  the app. While sign-ups are open they cannot (see *Administrators on an
+  open instance*); that limits the app, not the two points above and
+  below.
 - The database holds names, e-mail addresses, password hashes (Argon2id),
   rights, and the audit log (who did what, when, without note content).
 - The server log holds addresses of clients and errors, not note content.

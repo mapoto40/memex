@@ -386,7 +386,7 @@ ui-update-restarting = Le serveur redémarre. Cette page se recharge toute seule
 ui-update-timeout = Le serveur n’est pas revenu à temps. Regarde ses journaux.
 ui-update-manual-hint = Cette installation ne peut pas se mettre à jour seule (elle n’a pas été installée par l’installeur, ou son emplacement est en lecture seule). Mets-la à jour comme tu l’as installée.
 ui-admin-audit = Journal d’audit
-ui-audit-hint = Qui a fait quoi sur cette instance : connexions, partages, administration.
+ui-audit-hint = Qui a fait quoi sur cette instance : connexions, partages, administration. Tant que les inscriptions sont ouvertes, les entrées sur les brains des autres indiquent qu’il s’est passé quelque chose, sans le brain, le dossier ni la personne.
 ui-audit-none = Rien d’enregistré pour l’instant.
 ui-audit-when = Quand
 ui-audit-who = Qui
@@ -495,7 +495,7 @@ ui-connect-steps = Étapes
 ui-connect-welcome = Bienvenue dans Memex
 ui-connect-welcome-hint = Cette application garde une copie de tes notes sur cet appareil et la synchronise avec ton serveur Memex. Quelques questions et c’est prêt.
 ui-connect-start = Commencer
-ui-connect-server-title = Où se trouve ton serveur Memex ?
+ui-connect-server-title = Quel serveur utilises-tu ?
 ui-connect-server-hint = Son adresse, comme tu la tapes dans un navigateur. Tu peux aussi coller un lien d’invitation.
 ui-connect-server = Adresse du serveur
 ui-connect-server-invalid = Cela ne ressemble pas à une adresse de serveur.
@@ -654,3 +654,25 @@ ui-share-pending-hint = Ces adresses n’ont pas encore créé ou confirmé leur
 ui-help-feedback = Aide et retours
 ui-report-bug = Signaler un bug
 ui-suggest-idea = Proposer une idée
+
+ui-member-usage = Utilisation
+ui-member-usage-value = { $n ->
+        [one] { $n } brain · { $size }
+       *[other] { $n } brains · { $size }
+    }
+ui-admin-private-brains = Brains des autres personnes
+ui-admin-private-brains-hint = Tout le monde peut s’inscrire sur cette instance : être administrateur n’ouvre donc pas les brains des autres. Tu vois les tiens et ceux partagés avec toi. C’est une règle de l’application ; la personne qui contrôle le serveur peut toujours lire les fichiers sur son disque.
+ui-admin-remove-brain-address = Adresse du brain, ou un lien vers lui
+ui-admin-remove-brain-hint = Pour retirer un contenu qui ne doit pas être hébergé ici, tu peux supprimer un brain sans l’ouvrir. Ses fichiers vont dans le dossier corbeille du serveur.
+ui-admin-remove-brain-confirm = Le brain « { $address } » et ses fichiers seront supprimés pour tout le monde. Impossible d’annuler depuis ici.
+ui-registration-admins-hint = Tant que les inscriptions sont ouvertes, les administrateurs ne voient pas les brains des autres ; les fermer leur rend cet accès aussitôt. Le changement est inscrit au journal d’audit.
+
+ui-connect-mode-hint = Memex garde tes notes sur un serveur, avec une copie sur cet appareil qui reste lisible hors ligne.
+ui-connect-mode-hosted = Hébergé par OpenMemex
+ui-connect-mode-hosted-hint = L’instance officielle ({ $host }). Rien à installer ni à saisir : connecte-toi, ou crée un compte.
+ui-connect-mode-self = Auto-hébergé
+ui-connect-mode-self-hint = Ton propre serveur Memex, ou celui de ton équipe. Tu donnes son adresse.
+ui-connect-hosted-signup-hint = Pas encore de compte ? Crée-le dans ton navigateur, confirme ton adresse e-mail, puis connecte-toi ici.
+ui-connect-hosted-signup = Créer un compte sur { $host }
+ui-connect-hosted-unreachable = { $host } est injoignable pour le moment. Vérifie ta connexion, ou réessaie plus tard.
+ui-device-change-server-hint = Pour utiliser un autre serveur (l’instance hébergée par OpenMemex, ou le tien), déconnecte d’abord cet appareil : l’application demande ensuite quel serveur utiliser.

@@ -672,7 +672,11 @@ async fn leaving_takes_an_archive_and_trashes_the_brains() {
         files(export(&yan).await.bytes().await.unwrap().to_vec()),
         vec![("shared/readme.md".into(), "hello".into())]
     );
-    assert_eq!(export(&admin).await.status(), StatusCode::OK, "the operator can read every brain");
+    assert_eq!(
+        export(&admin).await.status(),
+        StatusCode::NOT_FOUND,
+        "where anyone can sign up, an administrator does not open other people's brains"
+    );
     assert_eq!(export(&client()).await.status(), StatusCode::UNAUTHORIZED);
 
     // Leaving: the password, then the brains they created go to the trash
@@ -728,4 +732,332 @@ async fn quotas_hold_for_an_ai_client() {
     let v = write("b.md", 400 * 1024).await;
     assert_eq!(v["result"]["isError"], true, "{v}");
     assert_eq!(tree_paths(&s, &zoe, &research).await, vec!["a.md"]);
+}
+
+/// What `c` gets for a GET on a path of the API.
+async fn status_of(s: &Server, c: &Client, path: &str) -> StatusCode {
+    c.get(s.api(path)).send().await.unwrap().status()
+}
+
+/// On an instance anyone can join, an administrator runs the instance
+/// without reading it: another person's brain is not found, whatever the
+/// door, until that person shares it. Closing registration restores the
+/// role's reach.
+#[tokio::test]
+async fn an_administrator_of_an_open_instance_does_not_see_other_brains() {
+    let (s, admin, mailbox) = open_instance().await;
+    let lin = join(&s, &mailbox, "lin@example.test").await;
+    let b = s.brain(&lin, "Journal").await;
+    let put = s.put(&lin, &b, "Private/secret.md", "# Secret\n\nzebra [[plan]]").await;
+    let hash = put["meta"]["hash"].as_str().unwrap().to_string();
+    s.put(&lin, &b, "Shared/plan.md", "# Plan\n\nzebra").await;
+    let own = s.brain(&admin, "Operations").await;
+
+    let me: Value = admin.get(s.api("/me")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me["brains_private"], true);
+    assert_eq!(brain_names(&s, &admin).await, vec!["Operations"]);
+    let slug = {
+        let v: Value = lin.get(s.api(&format!("/brains/{b}"))).send().await.unwrap().json().await.unwrap();
+        v["brain"]["slug"].as_str().unwrap().to_string()
+    };
+    // Every way of reading: the owner gets it, the administrator gets
+    // "not found", by id and by address alike.
+    let reads = [
+        String::new(),
+        "/tree".into(),
+        "/files/Private/secret.md".into(),
+        "/files/Private/secret.md?seq=1".into(),
+        "/history/Private/secret.md".into(),
+        "/links/Private/secret.md".into(),
+        "/search?q=zebra".into(),
+        "/graph".into(),
+        "/changes".into(),
+        "/grants".into(),
+        "/shares".into(),
+        "/export".into(),
+    ];
+    for path in &reads {
+        assert_eq!(status_of(&s, &lin, &format!("/brains/{b}{path}")).await, StatusCode::OK, "{path}");
+        for name in [&b, &slug] {
+            let res = admin.get(s.api(&format!("/brains/{name}{path}"))).send().await.unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(code_of(res).await, "error-not-found", "{path}");
+        }
+    }
+    let sync = [
+        "/snapshot".to_string(),
+        "/changes?since=0".into(),
+        format!("/blob?path=Private/secret.md&hash={hash}"),
+    ];
+    for path in &sync {
+        assert_eq!(status_of(&s, &lin, &format!("/sync/{b}{path}")).await, StatusCode::OK, "{path}");
+        assert_eq!(status_of(&s, &admin, &format!("/sync/{b}{path}")).await, StatusCode::NOT_FOUND, "{path}");
+    }
+    // Writing, in every form.
+    let brain_url = s.api(&format!("/brains/{b}"));
+    let attempts = [
+        admin.put(format!("{brain_url}/files/Private/secret.md")).body("mine now"),
+        admin.put(format!("{brain_url}/files/new.md")).body("new"),
+        admin.delete(format!("{brain_url}/files/Private/secret.md")),
+        admin.post(format!("{brain_url}/move")).json(&json!({"from": "Private", "to": "Public"})),
+        admin.post(format!("{brain_url}/folders")).json(&json!({"path": "Dir"})),
+        admin.patch(brain_url.clone()).json(&json!({"name": "Seen"})),
+        admin.put(format!("{brain_url}/grants")).json(&json!({
+            "path": "", "email": "admin@example.test", "level": "editor",
+        })),
+        admin.post(s.api(&format!("/sync/{b}/push"))).json(&json!({"ops": []})),
+    ];
+    for attempt in attempts {
+        let res = attempt.send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{}", res.url());
+    }
+    let text =
+        lin.get(format!("{brain_url}/files/Private/secret.md")).send().await.unwrap().text().await.unwrap();
+    assert!(text.starts_with("# Secret"));
+    // No invitation into a folder they do not own.
+    let res = admin
+        .post(s.api("/invitations"))
+        .json(&json!({"role": "guest", "grants": [{"brain_id": b, "path": "", "level": "read"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // The consent screen offers an AI client the administrator's own
+    // brains only, and a consent naming another brain keeps nothing of it.
+    let reg: Value = Client::new()
+        .post(format!("{}/oauth/register", s.url))
+        .json(&json!({"client_name": "Claude", "redirect_uris": ["http://127.0.0.1:7777/callback"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let query = [
+        ("response_type", "code"),
+        ("client_id", reg["client_id"].as_str().unwrap()),
+        ("redirect_uri", "http://127.0.0.1:7777/callback"),
+        ("code_challenge", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"),
+        ("code_challenge_method", "S256"),
+    ];
+    let v: Value =
+        admin.get(s.api("/oauth/consent")).query(&query).send().await.unwrap().json().await.unwrap();
+    let offered: Vec<&str> =
+        v["brains"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(offered, vec!["Operations"]);
+    let rpc =
+        |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let mcp = |token: String, name: &'static str, args: Value| {
+        let url = format!("{}/mcp", s.url);
+        let body = rpc("tools/call", json!({"name": name, "arguments": args}));
+        async move {
+            let v: Value = Client::new()
+                .post(url)
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v["result"].clone()
+        }
+    };
+    let token = oauth_access_token(&s, &admin, json!([{"brain_id": b, "path": "", "level": "editor"}])).await;
+    let listed = mcp(token.clone(), "list_brains", json!({})).await;
+    assert!(!listed.to_string().contains("Journal"), "{listed}");
+    for (tool, args) in [
+        ("read_note", json!({"brain": b, "path": "Private/secret.md"})),
+        ("list_directory", json!({"brain": b, "recursive": true})),
+        ("search", json!({"brain": b, "query": "zebra"})),
+        ("write_note", json!({"brain": b, "path": "x.md", "content": "x"})),
+    ] {
+        let result = mcp(token.clone(), tool, args).await;
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        assert!(!result.to_string().contains("zebra"), "{tool}: {result}");
+    }
+
+    // Real-time events: the administrator hears nothing of that brain.
+    let mut admin_ws = open_ws(&s, &admin).await;
+    let mut lin_ws = open_ws(&s, &lin).await;
+    s.put(&lin, &b, "Private/secret.md", "# Secret\n\nzebra, again").await;
+    assert_eq!(next_event(&mut lin_ws).await.unwrap()["change"]["path"], "Private/secret.md");
+    assert!(next_event(&mut admin_ws).await.is_none());
+
+    // The audit log says that something happened, not where.
+    let guest_invite = lin
+        .post(s.api("/invitations"))
+        .json(&json!({"role": "guest", "grants": [{"brain_id": b, "path": "Private", "level": "read"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(guest_invite.status(), StatusCode::OK);
+    share(&s, &lin, &b, "Shared", "nobody@example.test", "read").await;
+    let v: Value = admin.get(s.api("/admin/audit")).send().await.unwrap().json().await.unwrap();
+    let entries = v["entries"].as_array().unwrap();
+    let of = |action: &str, actor: &str| -> Vec<&Value> {
+        entries.iter().filter(|e| e["action"] == action && e["actor"] == actor).collect()
+    };
+    assert_eq!(of("brain.created", "lin")[0]["target"], "");
+    assert_eq!(of("share.pending", "lin")[0]["target"], "");
+    assert_eq!(of("share.pending", "lin")[0]["detail"], "");
+    assert_eq!(of("brain.created", "Admin")[0]["target"], "operations");
+    assert!(!v.to_string().contains(&slug) && !v.to_string().contains("nobody@example.test"), "{v}");
+    // Nor do the invitations of other people say into which folders.
+    let v: Value = admin.get(s.api("/invitations")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["invitations"].as_array().unwrap().len(), 1);
+    assert!(!v.to_string().contains("Private") && !v.to_string().contains(&b), "{v}");
+    let v: Value = lin.get(s.api("/invitations")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["invitations"][0]["grants"][0]["path"], "Private");
+
+    // What it takes to run the instance stays: accounts with their usage
+    // in numbers, and no way into an account through a reset link.
+    let v: Value = admin.get(s.api("/users")).send().await.unwrap().json().await.unwrap();
+    let account = v["users"].as_array().unwrap().iter().find(|u| u["email"] == "lin@example.test").unwrap();
+    assert_eq!(account["brains"], 1);
+    assert!(account["storage_bytes"].as_i64().unwrap() > 0);
+    let lin_id = account["id"].as_str().unwrap().to_string();
+    let res = admin.post(s.api(&format!("/users/{lin_id}/reset-link"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(code_of(res).await, "error-reset-link-private");
+    let admin_id = me["user"]["id"].as_str().unwrap();
+    assert_eq!(
+        admin.post(s.api(&format!("/users/{admin_id}/reset-link"))).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    // Shared with the administrator, a folder is theirs like anyone's.
+    assert_eq!(
+        share(&s, &lin, &b, "Shared", "admin@example.test", "read").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(brain_names(&s, &admin).await, vec!["Journal", "Operations"]);
+    assert_eq!(tree_paths(&s, &admin, &b).await, vec!["Shared", "Shared/plan.md"]);
+    assert_eq!(
+        status_of(&s, &admin, &format!("/brains/{b}/files/Private/secret.md")).await,
+        StatusCode::NOT_FOUND
+    );
+    let res = admin.put(format!("{brain_url}/files/Shared/plan.md")).body("x").send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let v: Value =
+        admin.get(format!("{brain_url}/search?q=zebra")).send().await.unwrap().json().await.unwrap();
+    assert!(v.to_string().contains("Shared/plan.md") && !v.to_string().contains("secret"), "{v}");
+    let listed = mcp(token.clone(), "read_note", json!({"brain": b, "path": "Private/secret.md"})).await;
+    assert_eq!(listed["isError"], true);
+    let res = lin
+        .delete(format!("{brain_url}/grants"))
+        .query(&[("path", "Shared"), ("user_id", admin_id)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(brain_names(&s, &admin).await, vec!["Operations"]);
+
+    // Closing registration applies at once: the role opens every brain
+    // again, and the consent given earlier reaches what it named.
+    let res = patch_settings(&s, &admin, json!({"registration": "closed"})).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // Open pages are told to read their lists again.
+    let mut told = false;
+    while let Some(event) = next_event(&mut admin_ws).await {
+        told |= event["type"] == "brains_changed";
+    }
+    assert!(told);
+    assert_eq!(brain_names(&s, &admin).await, vec!["Journal", "Operations"]);
+    for path in &reads {
+        assert_eq!(status_of(&s, &admin, &format!("/brains/{b}{path}")).await, StatusCode::OK, "{path}");
+    }
+    assert_eq!(status_of(&s, &admin, &format!("/sync/{b}/snapshot")).await, StatusCode::OK);
+    let v: Value = admin.get(s.api("/admin/audit")).send().await.unwrap().json().await.unwrap();
+    assert!(v.to_string().contains(&slug));
+    assert!(v["entries"].as_array().unwrap().iter().any(|e| e["detail"] == "registration=closed"));
+    let me: Value = admin.get(s.api("/me")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me["brains_private"], false);
+    assert_eq!(
+        admin.post(s.api(&format!("/users/{lin_id}/reset-link"))).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    // …and opening it again closes them, with no migration.
+    let res = patch_settings(&s, &admin, json!({"registration": "open"})).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(brain_names(&s, &admin).await, vec!["Operations"]);
+    assert_eq!(status_of(&s, &admin, &format!("/brains/{b}/tree")).await, StatusCode::NOT_FOUND);
+    let _ = own;
+}
+
+/// An administrator of an open instance handles abuse without reading:
+/// a brain is deleted by its address, an account with the brains it made.
+#[tokio::test]
+async fn an_administrator_deletes_brains_and_accounts_unseen() {
+    let (s, admin, mailbox) = open_instance().await;
+    let lin = join(&s, &mailbox, "lin@example.test").await;
+    let mona = join(&s, &mailbox, "mona@example.test").await;
+    let first = s.brain(&lin, "First").await;
+    let second = s.brain(&lin, "Second").await;
+    s.put(&lin, &second, "a.md", "a").await;
+    share(&s, &lin, &second, "", "mona@example.test", "editor").await;
+
+    // A member who is not its owner cannot, and learns nothing.
+    assert_eq!(
+        mona.delete(s.api(&format!("/brains/{first}"))).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(status_of(&s, &admin, &format!("/brains/{first}")).await, StatusCode::NOT_FOUND);
+    let res = admin.delete(s.api(&format!("/brains/{first}"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(brain_names(&s, &lin).await, vec!["Second"]);
+    let res = admin.delete(s.api("/brains/no-such-brain")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    let v: Value = admin.get(s.api("/users")).send().await.unwrap().json().await.unwrap();
+    let lin_id = v["users"].as_array().unwrap().iter().find(|u| u["email"] == "lin@example.test").unwrap()
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let res = admin.delete(s.api(&format!("/users/{lin_id}"))).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    // The brains the account made left with it, for everyone…
+    assert_eq!(brain_names(&s, &mona).await, Vec::<String>::new());
+    assert!(s.state.svc.store.list_brains().unwrap().is_empty());
+    // …to the trash, and the log does not name them to the administrator.
+    assert_eq!(std::fs::read_dir(s.state.svc.data_dir().join("trash")).unwrap().count(), 2);
+    let v: Value = admin.get(s.api("/admin/audit")).send().await.unwrap().json().await.unwrap();
+    let deleted: Vec<&Value> =
+        v["entries"].as_array().unwrap().iter().filter(|e| e["action"] == "brain.deleted").collect();
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.iter().any(|e| e["target"] == "" && e["detail"] == ""), "{deleted:?}");
+    assert!(!v.to_string().contains("second-"), "{v}");
+}
+
+/// On an instance whose accounts come from invitations, deleting an
+/// account leaves its brains with the administrators, as before.
+#[tokio::test]
+async fn a_closed_instance_keeps_the_brains_of_a_deleted_account() {
+    let s = server().await;
+    let admin = s.admin().await;
+    let res = patch_settings(&s, &admin, json!({"allow_member_brains": true})).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let (lin, lin_id) = s.invite(&admin, "lin@example.test", "member", json!([])).await;
+    let b = s.brain(&lin, "Journal").await;
+    s.put(&lin, &b, "note.md", "kept").await;
+    let me: Value = admin.get(s.api("/me")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(me["brains_private"], false);
+    assert_eq!(brain_names(&s, &admin).await, vec!["Journal"]);
+    assert_eq!(status_of(&s, &admin, &format!("/brains/{b}/files/note.md")).await, StatusCode::OK);
+    assert_eq!(status_of(&s, &admin, &format!("/sync/{b}/snapshot")).await, StatusCode::OK);
+    let v: Value = admin.get(s.api("/admin/audit")).send().await.unwrap().json().await.unwrap();
+    assert!(v["entries"].as_array().unwrap().iter().any(|e| e["target"] == "journal"), "{v}");
+    assert_eq!(
+        admin.post(s.api(&format!("/users/{lin_id}/reset-link"))).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        admin.delete(s.api(&format!("/users/{lin_id}"))).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(brain_names(&s, &admin).await, vec!["Journal"]);
+    assert_eq!(status_of(&s, &admin, &format!("/brains/{b}/files/note.md")).await, StatusCode::OK);
 }

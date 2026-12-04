@@ -36,7 +36,7 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 | POST | `/auth/register` | `{email, name, password, locale?, accept_terms?}` → 202. Open registration (see below). |
 | POST | `/auth/verify/{token}` | → `{email}`. Confirms an e-mail address; signs nobody in. |
 | POST | `/auth/verify/resend` | `{email}` → 204 always. Sends the confirmation link again. |
-| GET | `/me` | → `{user, can_create_brain, delegated, pending_email}` |
+| GET | `/me` | → `{user, can_create_brain, delegated, pending_email, brains_private}`. `brains_private`: sign-ups are open, so the administrator role opens no brain ([hosting](hosting.md)). |
 | PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user, pending_email?}`. Changing `email` requires `current_password`. |
 | DELETE | `/me` | `{password}` → 204. Deletes the caller's own account (see below). |
 | GET | `/me/usage` | → `{usage: {brains, max_brains, storage_bytes, max_storage_bytes, owned: [{id, slug, name, bytes}]}}`. A limit of `0` means none. |
@@ -90,7 +90,7 @@ not limited.
 |---|---|---|
 | GET | `/invite/{token}` | → `{role, email, inviter, instance_name}` (public) |
 | POST | `/invite/{token}` | `{email, name, password, locale?}` → `{user}` + cookie |
-| GET | `/invitations` | → `{invitations: [{id, role, grants, email, created_by, created_at, expires_at, max_uses, uses, revoked}], now}` (own ones; all for admins) |
+| GET | `/invitations` | → `{invitations: [{id, role, grants, email, created_by, created_at, expires_at, max_uses, uses, revoked}], now}` (own ones; all for admins, without the `grants` of other people's while sign-ups are open) |
 | POST | `/invitations` | `{role, grants: [{brain_id, path, level}], email?, ttl_hours?, max_uses?, send?}` → `{invitation, url, sent}`. The URL is only returned here. |
 | DELETE | `/invitations/{id}` | → 204 |
 | POST | `/password-reset` | `{email}` → 204 always |
@@ -106,10 +106,10 @@ invitation that was not sent by an administrator answers 409
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET | `/users` | → `{users, directory}`. Admins: full records, with `verified`. Members: `{id, name, email, role}` of everyone, or only themselves (`directory: false`) while sign-ups are open. Guests: themselves. |
+| GET | `/users` | → `{users, directory}`. Admins: full records, with `verified`, `brains` and `storage_bytes` (what the account created, in numbers). Members: `{id, name, email, role}` of everyone, or only themselves (`directory: false`) while sign-ups are open. Guests: themselves. |
 | PATCH | `/users/{id}` | admin. `{role?, disabled?}` → `{user}` |
-| DELETE | `/users/{id}` | admin → 204 |
-| POST | `/users/{id}/reset-link` | admin → `{url}` (to pass on by hand when no channel is configured) |
+| DELETE | `/users/{id}` | admin → 204. While sign-ups are open the brains the account created go to the trash. |
+| POST | `/users/{id}/reset-link` | admin → `{url}` (to pass on by hand when no channel is configured). While sign-ups are open, only for the administrator's own account: 403 `error-reset-link-private` otherwise. |
 
 ## Brains and files
 
@@ -117,7 +117,7 @@ invitation that was not sent by an administrator answers 409
 |---|---|---|
 | GET | `/brains` | → `{brains: [{id, slug, name, created_by, created_at, seq, level, file_count}]}` |
 | POST | `/brains` | `{name}` → `{brain}` |
-| GET / PATCH / DELETE | `/brains/{brain}` | PATCH `{name}`. Owner of the root only. |
+| GET / PATCH / DELETE | `/brains/{brain}` | PATCH `{name}`. Owner of the root only. An administrator may DELETE any brain, including one they cannot open. |
 | GET | `/brains/{brain}/tree` | → `{entries: [{path, is_dir, size, hash, updated_at, updated_by, level, restricted}], seq}` — the whole visible tree, sorted by path |
 | GET | `/brains/{brain}/files/{path}` | raw content. Headers: `X-Memex-Hash`, `X-Memex-Seq`, `X-Memex-Updated-At`. `?seq=N` reads an old version, `?download=1` forces a download. |
 | PUT | `/brains/{brain}/files/{path}` | raw body (≤ 50 MB). Query: `mode=overwrite\|create\|merge`, `base=<hash>` (merge), `if_match=<hash>`. → `{outcome, meta, content?, conflict_path?, conflict_meta?}` |
@@ -200,7 +200,7 @@ The web editor saves with `mode=merge&base=<hash it loaded>`.
 | Method | Path | Body → Result |
 |---|---|---|
 | GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, registration, max_accounts, max_brains_per_member, max_storage_mb_per_member, terms_url, privacy_url, email_channel, public_url, public_url_is_configured}`; PATCH all but the last three. `registration: "open"` without an e-mail channel → 409 `error-registration-no-email`. See [hosting](hosting.md). |
-| GET | `/admin/audit?before=&limit=` | → `{entries: [{id, at, user_id, actor, client, action, target, detail}]}` |
+| GET | `/admin/audit?before=&limit=` | → `{entries: [{id, at, user_id, actor, client, action, target, detail}]}`. While sign-ups are open, `target` and `detail` are empty on entries about other people's brains, grants and shares. |
 | GET | `/admin/notify/providers` | → `{providers: [{kind, label_key, address, fields: [{name, label_key, secret, required, placeholder, kind, options}]}]}` |
 | GET / POST | `/admin/notify/channels` | POST `{kind, name, config, enabled?}` → `{channel}` |
 | PATCH / DELETE | `/admin/notify/channels/{id}` | PATCH `{name?, config?, enabled?}`. Secret fields come back blank with `<field>_set: true`; send them blank to keep the stored value. |

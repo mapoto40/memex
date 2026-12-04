@@ -76,6 +76,7 @@ async fn patch_settings(
     Json(b): Json<SettingsPatch>,
 ) -> ApiResult<Json<Value>> {
     let caller = caller.admin()?;
+    let registration_sent = b.registration.is_some();
     if let Some(mode) = &b.update_mode {
         if !admin::UPDATE_MODES.contains(&mode.as_str()) {
             return Err(invalid("update_mode must be auto, notify or manual"));
@@ -110,17 +111,29 @@ async fn patch_settings(
             // Last, and after `allow_member_brains`: opening registration
             // turns that switch on, which must not be undone by the value
             // the form sent along.
+            // The change that decides whether administrators open every
+            // brain is written down as such.
+            let mut detail = String::new();
             if let Some(mode) = b.registration {
+                let before = svc.registration_open();
                 admin::set_registration(&svc.store, &mode)?;
+                if before != svc.registration_open() {
+                    detail = format!("registration={mode}");
+                }
             }
             svc.store.audit(&memex_store::AuditEntry {
                 user_id: Some(caller.user.id.clone()),
                 actor: caller.user.name.clone(),
                 action: "settings.updated".into(),
+                detail,
                 ..Default::default()
             })
         })
         .await?;
+    if registration_sent {
+        // What administrators see may just have changed: lists are read again.
+        state.svc.emit(memex_service::Event::BrainsChanged);
+    }
     Ok(Json(settings_json(&state, &headers)))
 }
 
@@ -135,10 +148,33 @@ async fn audit(
     caller: Caller,
     Query(q): Query<AuditQuery>,
 ) -> ApiResult<Json<Value>> {
-    caller.admin()?;
-    let entries =
-        state.run(move |svc| svc.store.list_audit(q.before, q.limit.unwrap_or(100).clamp(1, 500))).await?;
+    let caller = caller.admin()?;
+    let entries = state
+        .run(move |svc| {
+            let mut entries = svc.store.list_audit(q.before, q.limit.unwrap_or(100).clamp(1, 500))?;
+            if svc.registration_open() {
+                for entry in &mut entries {
+                    redact_audit(entry, &caller.user.id);
+                }
+            }
+            Ok(entries)
+        })
+        .await?;
     Ok(Json(json!({ "entries": entries })))
+}
+
+/// What an administrator reads of an entry where they do not open other
+/// people's brains: that something happened, by whom and when. The name of
+/// the brain, the folder and the person it was shared with are left out,
+/// unless the entry is about what the reader did themself. Deleting an
+/// account is not a way to learn the names of its brains either.
+fn redact_audit(entry: &mut memex_store::AuditEntry, reader: &str) {
+    let about_a_brain = ["brain.", "grant.", "share."].iter().any(|p| entry.action.starts_with(p));
+    let own = entry.user_id.as_deref() == Some(reader) && entry.detail != memex_service::WITH_ACCOUNT;
+    if about_a_brain && !own {
+        entry.target.clear();
+        entry.detail.clear();
+    }
 }
 
 // ----- notification channels --------------------------------------------

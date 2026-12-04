@@ -48,6 +48,9 @@ impl Host {
     pub fn new(svc: Arc<Service>, on_identity: Box<dyn Fn(&User) + Send + Sync>) -> Host {
         // What never syncs is not shown either: one rule set for both.
         svc.set_ignore(Arc::new(memex_sync::ignore::is_ignored));
+        // The local account holds the levels the server computed, which
+        // already say what its role gives there.
+        svc.scope_admins();
         Host { svc, locks: Mutex::default(), on_identity }
     }
 
