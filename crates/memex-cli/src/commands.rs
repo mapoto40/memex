@@ -27,8 +27,8 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(lang: Option<&str>, config_path: PathBuf) -> Result<Context> {
-        Ok(Context { ui: Ui::new(lang), config_path, sys: RealSystem::new()? })
+    pub fn new(ui: Ui, config_path: PathBuf) -> Result<Context> {
+        Ok(Context { ui, config_path, sys: RealSystem::new()? })
     }
 
     /// The configuration file, or the defaults when there is none.
@@ -657,6 +657,7 @@ pub fn setup(ctx: &mut Context, ask_language: bool) -> Result<()> {
     }
     if ask_language {
         ctx.ui = Ui { lang: wizard::choose_language(ctx.ui.lang)? };
+        crate::ui::save_language(&ctx.config_path, ctx.ui.lang);
     }
     let ui = ctx.ui;
     println!("{}", ui.ta("cli-menu-welcome", &[("version", crate::VERSION)]));

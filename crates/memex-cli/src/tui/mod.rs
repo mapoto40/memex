@@ -474,6 +474,7 @@ pub fn run(ctx: &mut Context, ask_language: bool) -> Result<()> {
     let (mut terminal, guard) = enter()?;
     if ask_language {
         ctx.ui = Ui { lang: pick_language(&mut terminal, ctx.ui, &signals.flag)? };
+        crate::ui::save_language(&ctx.config_path, ctx.ui.lang);
     }
     session(ctx, terminal, guard, &signals.flag, Purpose::Menus)
 }

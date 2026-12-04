@@ -21,8 +21,9 @@ struct Cli {
     /// Path to the configuration file.
     #[arg(long, global = true, env = "MEMEX_CONFIG", default_value = config::DEFAULT_CONFIG_PATH)]
     config: PathBuf,
-    /// Language of the messages (en, fr). Default: from the environment.
-    #[arg(long, global = true, env = "MEMEX_LANG")]
+    /// Language of the messages (en, fr), remembered for the next runs.
+    /// Default: the last choice, else the environment.
+    #[arg(long, global = true)]
     lang: Option<String>,
     /// Line-by-line questions instead of the full-screen interface.
     #[arg(long, global = true)]
@@ -76,8 +77,8 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let ui = ui::Ui::new(cli.lang.as_deref());
-    match run(cli) {
+    let (ui, language_known) = ui::Ui::resolve(cli.lang.as_deref(), &cli.config);
+    match run(cli, ui, language_known) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.is::<Canceled>() => ExitCode::from(130),
         Err(e) => {
@@ -87,7 +88,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, ui: ui::Ui, language_known: bool) -> Result<()> {
     if cli.plain {
         memex_cli::front::force_plain();
     }
@@ -110,8 +111,8 @@ fn run(cli: Cli) -> Result<()> {
             .build()?
             .block_on(serve::run(config));
     }
-    let ask_language = cli.lang.is_none();
-    let mut ctx = Context::new(cli.lang.as_deref(), cli.config)?;
+    let ask_language = !language_known;
+    let mut ctx = Context::new(ui, cli.config)?;
     match command {
         Command::Serve => Ok(()),
         Command::Setup => commands::setup(&mut ctx, ask_language),

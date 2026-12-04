@@ -34,6 +34,8 @@ impl Instance {
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap())
             .env("MEMEX_CONFIG", self.config())
+            // English unless a call says otherwise, whatever an earlier call chose.
+            .env("MEMEX_LANG", "en")
             // Never reach the Internet from tests.
             .env("MEMEX_UPDATE_URL", "http://127.0.0.1:1/feed")
             .stdin(std::process::Stdio::null())
@@ -131,6 +133,27 @@ fn version_and_help() {
 }
 
 #[test]
+fn the_language_given_once_is_used_by_the_next_runs() {
+    let i = Instance::new();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_memex"))
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("MEMEX_CONFIG", i.config())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        text(&out)
+    };
+    assert!(run(&["install"]).contains("No terminal"));
+    assert!(run(&["--lang", "fr", "install"]).contains("Pas de terminal"));
+    assert!(run(&["install"]).contains("Pas de terminal"));
+    assert!(run(&["--lang", "en", "install"]).contains("No terminal"));
+    assert!(run(&["install"]).contains("No terminal"));
+}
+
+#[test]
 fn commands_explain_what_is_missing_without_a_terminal() {
     let i = Instance::new();
     assert!(i.fails(&["setup"]).contains("needs a terminal"));
@@ -222,6 +245,7 @@ fn memex_with_model_url(instance: &Instance, model_url: &str, args: &[&str]) -> 
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap())
         .env("MEMEX_CONFIG", instance.config())
+        .env("MEMEX_LANG", "en")
         .env("MEMEX_UPDATE_URL", "http://127.0.0.1:1/feed")
         .env("MEMEX_MODEL_URL", model_url)
         .stdin(std::process::Stdio::null())

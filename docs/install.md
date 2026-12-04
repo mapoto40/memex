@@ -21,8 +21,9 @@ users, invitations, AI clients, notifications, updates) is configured in the
 app.
 
 Supported systems: Debian and Ubuntu first; any Linux with systemd should
-work. The assistant speaks English and French (it asks first; `--lang fr` or
-`LANG=fr_FR.UTF-8` skips the question).
+work. The assistant speaks English and French. It asks the first time and
+remembers the answer; `memex --lang fr` changes it, for that run and the next
+ones. `MEMEX_LANG=fr` sets the language of a single run without remembering it.
 
 ## The installer script
 
@@ -321,7 +322,7 @@ sudo memex install --mode tunnel-named --domain brain.example.com --tunnel-token
 | `--config <file>` | Configuration file (default `/etc/memex/config.toml`; global flag). |
 | `--no-systemd` | Do not install a service; print the command that starts the server (containers). Works without root on a port above 1024. See below. |
 | `--no-start` | Install and enable the service without starting it. |
-| `--lang en\|fr` | Language of the messages (global flag). |
+| `--lang en\|fr` | Language of the messages (global flag), remembered for the next runs. |
 | `--yes` | Do not ask for confirmation; existing files that differ are backed up and replaced. |
 
 With `--no-systemd` (or on a machine without systemd) no service and no
