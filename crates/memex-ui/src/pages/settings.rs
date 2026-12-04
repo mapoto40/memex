@@ -710,7 +710,7 @@ fn Connected() -> impl IntoView {
             .with(|b| b.iter().find(|x| x.id == id).map(|x| x.name.clone()))
             .unwrap_or_else(|| id.to_string())
     };
-    let mcp_url = move || format!("{}/mcp", state.public_url.get().trim_end_matches('/'));
+    let mcp_url = move || format!("{}/mcp", state.server_address().trim_end_matches('/'));
 
     view! {
         <div class="panel">

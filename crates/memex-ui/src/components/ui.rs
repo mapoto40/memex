@@ -109,17 +109,40 @@ pub fn Field(
     #[prop(optional, into)] hint: Option<Signal<String>>,
     #[prop(optional, into)] placeholder: Option<Signal<String>>,
 ) -> impl IntoView {
+    // A password can be shown while typing it: nobody should have to
+    // guess what they are about to rely on.
+    let secret = kind == "password";
+    let shown = RwSignal::new(false);
     view! {
         <label class="field">
             <span class="field-label">{tr(label)}</span>
-            <input
-                type=kind
-                name=name
-                autocomplete=autocomplete
-                required=required
-                placeholder=move || placeholder.map(|p| p.get()).unwrap_or_default()
-                bind:value=value
-            />
+            <span class="field-input" class:with-toggle=secret>
+                <input
+                    type=move || if secret && shown.get() { "text" } else { kind }
+                    name=name
+                    autocomplete=autocomplete
+                    required=required
+                    placeholder=move || placeholder.map(|p| p.get()).unwrap_or_default()
+                    bind:value=value
+                />
+                {secret.then(|| view! {
+                    <button
+                        class="icon-btn field-toggle"
+                        type="button"
+                        data-action="toggle-password"
+                        aria-pressed=move || shown.get().to_string()
+                        aria-label=move || t(if shown.get() { "ui-password-hide" } else { "ui-password-show" })
+                        title=move || t(if shown.get() { "ui-password-hide" } else { "ui-password-show" })
+                        on:click=move |e| {
+                            // Inside a <label>: the click must not also go to the input.
+                            e.prevent_default();
+                            shown.update(|s| *s = !*s);
+                        }
+                    >
+                        {move || if shown.get() { icon("eye-off").into_any() } else { icon("eye").into_any() }}
+                    </button>
+                })}
+            </span>
             {hint.map(|h| view! { <span class="field-hint">{move || h.get()}</span> })}
         </label>
     }

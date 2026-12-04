@@ -326,6 +326,15 @@ impl AppState {
         self.desktop.set(Some(desktop));
     }
 
+    /// The address other people and AI clients reach this instance at. In
+    /// the desktop app that is the server it is connected to, never the
+    /// local instance behind the window.
+    pub fn server_address(&self) -> String {
+        self.desktop
+            .with(|d| d.as_ref().and_then(|d| d.server_url.clone()))
+            .unwrap_or_else(|| self.public_url.get())
+    }
+
     pub fn is_desktop(&self) -> bool {
         self.status.with(|s| s.as_ref().map(|s| s.desktop).unwrap_or(false))
     }

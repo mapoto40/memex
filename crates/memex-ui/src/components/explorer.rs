@@ -322,7 +322,7 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
         }
     };
 
-    let host = move || paths::host_of(&state.public_url.get()).to_string();
+    let host = move || paths::host_of(&state.server_address()).to_string();
 
     view! {
         <aside class="explorer card" aria-label=tr("ui-explorer")>
@@ -417,7 +417,7 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
                 >
                     <crate::components::sync::SyncButton on_click=Callback::new(move |_| state.sync_open.set(true)) />
                 </Show>
-                <div class="host mono" title=move || state.public_url.get()>{host}</div>
+                <div class="host mono" title=move || state.server_address()>{host}</div>
             </footer>
             <div
                 class="resizer"

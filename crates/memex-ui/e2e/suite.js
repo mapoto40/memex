@@ -81,6 +81,14 @@ const { test, watch, newContext, api, row, menuItem, contextMenu, saved, mode, s
     await admin.fill('input[name=name]', 'Mattéo Leroy');
     await admin.fill('input[name=email]', 'matteo@example.org');
     await admin.fill('input[name=password]', 'short');
+    // The password can be shown while it is typed, and hidden again.
+    const toggle = admin.locator('[data-action=toggle-password]');
+    assert((await admin.getAttribute('input[name=password]', 'type')) === 'password', 'hidden by default');
+    await toggle.click();
+    assert((await admin.getAttribute('input[name=password]', 'type')) === 'text', 'shown on request');
+    assert((await admin.inputValue('input[name=password]')) === 'short', 'showing it keeps what was typed');
+    await toggle.click();
+    assert((await admin.getAttribute('input[name=password]', 'type')) === 'password', 'and hidden again');
     await admin.click('button[type=submit]');
     await admin.locator('.form-error').waitFor(); // translated server error (password too weak)
     await admin.fill('input[name=password]', PASSWORD);
@@ -90,6 +98,9 @@ const { test, watch, newContext, api, row, menuItem, contextMenu, saved, mode, s
   });
 
   await test('brain: create the first brain', async () => {
+    // With no brain yet, no link may start with "//": a browser reads
+    // that as another host, and the desktop app then opens it outside.
+    assert((await admin.locator('a[href^="//"]').count()) === 0, 'a navigation link points to another host');
     await admin.getByRole('button', { name: T.newBrain }).click();
     await admin.fill('input[name=brain-name]', 'Mon agence');
     await admin.click('.dialog button[type=submit]');

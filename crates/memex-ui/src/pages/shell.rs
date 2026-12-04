@@ -370,7 +370,7 @@ fn ActivityBar() -> impl IntoView {
             <a
                 class="act-btn"
                 class:active=is(|p| matches!(p, Page::Graph { .. }))
-                href=move || format!("{}/graph", home())
+                href=move || graph_href(&state.slug.get())
                 aria-label=tr("ui-graph")
                 title=tr("ui-graph")
             >
@@ -535,7 +535,7 @@ fn TabBar(#[prop(into)] active: Signal<String>, #[prop(into)] title: Signal<Stri
                     <span>{tr("ui-commands")}</span>
                     <kbd>{shortcut}</kbd>
                 </button>
-                <a class="icon-btn boxed" href=move || format!("{}/graph", url_for(&state.slug.get(), "")) aria-label=tr("ui-graph") title=tr("ui-graph")>
+                <a class="icon-btn boxed" href=move || graph_href(&state.slug.get()) aria-label=tr("ui-graph") title=tr("ui-graph")>
                     {icon("graph")}
                 </a>
                 <button
@@ -575,7 +575,7 @@ fn MobileTabs() -> impl IntoView {
                 {icon("home")}
                 <span>{tr("ui-home")}</span>
             </a>
-            <a href=move || format!("{}/graph", home()) class:active=on_graph aria-current=move || on_graph().then_some("page")>
+            <a href=move || graph_href(&state.slug.get()) class:active=on_graph aria-current=move || on_graph().then_some("page")>
                 {icon("graph")}
                 <span>{tr("ui-graph")}</span>
             </a>
@@ -600,5 +600,16 @@ pub fn MobileBrainSwitch() -> impl IntoView {
         <Popover open=open style="left:14px;top:110px;min-width:240px" label=Signal::derive(|| t("ui-switch-brain"))>
             <BrainMenu />
         </Popover>
+    }
+}
+
+/// Address of the graph of a brain, or of the last one opened when none
+/// is selected. Never built by appending to the home address: "/" plus
+/// "/graph" is "//graph", which a browser reads as another host.
+fn graph_href(slug: &str) -> String {
+    if slug.is_empty() {
+        "/graph".to_string()
+    } else {
+        format!("{}/graph", url_for(slug, ""))
     }
 }

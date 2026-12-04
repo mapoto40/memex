@@ -268,6 +268,13 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     });
   }
 
+  await test('connected AIs: the address to give an AI is the server, not the local instance', async () => {
+    await page.goto(url + '/settings/connected');
+    const field = page.locator('.copy-field input');
+    await field.waitFor();
+    assert((await field.inputValue()) === `${BASE}/mcp`, `MCP address: ${await field.inputValue()}`);
+  });
+
   await test('this device: details; without a shell there is no update button and the path is typed', async () => {
     await page.goto(url + '/settings/device');
     const panel = page.locator('[data-panel=device]');
