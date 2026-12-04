@@ -9,6 +9,7 @@ use anyhow::Result;
 use inquire::error::InquireError;
 use inquire::{Confirm, CustomType, Select, Text};
 use std::io::IsTerminal;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 
 /// The person pressed Esc or Ctrl-C at a prompt.
@@ -119,6 +120,81 @@ fn ask_domain(ui: Ui, message_key: &str) -> Result<String> {
     }
 }
 
+/// Where a domain leads, compared with this machine.
+#[derive(Debug, PartialEq)]
+enum Dns {
+    /// One of its addresses is this machine's.
+    Here,
+    /// It has no address yet.
+    Unresolved,
+    /// It has addresses, none of them this machine's (as far as it knows:
+    /// behind address translation the public address is not visible here).
+    Elsewhere(Vec<IpAddr>),
+}
+
+fn classify_dns(resolved: &[IpAddr], here: Option<IpAddr>) -> Dns {
+    if resolved.is_empty() {
+        Dns::Unresolved
+    } else if here.is_some_and(|ip| resolved.contains(&ip)) {
+        Dns::Here
+    } else {
+        Dns::Elsewhere(resolved.to_vec())
+    }
+}
+
+fn resolve(domain: &str) -> Vec<IpAddr> {
+    let mut found: Vec<IpAddr> =
+        (domain, 443).to_socket_addrs().map(|addrs| addrs.map(|a| a.ip()).collect()).unwrap_or_default();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Says which DNS record the domain needs and waits until it is in place.
+/// Returns false when the person prefers to go on without HTTPS.
+fn wait_for_dns(ui: Ui, domain: &str, primary_ip: Option<&str>) -> Result<bool> {
+    let here: Option<IpAddr> = primary_ip.and_then(|ip| ip.parse().ok());
+    let record = match here {
+        Some(IpAddr::V6(_)) => "AAAA",
+        _ => "A",
+    };
+    let address = match primary_ip {
+        Some(ip) => ip.to_string(),
+        None => ui.t("cli-install-dns-this-machine"),
+    };
+    println!(
+        "{}",
+        ui.ta("cli-install-dns-record", &[("domain", domain), ("type", record), ("address", &address)])
+    );
+    loop {
+        match classify_dns(&resolve(domain), here) {
+            Dns::Here => {
+                println!("{}", ui.ta("cli-install-dns-ok", &[("domain", domain)]));
+                return Ok(true);
+            }
+            Dns::Unresolved => println!("{}", ui.ta("cli-install-dns-unresolved", &[("domain", domain)])),
+            Dns::Elsewhere(found) => {
+                let found = found.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", ");
+                println!("{}", ui.ta("cli-install-dns-elsewhere", &[("domain", domain), ("found", &found)]));
+            }
+        }
+        let choice = select(
+            ui,
+            &ui.t("cli-install-dns-ask"),
+            vec![
+                ui.t("cli-install-dns-retry"),
+                ui.t("cli-install-dns-continue"),
+                ui.t("cli-install-dns-skip-https"),
+            ],
+        )?;
+        match choice {
+            0 => continue,
+            1 => return Ok(true),
+            _ => return Ok(false),
+        }
+    }
+}
+
 /// Asks how the instance should be reached. `base` carries what was given
 /// on the command line (paths, systemd flags).
 pub fn ask_install(ui: Ui, det: &Detected, base: Answers) -> Result<Answers> {
@@ -165,6 +241,11 @@ pub fn ask_install(ui: Ui, det: &Detected, base: Answers) -> Result<Answers> {
                 if confirm(ui, &https_question, true)? {
                     answers.https = HttpsChoice::On;
                     answers.email = text(&ui.t("cli-install-ask-email"), None)?;
+                    // The certificate is only issued once the domain leads
+                    // here: say which record to create and wait for it.
+                    if !wait_for_dns(ui, &answers.domain, det.primary_ip.as_deref())? {
+                        answers.https = HttpsChoice::Off;
+                    }
                 } else {
                     answers.https = HttpsChoice::Off;
                 }
@@ -222,5 +303,16 @@ mod tests {
             assert_eq!(parse_yes_no(no), Ok(false), "{no}");
         }
         assert!(parse_yes_no("maybe").is_err());
+    }
+
+    #[test]
+    fn dns_is_compared_with_this_machine() {
+        let here: IpAddr = "203.0.113.7".parse().unwrap();
+        let other: IpAddr = "198.51.100.2".parse().unwrap();
+        assert_eq!(classify_dns(&[], Some(here)), Dns::Unresolved);
+        assert_eq!(classify_dns(&[other, here], Some(here)), Dns::Here);
+        assert_eq!(classify_dns(&[other], Some(here)), Dns::Elsewhere(vec![other]));
+        // Without a known address nothing can be confirmed.
+        assert_eq!(classify_dns(&[here], None), Dns::Elsewhere(vec![here]));
     }
 }
