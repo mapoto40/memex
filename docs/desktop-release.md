@@ -108,6 +108,10 @@ matching the public key in `apps/desktop/src-tauri/tauri.conf.json`
 placeholder `REPLACE_WITH_THE_UPDATER_PUBLIC_KEY` and the apps do not
 look for updates at all.
 
+`packaging/apps/generate-signing-keys.sh` does steps 1 and 3 (and the
+Android keystore of [mobile.md](mobile.md)) in one go and writes the
+secrets as an env file for `gh secret set -f`. By hand:
+
 1. Generate the pair, with a password:
 
    ```sh
