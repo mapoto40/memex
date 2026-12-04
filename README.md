@@ -58,14 +58,23 @@ It then creates a `memex` system user, a systemd service, and prints an
 **admin key** with a **setup link**. Open the link, create your account, and
 do everything else from the app.
 
-The same assistant handles the rest of the server's life:
+The same assistant handles the rest of the server's life. `memex` alone opens
+it full screen, with every action as a box to select (arrows, Enter, Esc);
+each action is also a command, for scripts:
 
 ```bash
-memex            # menu: install, update, status, backup, restore, reset, uninstall
+memex            # install, update, status, backup, restore, configuration,
+                 # notifications, semantic search, admin access, reset, uninstall
 memex status
 memex backup
 memex update
+memex config set public_url https://brain.example.com
+memex notify set mail --kind resend --field 'from=Memex <memex@example.org>'
+memex notify test mail --to you@example.org
 ```
+
+Without a terminal, on a `dumb` one, or with `--plain`, the same questions
+are asked line by line.
 
 Details: [docs/install.md](docs/install.md) ·
 [backups](docs/backup.md) · [updates](docs/updates.md).

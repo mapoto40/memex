@@ -1,6 +1,7 @@
 //! Instance administration: settings, audit log, notification channels, updates.
 
-use crate::error::{invalid, ApiError, ApiResult};
+use crate::admin::{self, ChannelChange};
+use crate::error::{invalid, ApiResult};
 use crate::extract::Caller;
 use crate::notifier::params;
 use crate::state::AppState;
@@ -8,7 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use memex_core::{new_id, now, Error};
+use memex_core::Error;
 use memex_notify::Event;
 use memex_store::NotifyChannel;
 use serde::Deserialize;
@@ -27,14 +28,12 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/update/apply", post(update_apply))
 }
 
-const UPDATE_MODES: &[&str] = &["auto", "notify", "manual"];
-
 fn settings_json(state: &AppState, headers: &HeaderMap) -> Value {
     let get = |k: &str| state.svc.store.get_setting(k).ok().flatten();
     json!({
         "instance_name": state.instance_name(),
         "allow_member_brains": state.svc.setting_bool("allow_member_brains", false),
-        "update_mode": get("update_mode").unwrap_or_else(|| "notify".into()),
+        "update_mode": get("update_mode").unwrap_or_else(|| admin::DEFAULT_UPDATE_MODE.into()),
         "public_url": state.base_url(headers),
         "public_url_is_configured": !state.public_url().is_empty(),
     })
@@ -64,21 +63,20 @@ async fn patch_settings(
 ) -> ApiResult<Json<Value>> {
     let caller = caller.admin()?;
     if let Some(mode) = &b.update_mode {
-        if !UPDATE_MODES.contains(&mode.as_str()) {
+        if !admin::UPDATE_MODES.contains(&mode.as_str()) {
             return Err(invalid("update_mode must be auto, notify or manual"));
         }
     }
     state
         .run(move |svc| {
             if let Some(name) = b.instance_name {
-                let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
-                svc.store.set_setting("instance_name", &name)?;
+                admin::set_instance_name(&svc.store, &name)?;
             }
             if let Some(v) = b.allow_member_brains {
-                svc.store.set_setting("allow_member_brains", if v { "true" } else { "false" })?;
+                admin::set_allow_member_brains(&svc.store, v)?;
             }
             if let Some(mode) = b.update_mode {
-                svc.store.set_setting("update_mode", &mode)?;
+                admin::set_update_mode(&svc.store, &mode)?;
             }
             svc.store.audit(&memex_store::AuditEntry {
                 user_id: Some(caller.user.id.clone()),
@@ -142,43 +140,20 @@ struct ChannelBody {
     enabled: Option<bool>,
 }
 
-fn check_config(kind: &str, config: &Value) -> Result<(), ApiError> {
-    memex_notify::build(kind, config)
-        .map(|_| ())
-        .map_err(|e| ApiError(Error::invalid("error-invalid", e.to_string())))
-}
-
-fn clean_channel_name(name: Option<String>, fallback: &str) -> String {
-    let name: String = name.unwrap_or_default().trim().chars().filter(|c| !c.is_control()).take(60).collect();
-    if name.is_empty() {
-        fallback.to_string()
-    } else {
-        name
+impl From<ChannelBody> for ChannelChange {
+    fn from(b: ChannelBody) -> Self {
+        ChannelChange { name: b.name, config: b.config, enabled: b.enabled }
     }
 }
 
 async fn create_channel(
     State(state): State<AppState>,
     caller: Caller,
-    Json(b): Json<ChannelBody>,
+    Json(mut b): Json<ChannelBody>,
 ) -> ApiResult<Json<Value>> {
     caller.admin()?;
-    let kind = b.kind.ok_or_else(|| invalid("kind is required"))?;
-    if memex_notify::provider(&kind).is_none() {
-        return Err(invalid("unknown channel kind"));
-    }
-    let config = memex_notify::merge_config(&kind, &json!({}), &b.config.unwrap_or_else(|| json!({})));
-    check_config(&kind, &config)?;
-    let channel = NotifyChannel {
-        id: new_id(),
-        name: clean_channel_name(b.name, &kind),
-        kind,
-        config,
-        enabled: b.enabled.unwrap_or(true),
-        created_at: now(),
-    };
-    let c = channel.clone();
-    state.run(move |svc| svc.store.upsert_notify_channel(&c)).await?;
+    let kind = b.kind.take().ok_or_else(|| invalid("kind is required"))?;
+    let channel = state.run(move |svc| admin::create_channel(&svc.store, &kind, b.into())).await?;
     Ok(Json(json!({ "channel": channel_json(&channel) })))
 }
 
@@ -189,25 +164,7 @@ async fn update_channel(
     Json(b): Json<ChannelBody>,
 ) -> ApiResult<Json<Value>> {
     caller.admin()?;
-    let channel = state
-        .run(move |svc| {
-            let mut c = svc.store.get_notify_channel(&id)?.ok_or_else(|| Error::not_found("channel"))?;
-            if let Some(new) = &b.config {
-                // Secrets left blank by the form keep their stored value.
-                c.config = memex_notify::merge_config(&c.kind, &c.config, new);
-                memex_notify::build(&c.kind, &c.config)
-                    .map_err(|e| Error::invalid("error-invalid", e.to_string()))?;
-            }
-            if b.name.is_some() {
-                c.name = clean_channel_name(b.name, &c.kind);
-            }
-            if let Some(enabled) = b.enabled {
-                c.enabled = enabled;
-            }
-            svc.store.upsert_notify_channel(&c)?;
-            Ok(c)
-        })
-        .await?;
+    let channel = state.run(move |svc| admin::update_channel(&svc.store, &id, b.into())).await?;
     Ok(Json(json!({ "channel": channel_json(&channel) })))
 }
 

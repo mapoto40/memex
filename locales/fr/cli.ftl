@@ -15,14 +15,82 @@ cli-prompt-select-help = Flèches haut/bas pour te déplacer, Entrée pour chois
 
 cli-menu-welcome = Memex { $version } - assistant d'installation
 cli-menu-title = Que veux-tu faire ?
-cli-menu-install = Installer Memex sur cette machine
-cli-menu-update = Mettre à jour Memex
-cli-menu-status = Afficher l'état
-cli-menu-backup = Sauvegarder
-cli-menu-restore = Restaurer une sauvegarde
-cli-menu-reset = Réinitialiser (mot de passe perdu, ou tout effacer)
-cli-menu-uninstall = Désinstaller
+cli-menu-title-fresh = Memex n'est pas encore installé sur cette machine.
+cli-menu-needs-data = Indisponible : cette instance n'a pas encore de données (le serveur n'a jamais démarré).
+cli-menu-back = Retour
 cli-menu-quit = Quitter
+cli-menu-install = Installer Memex sur cette machine
+cli-menu-install-help = Demande comment on accède à l'instance, montre le plan, puis met tout en place.
+cli-menu-reinstall = Réinstaller ou changer l'accès
+cli-menu-reinstall-help = Passer de l'adresse IP au nom de domaine ou au tunnel, ou réparer l'installation. Les données sont conservées.
+cli-menu-update = Mettre à jour Memex
+cli-menu-update-help = Vérifier s'il existe une nouvelle version, l'installer, ou revenir à la précédente.
+cli-menu-status = Afficher l'état
+cli-menu-status-help = Version, service, adresse, données, mises à jour et recherche sémantique.
+cli-menu-backup = Sauvegarder
+cli-menu-backup-help = Écrit une archive de tout ; fonctionne pendant que le serveur tourne.
+cli-menu-restore = Restaurer une sauvegarde
+cli-menu-restore-help = Remplace les données par le contenu d'une archive de sauvegarde.
+cli-menu-config = Configuration
+cli-menu-config-help = Adresse publique, mode de mise à jour, nom de l'instance et autres réglages.
+cli-menu-notify = Notifications
+cli-menu-notify-help = E-mail (SMTP, Resend), Telegram, SMS, WhatsApp et webhooks.
+cli-menu-notify-empty = Notifications - aucun canal pour l'instant
+cli-menu-model = Recherche sémantique
+cli-menu-model-help = Installer ou retirer le modèle qui retrouve les notes par leur sens.
+cli-menu-admin = Accès administrateur
+cli-menu-admin-help = Mot de passe perdu, ou premier compte administrateur.
+cli-menu-erase = Tout effacer
+cli-menu-erase-help = Supprime tous les cerveaux, utilisateurs et réglages, après une sauvegarde et deux confirmations.
+cli-menu-uninstall = Désinstaller
+cli-menu-uninstall-help = Retire Memex de cette machine ; les données sont conservées sauf si tu demandes le contraire.
+cli-menu-update-install = Vérifier et installer la nouvelle version
+cli-menu-update-install-help = Télécharge la dernière version, vérifie sa signature et redémarre le service.
+cli-menu-update-check = Vérifier seulement
+cli-menu-update-check-help = Indique s'il existe une nouvelle version, sans l'installer.
+cli-menu-update-rollback = Revenir à la version précédente
+cli-menu-update-rollback-help = Remet le programme qui était installé avant la dernière mise à jour.
+cli-menu-config-entry = { $label } : { $value }
+cli-menu-config-show = Afficher tous les réglages
+cli-menu-config-show-help = Liste tous les réglages, où chacun est enregistré et ceux que `memex install` décide.
+cli-menu-notify-add = Ajouter un canal
+cli-menu-notify-add-help = Choisis un fournisseur, remplis ses réglages, puis envoie un message de test.
+cli-menu-channel-help = Tester, modifier, activer ou désactiver, ou supprimer ce canal.
+cli-menu-channel-test = Envoyer un message de test
+cli-menu-channel-test-help = Envoie un message par ce canal et affiche la réponse du fournisseur.
+cli-menu-channel-edit = Modifier les réglages
+cli-menu-channel-edit-help = Les secrets ne sont jamais affichés : laisse-les vides pour les conserver.
+cli-menu-channel-disable = Désactiver
+cli-menu-channel-disable-help = Conserve les réglages mais n'envoie plus rien par ce canal.
+cli-menu-channel-enable = Activer
+cli-menu-channel-enable-help = Recommence à envoyer par ce canal.
+cli-menu-channel-remove = Supprimer
+cli-menu-channel-remove-help = Supprime ce canal et les préférences qui l'utilisent.
+cli-menu-model-status = Afficher l'état de la recherche sémantique
+cli-menu-model-status-help = Si elle est activée, quel modèle est installé et combien de notes sont indexées.
+cli-menu-model-install = Installer le modèle et l'activer
+cli-menu-model-install-help = Télécharge le modèle (plusieurs centaines de mégaoctets) et le vérifie.
+cli-menu-model-remove = Retirer le modèle et la désactiver
+cli-menu-model-remove-help = La recherche redevient une recherche par mots ; les notes ne sont pas touchées.
+cli-menu-admin-link = Lien de réinitialisation du mot de passe
+cli-menu-admin-link-help = Crée un lien à usage unique pour choisir un nouveau mot de passe administrateur.
+cli-menu-admin-key = Clé d'installation
+cli-menu-admin-key-help = Affiche une nouvelle clé pour créer le premier compte (seulement tant qu'aucun compte n'existe).
+
+## Interface plein écran
+
+cli-tui-not-installed = Pas encore installé sur cette machine
+cli-tui-scroll = { $above } au-dessus, { $below } en dessous
+cli-tui-yes = Oui
+cli-tui-no = Non
+cli-tui-keys-menu = ↑ ↓ ← → se déplacer   Entrée choisir   q ou Échap quitter
+cli-tui-keys-submenu = ↑ ↓ ← → se déplacer   Entrée choisir   Échap retour
+cli-tui-keys-select = ↑ ↓ se déplacer   Entrée choisir   Échap annuler   PgPréc PgSuiv défiler
+cli-tui-keys-confirm = ← → se déplacer   Entrée valider   o / n répondre   Échap annuler
+cli-tui-keys-form = Tab ↑ ↓ changer de champ   ← → changer un choix   Entrée suivant, puis enregistrer   Échap annuler
+cli-tui-keys-input = Entrée valider   Échap annuler   Ctrl-U effacer
+cli-tui-keys-running = En cours...   ↑ ↓ PgPréc PgSuiv défiler   Ctrl-C interrompre
+cli-tui-keys-done = Entrée ou Échap retour au menu   ↑ ↓ PgPréc PgSuiv défiler
 
 ## Installation : questions
 
@@ -217,3 +285,70 @@ cli-model-remove-purged = { $chunks } vecteurs enregistrés ont été supprimés
 cli-model-remove-kept = Les vecteurs déjà calculés ont été conservés (`memex model remove --purge` les supprime).
 cli-error-model-source = { $path } n'existe pas. Indique un dossier de modèle ou une archive memex-model-*.tar.gz.
 cli-error-model-install = Le modèle n'a pas pu être installé : { $error }
+
+## Configuration (`memex config`)
+
+cli-config-public-url = Adresse publique
+cli-config-public-url-help = URL de base utilisée dans les liens que Memex envoie (invitations, mots de passe) et donnée aux clients IA. Vide : l'adresse locale, ou celle annoncée par un tunnel rapide.
+cli-config-trusted-proxy = Derrière un proxy inverse
+cli-config-trusted-proxy-help = Faire confiance aux en-têtes X-Forwarded-*. À activer seulement si nginx, Apache ou un tunnel est placé devant Memex.
+cli-config-tls-email = E-mail de contact du certificat
+cli-config-tls-email-help = Adresse donnée à Let's Encrypt pour le HTTPS intégré ; elle reçoit les avis d'expiration.
+cli-config-update-mode = Mises à jour
+cli-config-update-mode-help = auto : installées dès leur publication. notify : les administrateurs sont prévenus. manual : rien n'est vérifié.
+cli-config-instance-name = Nom de l'instance
+cli-config-instance-name-help = Affiché dans l'application et dans les messages envoyés par Memex.
+cli-config-allow-member-brains = Les membres peuvent créer des cerveaux
+cli-config-allow-member-brains-help = Désactivé, seuls les administrateurs créent des cerveaux.
+cli-config-yes = oui
+cli-config-no = non
+cli-config-empty = (non défini)
+cli-config-error-url = Donne une adresse de base comme https://cerveau.exemple.fr (http ou https, un hôte, rien après), ou laisse vide.
+cli-config-error-bool = Réponds true ou false.
+cli-config-error-email = Ce n'est pas une adresse e-mail.
+cli-config-error-choice = Choisis parmi : { $choices }.
+cli-config-error-no-file = Il n'y a pas de fichier de configuration à { $path }. Installe d'abord Memex (`memex install`), ou indique --config.
+cli-config-error-unknown = Réglage inconnu `{ $key }`. Réglages : { $keys }.
+cli-config-error-readonly = `{ $key }` est décidé par `memex install` : relance-le pour changer la façon d'accéder à l'instance.
+cli-config-section-file = Dans le fichier de configuration ({ $path }) - un changement demande un redémarrage :
+cli-config-section-database = Dans la base de données - un changement s'applique tout de suite, comme dans l'application :
+cli-config-section-install = Décidé par `memex install` (en lecture seule ici) :
+cli-config-show-hint = Pour en changer un : memex config set <réglage> <valeur>
+cli-config-set-done = { $key } = { $value }
+cli-config-unchanged = Rien à changer.
+cli-config-applies-now = Le serveur en marche utilise la nouvelle valeur immédiatement.
+cli-config-ask-restart = Le serveur doit redémarrer pour utiliser la nouvelle valeur. Le redémarrer maintenant ?
+cli-config-restarted = Le service a été redémarré.
+cli-config-restart-hint = Redémarre le serveur pour appliquer le changement : sudo systemctl restart memex
+cli-config-restart-later = Le serveur ne tourne pas comme service ici : le changement s'appliquera à son prochain démarrage.
+
+## Notifications (`memex notify`)
+
+cli-notify-none = Aucun canal de notification pour l'instant. Ajoutes-en un avec `memex notify set <nom> --kind <fournisseur>` (voir `memex notify providers`).
+cli-notify-enabled = activé
+cli-notify-disabled = désactivé
+cli-notify-optional = (facultatif)
+cli-notify-field-name = Nom du canal
+cli-notify-secret-keep = laisse vide pour conserver l'actuel
+cli-notify-secret-env = (secret ; peut être donné par { $variable })
+cli-notify-example = p. ex. { $example }
+cli-notify-ask-provider = Quel fournisseur ?
+cli-notify-saved = Canal « { $channel } » enregistré.
+cli-notify-applies-now = Le serveur en marche l'utilise dès le prochain message ; aucun redémarrage n'est nécessaire.
+cli-notify-fields-hint = Champs de { $kind } : { $fields } (donne-les avec --field nom=valeur ; voir `memex notify providers`).
+cli-notify-ask-test = Envoyer un message de test maintenant ?
+cli-notify-test-sending = Envoi d'un message de test par « { $channel } » à { $to }...
+cli-notify-test-ok = Envoyé : le fournisseur a accepté le message.
+cli-notify-test-failed = Le message de test n'a pas été envoyé. { $error }
+cli-notify-ask-remove = Supprimer le canal « { $channel } » ?
+cli-notify-removed = Canal « { $channel } » supprimé.
+cli-notify-error-unknown = Aucun canal ne s'appelle « { $channel } » (voir `memex notify list`).
+cli-notify-error-ambiguous = Plusieurs canaux s'appellent « { $name } ». Utilise plutôt un identifiant : { $ids }
+cli-notify-error-kind = Fournisseur inconnu `{ $kind }`. Fournisseurs : { $kinds }.
+cli-notify-error-kind-fixed = Le canal « { $channel } » utilise le fournisseur { $kind }, qui ne peut pas être changé. Supprime-le et crées-en un autre.
+cli-notify-error-need-kind = « { $channel } » n'existe pas encore : indique son fournisseur avec --kind ({ $kinds }).
+cli-notify-error-pair = `{ $pair }` n'est pas de la forme nom=valeur.
+cli-notify-error-field = Le fournisseur { $kind } n'a pas de champ `{ $field }`. Ses champs : { $fields }.
+cli-notify-error-number = `{ $field }` doit être un nombre.
+cli-notify-error-bool = `{ $field }` doit valoir true ou false.
+cli-notify-error-need-to = Personne à qui envoyer le test : indique le destinataire avec --to.

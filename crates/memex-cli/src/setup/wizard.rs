@@ -1,14 +1,16 @@
-//! Interactive prompts of the assistant (thin wrappers over `inquire`).
+//! Questions of the assistant. Asked line by line with `inquire`, or on the
+//! screens of the full-screen interface when it is running (see
+//! [`crate::front`]).
 
 use super::apply::Interact;
 use super::detect::Detected;
 use super::plan::{Answers, HttpsChoice, Mode, ProxyChoice};
 use super::proxy::normalize_domain;
+use crate::front::{self, Field, Form};
 use crate::ui::Ui;
 use anyhow::Result;
 use inquire::error::InquireError;
-use inquire::{Confirm, CustomType, Select, Text};
-use std::io::IsTerminal;
+use inquire::{Confirm, Password, PasswordDisplayMode, Select, Text};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
 
@@ -32,28 +34,49 @@ fn lift<T>(result: Result<T, InquireError>) -> Result<T> {
     }
 }
 
-/// True when a person is at the terminal.
+/// True when questions can be asked.
 pub fn interactive() -> bool {
-    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    front::interactive()
 }
+
+/// Question asked before the language is known, hence in both.
+pub const LANGUAGE_QUESTION: &str = "Language / Langue";
 
 /// First question of the assistant: the language.
 pub fn choose_language(current: &'static str) -> Result<&'static str> {
     let names: Vec<&str> = memex_i18n::LANGS.iter().map(|(_, name)| *name).collect();
     let start = memex_i18n::LANGS.iter().position(|(code, _)| *code == current).unwrap_or(0);
     let picked = lift(
-        Select::new("Language / Langue", names)
-            .with_starting_cursor(start)
-            .without_help_message()
-            .raw_prompt(),
+        Select::new(LANGUAGE_QUESTION, names).with_starting_cursor(start).without_help_message().raw_prompt(),
     )?;
     Ok(memex_i18n::LANGS[picked.index].0)
 }
 
+/// Most choices listed at once by a line-by-line question.
+const MAX_PAGE: usize = 20;
+
 /// Asks to pick one of `options`; returns its index.
 pub fn select(ui: Ui, message: &str, options: Vec<String>) -> Result<usize> {
+    select_from(ui, message, options, 0)
+}
+
+/// Like [`select`], with the cursor starting on `start`.
+pub fn select_from(ui: Ui, message: &str, options: Vec<String>, start: usize) -> Result<usize> {
+    if let Some(frontend) = front::active() {
+        return frontend.select(message, &options, start);
+    }
     let help = ui.t("cli-prompt-select-help");
-    let picked = lift(Select::new(message, options).with_help_message(&help).raw_prompt())?;
+    let start = start.min(options.len().saturating_sub(1));
+    // Show every choice at once: the menus are short, and a choice hidden
+    // below the fold is easily missed.
+    let page = options.len().clamp(1, MAX_PAGE);
+    let picked = lift(
+        Select::new(message, options)
+            .with_starting_cursor(start)
+            .with_page_size(page)
+            .with_help_message(&help)
+            .raw_prompt(),
+    )?;
     Ok(picked.index)
 }
 
@@ -68,6 +91,9 @@ fn parse_yes_no(answer: &str) -> Result<bool, ()> {
 
 /// Asks a yes/no question.
 pub fn confirm(ui: Ui, message: &str, default: bool) -> Result<bool> {
+    if let Some(frontend) = front::active() {
+        return frontend.confirm(message, default);
+    }
     let (yes, no) = (ui.t("cli-prompt-yes"), ui.t("cli-prompt-no"));
     let hint = if default {
         format!("{}/{}", yes.to_uppercase(), no)
@@ -90,6 +116,14 @@ pub fn confirm(ui: Ui, message: &str, default: bool) -> Result<bool> {
 
 /// Asks for a line of text.
 pub fn text(message: &str, default: Option<&str>) -> Result<String> {
+    if let Some(frontend) = front::active() {
+        let form = Form {
+            title: message.to_string(),
+            fields: vec![Field::text("", default.unwrap_or(""))],
+            error: None,
+        };
+        return Ok(frontend.form(&form)?.pop().unwrap_or_default().trim().to_string());
+    }
     let mut prompt = Text::new(message);
     if let Some(default) = default.filter(|d| !d.is_empty()) {
         prompt = prompt.with_default(default);
@@ -97,27 +131,71 @@ pub fn text(message: &str, default: Option<&str>) -> Result<String> {
     Ok(lift(prompt.prompt())?.trim().to_string())
 }
 
+/// Asks for a secret: what is typed is masked.
+pub fn secret(message: &str) -> Result<String> {
+    if let Some(frontend) = front::active() {
+        let form = Form { title: message.to_string(), fields: vec![Field::secret("")], error: None };
+        return Ok(frontend.form(&form)?.pop().unwrap_or_default().trim().to_string());
+    }
+    let prompt = Password::new(message)
+        .with_display_mode(PasswordDisplayMode::Masked)
+        .without_confirmation()
+        .with_help_message("");
+    Ok(lift(prompt.prompt())?.trim().to_string())
+}
+
+/// Asks every field of `form`; returns one value per field. Line by line,
+/// the fields are asked one after the other.
+pub fn form(form: &Form) -> Result<Vec<String>> {
+    if let Some(frontend) = front::active() {
+        return frontend.form(form);
+    }
+    if !form.title.is_empty() {
+        println!("{}", form.title);
+    }
+    form.fields
+        .iter()
+        .map(|field| {
+            let message = if field.hint.is_empty() || !field.options.is_empty() {
+                field.label.clone()
+            } else {
+                format!("{} ({})", field.label, field.hint)
+            };
+            if !field.options.is_empty() {
+                let start = field.options.iter().position(|o| *o == field.value).unwrap_or(0);
+                let picked = lift(
+                    Select::new(&message, field.options.clone())
+                        .with_starting_cursor(start)
+                        .without_help_message()
+                        .raw_prompt(),
+                )?;
+                Ok(picked.value)
+            } else if field.secret {
+                secret(&message)
+            } else {
+                text(&message, Some(&field.value))
+            }
+        })
+        .collect()
+}
+
+/// A port number typed by the person: 1 to 65535.
+fn parse_port(answer: &str) -> Option<u16> {
+    answer.trim().parse::<u16>().ok().filter(|port| *port != 0)
+}
+
 fn ask_port(ui: Ui, default: u16) -> Result<u16> {
     let message = ui.ta("cli-install-ask-port", &[("port", &default.to_string())]);
-    let error = ui.t("cli-error-port-invalid");
-    loop {
-        let port =
-            lift(CustomType::<u16>::new(&message).with_default(default).with_error_message(&error).prompt())?;
-        if port != 0 {
-            return Ok(port);
-        }
-        println!("{error}");
-    }
+    let form = Form { title: message, fields: vec![Field::text("", default.to_string())], error: None };
+    front::fill(form, |values| parse_port(&values[0]).ok_or_else(|| ui.t("cli-error-port-invalid")))
 }
 
 fn ask_domain(ui: Ui, message_key: &str) -> Result<String> {
-    loop {
-        let answer = text(&ui.t(message_key), None)?;
-        match normalize_domain(&answer) {
-            Some(domain) => return Ok(domain),
-            None => println!("{}", ui.ta("cli-error-domain-invalid", &[("domain", &answer)])),
-        }
-    }
+    let form = Form { title: ui.t(message_key), fields: vec![Field::text("", "")], error: None };
+    front::fill(form, |values| {
+        normalize_domain(&values[0])
+            .ok_or_else(|| ui.ta("cli-error-domain-invalid", &[("domain", values[0].trim())]))
+    })
 }
 
 /// Where a domain leads, compared with this machine.
@@ -162,20 +240,19 @@ fn wait_for_dns(ui: Ui, domain: &str, primary_ip: Option<&str>) -> Result<bool> 
         Some(ip) => ip.to_string(),
         None => ui.t("cli-install-dns-this-machine"),
     };
-    println!(
-        "{}",
-        ui.ta("cli-install-dns-record", &[("domain", domain), ("type", record), ("address", &address)])
+    front::say(
+        &ui.ta("cli-install-dns-record", &[("domain", domain), ("type", record), ("address", &address)]),
     );
     loop {
         match classify_dns(&resolve(domain), here) {
             Dns::Here => {
-                println!("{}", ui.ta("cli-install-dns-ok", &[("domain", domain)]));
+                front::say(&ui.ta("cli-install-dns-ok", &[("domain", domain)]));
                 return Ok(true);
             }
-            Dns::Unresolved => println!("{}", ui.ta("cli-install-dns-unresolved", &[("domain", domain)])),
+            Dns::Unresolved => front::say(&ui.ta("cli-install-dns-unresolved", &[("domain", domain)])),
             Dns::Elsewhere(found) => {
                 let found = found.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", ");
-                println!("{}", ui.ta("cli-install-dns-elsewhere", &[("domain", domain), ("found", &found)]));
+                front::say(&ui.ta("cli-install-dns-elsewhere", &[("domain", domain), ("found", &found)]));
             }
         }
         let choice = select(
@@ -229,7 +306,7 @@ pub fn ask_install(ui: Ui, det: &Detected, base: Answers) -> Result<Answers> {
                 }
                 _ => ui.t("cli-install-found-nothing"),
             };
-            println!("{found}");
+            front::say(&found);
             let direct = holder.is_none() && det.nginx.is_none() && det.apache.is_none();
             let https_question = if direct || det.certbot {
                 ui.t("cli-install-ask-https")
@@ -252,7 +329,7 @@ pub fn ask_install(ui: Ui, det: &Detected, base: Answers) -> Result<Answers> {
             }
         }
         _ => {
-            println!("{}", ui.t("cli-install-tunnel-explain"));
+            front::say(&ui.t("cli-install-tunnel-explain"));
             let kind = select(
                 ui,
                 &ui.t("cli-install-ask-tunnel"),
@@ -262,9 +339,10 @@ pub fn ask_install(ui: Ui, det: &Detected, base: Answers) -> Result<Answers> {
                 answers.mode = Mode::TunnelQuick;
             } else {
                 answers.mode = Mode::TunnelNamed;
-                println!("{}", ui.t("cli-install-named-explain"));
+                front::say(&ui.t("cli-install-named-explain"));
                 loop {
-                    answers.tunnel_token = text(&ui.t("cli-install-ask-token"), None)?;
+                    // The token gives control of the tunnel: never echo it.
+                    answers.tunnel_token = secret(&ui.t("cli-install-ask-token"))?;
                     if !answers.tunnel_token.is_empty() {
                         break;
                     }
@@ -286,7 +364,7 @@ impl Interact for Prompting {
     }
 
     fn progress(&self, line: &str) {
-        println!("  {line}");
+        front::say(&format!("  {line}"));
     }
 }
 
@@ -303,6 +381,14 @@ mod tests {
             assert_eq!(parse_yes_no(no), Ok(false), "{no}");
         }
         assert!(parse_yes_no("maybe").is_err());
+    }
+
+    #[test]
+    fn ports_are_checked() {
+        assert_eq!(parse_port(" 8787 "), Some(8787));
+        for bad in ["0", "65536", "-1", "http", ""] {
+            assert_eq!(parse_port(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -15,14 +15,82 @@ cli-prompt-select-help = Up/down arrows to move, Enter to choose, Esc to cancel
 
 cli-menu-welcome = Memex { $version } - setup assistant
 cli-menu-title = What do you want to do?
-cli-menu-install = Install Memex on this machine
-cli-menu-update = Update Memex
-cli-menu-status = Show the status
-cli-menu-backup = Back up
-cli-menu-restore = Restore a backup
-cli-menu-reset = Reset (lost password, or erase everything)
-cli-menu-uninstall = Uninstall
+cli-menu-title-fresh = Memex is not installed on this machine yet.
+cli-menu-needs-data = Not available: this instance has no data yet (the server has never started).
+cli-menu-back = Back
 cli-menu-quit = Quit
+cli-menu-install = Install Memex on this machine
+cli-menu-install-help = Asks how the instance is reached, shows the plan, then sets everything up.
+cli-menu-reinstall = Reinstall or change the access
+cli-menu-reinstall-help = Switch between IP address, domain name and tunnel, or repair the installation. The data is kept.
+cli-menu-update = Update Memex
+cli-menu-update-help = Check for a new version, install it, or return to the previous one.
+cli-menu-status = Show the status
+cli-menu-status-help = Version, service, address, data, updates and semantic search.
+cli-menu-backup = Back up
+cli-menu-backup-help = Writes an archive of everything; works while the server runs.
+cli-menu-restore = Restore a backup
+cli-menu-restore-help = Replaces the data with the content of a backup archive.
+cli-menu-config = Configuration
+cli-menu-config-help = Public address, update mode, instance name and other settings.
+cli-menu-notify = Notifications
+cli-menu-notify-help = E-mail (SMTP, Resend), Telegram, SMS, WhatsApp and webhooks.
+cli-menu-notify-empty = Notifications - no channel yet
+cli-menu-model = Semantic search
+cli-menu-model-help = Install or remove the model that finds notes by meaning.
+cli-menu-admin = Administrator access
+cli-menu-admin-help = Lost password, or first administrator account.
+cli-menu-erase = Erase everything
+cli-menu-erase-help = Deletes every brain, user and setting, after a backup and two confirmations.
+cli-menu-uninstall = Uninstall
+cli-menu-uninstall-help = Removes Memex from this machine; the data is kept unless you ask otherwise.
+cli-menu-update-install = Check and install the new version
+cli-menu-update-install-help = Downloads the latest release, verifies its signature and restarts the service.
+cli-menu-update-check = Only check
+cli-menu-update-check-help = Says whether a new version exists, without installing it.
+cli-menu-update-rollback = Return to the previous version
+cli-menu-update-rollback-help = Puts back the program that was installed before the last update.
+cli-menu-config-entry = { $label }: { $value }
+cli-menu-config-show = Show every setting
+cli-menu-config-show-help = Lists all settings, where each one is stored and which ones `memex install` decides.
+cli-menu-notify-add = Add a channel
+cli-menu-notify-add-help = Choose a provider, fill in its settings, then send a test message.
+cli-menu-channel-help = Test, change, turn on or off, or remove this channel.
+cli-menu-channel-test = Send a test message
+cli-menu-channel-test-help = Sends a message through this channel and shows the provider's answer.
+cli-menu-channel-edit = Change the settings
+cli-menu-channel-edit-help = Secrets are never displayed: leave them empty to keep them.
+cli-menu-channel-disable = Turn off
+cli-menu-channel-disable-help = Keeps the settings but stops sending through this channel.
+cli-menu-channel-enable = Turn on
+cli-menu-channel-enable-help = Starts sending through this channel again.
+cli-menu-channel-remove = Remove
+cli-menu-channel-remove-help = Deletes this channel and the preferences that use it.
+cli-menu-model-status = Show the state of semantic search
+cli-menu-model-status-help = Whether it is on, which model is installed and how many notes are indexed.
+cli-menu-model-install = Install the model and turn it on
+cli-menu-model-install-help = Downloads the model (several hundred megabytes) and verifies it.
+cli-menu-model-remove = Remove the model and turn it off
+cli-menu-model-remove-help = Search goes back to words only; the notes are not touched.
+cli-menu-admin-link = Password-reset link
+cli-menu-admin-link-help = Creates a single-use link to choose a new administrator password.
+cli-menu-admin-key = Setup key
+cli-menu-admin-key-help = Prints a fresh key to create the first account (only while no account exists).
+
+## Full-screen interface
+
+cli-tui-not-installed = Not installed on this machine yet
+cli-tui-scroll = { $above } above, { $below } below
+cli-tui-yes = Yes
+cli-tui-no = No
+cli-tui-keys-menu = ↑ ↓ ← → move   Enter choose   q or Esc quit
+cli-tui-keys-submenu = ↑ ↓ ← → move   Enter choose   Esc back
+cli-tui-keys-select = ↑ ↓ move   Enter choose   Esc cancel   PgUp PgDn scroll
+cli-tui-keys-confirm = ← → move   Enter confirm   y / n answer   Esc cancel
+cli-tui-keys-form = Tab ↑ ↓ change field   ← → change a choice   Enter next, then save   Esc cancel
+cli-tui-keys-input = Enter confirm   Esc cancel   Ctrl-U clear
+cli-tui-keys-running = In progress...   ↑ ↓ PgUp PgDn scroll   Ctrl-C interrupt
+cli-tui-keys-done = Enter or Esc back to the menu   ↑ ↓ PgUp PgDn scroll
 
 ## Install: questions
 
@@ -217,3 +285,70 @@ cli-model-remove-purged = { $chunks } stored vectors were deleted.
 cli-model-remove-kept = The vectors already computed were kept (`memex model remove --purge` deletes them).
 cli-error-model-source = { $path } does not exist. Give a model directory or a memex-model-*.tar.gz archive.
 cli-error-model-install = The model could not be installed: { $error }
+
+## Configuration (`memex config`)
+
+cli-config-public-url = Public address
+cli-config-public-url-help = Base URL used in the links Memex sends (invitations, password resets) and given to AI clients. Empty: the local address, or the one a quick tunnel announces.
+cli-config-trusted-proxy = Behind a reverse proxy
+cli-config-trusted-proxy-help = Trust the X-Forwarded-* headers. Turn it on only when nginx, Apache or a tunnel sits in front of Memex.
+cli-config-tls-email = Certificate contact e-mail
+cli-config-tls-email-help = Address given to Let's Encrypt for the built-in HTTPS; it receives expiry warnings.
+cli-config-update-mode = Updates
+cli-config-update-mode-help = auto: installed as soon as they are published. notify: administrators are told. manual: nothing is checked.
+cli-config-instance-name = Instance name
+cli-config-instance-name-help = Shown in the app and in the messages Memex sends.
+cli-config-allow-member-brains = Members can create brains
+cli-config-allow-member-brains-help = When off, only administrators create brains.
+cli-config-yes = yes
+cli-config-no = no
+cli-config-empty = (not set)
+cli-config-error-url = Give a base address such as https://brain.example.com (http or https, a host, nothing after it), or leave it empty.
+cli-config-error-bool = Answer true or false.
+cli-config-error-email = This is not an e-mail address.
+cli-config-error-choice = Choose one of: { $choices }.
+cli-config-error-no-file = There is no configuration file at { $path }. Install Memex first (`memex install`), or pass --config.
+cli-config-error-unknown = Unknown setting `{ $key }`. Settings: { $keys }.
+cli-config-error-readonly = `{ $key }` is decided by `memex install`: run it again to change how the instance is reached.
+cli-config-section-file = In the configuration file ({ $path }) - a change needs a restart:
+cli-config-section-database = In the database - a change applies immediately, as in the app:
+cli-config-section-install = Decided by `memex install` (read-only here):
+cli-config-show-hint = Change one with: memex config set <setting> <value>
+cli-config-set-done = { $key } = { $value }
+cli-config-unchanged = Nothing to change.
+cli-config-applies-now = The running server uses the new value immediately.
+cli-config-ask-restart = The server must restart to use the new value. Restart it now?
+cli-config-restarted = The service was restarted.
+cli-config-restart-hint = Restart the server to apply the change: sudo systemctl restart memex
+cli-config-restart-later = The server is not running as a service here: the change applies the next time it starts.
+
+## Notifications (`memex notify`)
+
+cli-notify-none = No notification channel yet. Add one with `memex notify set <name> --kind <provider>` (see `memex notify providers`).
+cli-notify-enabled = on
+cli-notify-disabled = off
+cli-notify-optional = (optional)
+cli-notify-field-name = Name of the channel
+cli-notify-secret-keep = leave empty to keep the current one
+cli-notify-secret-env = (secret; can be given as { $variable })
+cli-notify-example = e.g. { $example }
+cli-notify-ask-provider = Which provider?
+cli-notify-saved = Channel "{ $channel }" saved.
+cli-notify-applies-now = The running server uses it from the next message on; no restart is needed.
+cli-notify-fields-hint = Fields of { $kind }: { $fields } (give them with --field name=value; see `memex notify providers`).
+cli-notify-ask-test = Send a test message now?
+cli-notify-test-sending = Sending a test message through "{ $channel }" to { $to }...
+cli-notify-test-ok = Sent: the provider accepted the message.
+cli-notify-test-failed = The test message was not sent. { $error }
+cli-notify-ask-remove = Remove the channel "{ $channel }"?
+cli-notify-removed = Channel "{ $channel }" removed.
+cli-notify-error-unknown = No channel is named "{ $channel }" (see `memex notify list`).
+cli-notify-error-ambiguous = Several channels are named "{ $name }". Use an id instead: { $ids }
+cli-notify-error-kind = Unknown provider `{ $kind }`. Providers: { $kinds }.
+cli-notify-error-kind-fixed = The channel "{ $channel }" uses the provider { $kind }, which cannot be changed. Remove it and create another one.
+cli-notify-error-need-kind = "{ $channel }" does not exist yet: give its provider with --kind ({ $kinds }).
+cli-notify-error-pair = `{ $pair }` is not of the form name=value.
+cli-notify-error-field = The provider { $kind } has no field `{ $field }`. Its fields: { $fields }.
+cli-notify-error-number = `{ $field }` must be a number.
+cli-notify-error-bool = `{ $field }` must be true or false.
+cli-notify-error-need-to = Nobody to send the test to: give the recipient with --to.

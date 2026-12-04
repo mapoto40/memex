@@ -4,6 +4,7 @@
 //! Handlers are thin: they authenticate the caller, then call
 //! `memex-service` / `memex-auth`, which enforce the rules.
 
+pub mod admin;
 pub mod error;
 pub mod extract;
 pub mod hooks;

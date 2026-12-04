@@ -27,7 +27,7 @@ impl Interact for AssumeYes {
         true
     }
     fn progress(&self, line: &str) {
-        println!("  {line}");
+        crate::front::say(&format!("  {line}"));
     }
 }
 
@@ -53,7 +53,7 @@ const HEALTH_TRIES: u32 = 30;
 const ACME_HEALTH_TRIES: u32 = 90;
 const TUNNEL_URL_TRIES: u32 = 40;
 
-fn config_text(config: &Config) -> Result<String> {
+pub(crate) fn config_text(config: &Config) -> Result<String> {
     Ok(format!(
         "# Memex server configuration, written by `memex install`.\n\
          # Only what is needed to start the server lives here; everything else is\n\

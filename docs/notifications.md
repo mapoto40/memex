@@ -23,6 +23,73 @@ let channel = memex_notify::build("smtp", &stored_config)?;
 channel.send("ada@example.org", &message).await?;
 ```
 
+## Configuring channels
+
+Channels are managed by an administrator, in two equivalent places: the
+**Notifications** page of the administration in the app, and the `memex`
+program on the server. Both go through the same code and the same rules, and
+write to the same place (the database of the instance, where secrets are
+encrypted at rest).
+
+### From the assistant
+
+`sudo memex`, then **Notifications**: the screen lists the channels with
+their state, and offers to add one. Adding a channel asks for the provider,
+then shows a form with the fields of that provider (those of the tables
+below); secrets are masked while typed and never shown again. A channel can
+then be edited, turned off and on, tested and removed. An invalid value (a
+sender address that is not one, a missing key) is refused in the form, with
+the reason.
+
+**Send a test message** asks for a recipient and shows what the provider
+answered, success or refusal, which is the quickest way to find a wrong key
+or an unverified sender domain.
+
+### From the command line
+
+```sh
+# What can be configured, and with which fields
+sudo memex notify providers
+
+# Create a channel; the secret comes from the environment
+sudo MEMEX_NOTIFY_API_KEY=re_xxxxxxxx memex notify set mail \
+    --kind resend --field 'from=Memex <memex@example.org>'
+
+# Check it, with the provider's answer
+sudo memex notify test mail --to you@example.org
+
+# Change a field, turn the channel off, list, remove
+sudo memex notify set mail --field 'from=Team <team@example.org>'
+sudo memex notify set mail --disable
+sudo memex notify list
+sudo memex notify remove mail --yes
+```
+
+| Command | Effect |
+| --- | --- |
+| `memex notify list` | The channels, their state and their fields. Secrets appear as `********`. |
+| `memex notify providers` | The providers and the fields each one takes. |
+| `memex notify set <channel>` | Creates the channel (`--kind` is then required) or changes it. `--field KEY=VALUE` is repeatable and an empty value clears the field; `--name` renames; `--enable` and `--disable` switch it. Fields that are not given keep their value. |
+| `memex notify test <channel>` | Sends a test message. `--to` is the recipient; by default, the first administrator's address for that kind of channel. |
+| `memex notify remove <channel>` | Deletes the channel, after confirmation (`--yes` to skip it). |
+
+`<channel>` is the name of the channel, or its id.
+
+A secret given with `--field` ends up in the shell history and is visible in
+the list of processes while the command runs. Pass it in the environment
+instead: `MEMEX_NOTIFY_<FIELD>`, with the field name in capitals
+(`MEMEX_NOTIFY_API_KEY`, `MEMEX_NOTIFY_PASSWORD`, `MEMEX_NOTIFY_BOT_TOKEN`,
+`MEMEX_NOTIFY_AUTH_TOKEN`). In a terminal, `memex notify set <channel>`
+without any field opens the form instead.
+
+### No restart needed
+
+The server does not keep channels in its configuration: it reads them from
+the database each time it has something to send, and rebuilds a channel when
+its settings changed. A channel created, changed, disabled or removed with
+`memex notify` — or in the app — is therefore used by the running server from
+the next message on. Nothing has to be restarted or reloaded.
+
 ## When no channel is configured
 
 Notifications are optional. On an instance without any channel — or when the

@@ -24,6 +24,9 @@ struct Cli {
     /// Language of the messages (en, fr). Default: from the environment.
     #[arg(long, global = true, env = "MEMEX_LANG")]
     lang: Option<String>,
+    /// Line-by-line questions instead of the full-screen interface.
+    #[arg(long, global = true)]
+    plain: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -32,7 +35,7 @@ struct Cli {
 enum Command {
     /// Run the server.
     Serve,
-    /// Interactive assistant: install, update, back up, restore, reset, uninstall.
+    /// Interactive assistant: every command below, from menus.
     Setup,
     /// Install Memex on this machine (asks questions unless --mode is given).
     Install(commands::InstallArgs),
@@ -55,6 +58,16 @@ enum Command {
         #[command(subcommand)]
         command: memex_cli::model::ModelCommand,
     },
+    /// Show or change the settings of this instance.
+    Config {
+        #[command(subcommand)]
+        command: memex_cli::settings::ConfigCommand,
+    },
+    /// Manage the notification channels (e-mail, Telegram, SMS, webhooks).
+    Notify {
+        #[command(subcommand)]
+        command: memex_cli::notify::NotifyCommand,
+    },
     /// Print a fresh setup key (only while no account exists).
     AdminKey,
     /// Print the version.
@@ -75,6 +88,9 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if cli.plain {
+        memex_cli::front::force_plain();
+    }
     let command = match cli.command {
         Some(command) => command,
         // `memex` alone opens the assistant when someone is at the terminal.
@@ -108,6 +124,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::Uninstall(args) => commands::uninstall(&ctx, &args),
         Command::Reindex => commands::reindex(&ctx),
         Command::Model { command } => commands::model(&ctx, &command),
+        Command::Config { command } => memex_cli::settings::command(&ctx, &command),
+        Command::Notify { command } => memex_cli::notify::command(&ctx, &command),
         Command::AdminKey => commands::admin_key(&ctx),
         Command::Version => {
             println!("memex {}", memex_cli::VERSION);

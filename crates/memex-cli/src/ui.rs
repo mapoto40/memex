@@ -24,19 +24,19 @@ impl Ui {
         i18n::t_args(self.lang, key, args)
     }
 
-    /// Prints a translated line.
+    /// Shows a translated line.
     pub fn say(&self, key: &str) {
-        println!("{}", self.t(key));
+        crate::front::say(&self.t(key));
     }
 
-    /// Prints a translated line with arguments.
+    /// Shows a translated line with arguments.
     pub fn say_args(&self, key: &str, args: &[(&str, &str)]) {
-        println!("{}", self.ta(key, args));
+        crate::front::say(&self.ta(key, args));
     }
 
-    /// Prints a translated warning on stderr.
+    /// Shows a translated warning.
     pub fn warn(&self, text: &str) {
-        eprintln!("{} {text}", self.t("cli-warning"));
+        crate::front::complain(&format!("{} {text}", self.t("cli-warning")));
     }
 }
 

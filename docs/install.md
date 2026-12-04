@@ -51,18 +51,123 @@ install, download the archive and its `.minisig` and run
 
 ## The assistant
 
-`memex` with no argument (or `memex setup`) opens a menu: **Install, Update,
-Status, Backup, Restore, Reset, Uninstall, Quit**. Every entry is also a
-subcommand with flags, so everything can be scripted:
+`memex` with no argument (or `memex setup`) opens the assistant. In a
+terminal it takes the whole screen, like `top` or a text editor: the screen
+is cleared, a header shows the version, the address of the instance and the
+state of the service, and every action is a box to select.
+
+```
+╭ Memex 0.1.0 ───────────────────────────────────────────── Service: active ╮
+│ Address: https://brain.example.com                                        │
+╰───────────────────────────────────────────────────────────────────────────╯
+ What do you want to do?
+ ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭───────────────────────────────────╮
+ ┃ ❯ Reinstall or change the access   ┃│   Notifications                   │
+ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰───────────────────────────────────╯
+ ╭────────────────────────────────────╮╭───────────────────────────────────╮
+ │   Update Memex                     ││   Semantic search                 │
+ ╰────────────────────────────────────╯╰───────────────────────────────────╯
+ ╭────────────────────────────────────╮╭───────────────────────────────────╮
+ │   Show the status                  ││   Administrator access            │
+ ╰────────────────────────────────────╯╰───────────────────────────────────╯
+ …
+ Switch between IP address, domain name and tunnel, or repair the installation.
+ ↑ ↓ ← → move   Enter choose   q or Esc quit
+```
+
+| Key | Effect |
+| --- | --- |
+| Arrows, or `h` `j` `k` `l` | Move between the boxes. |
+| `Enter` | Choose; in a form, go to the next field, then save. |
+| `Esc` | Go back, or cancel a question. On the first menu, `q` or `Esc` quits. |
+| `Tab`, `Shift-Tab` | Next and previous field of a form. |
+| `PgUp`, `PgDn` | Scroll the output of an action. |
+| `Ctrl-C` | Quit. While an action runs, this interrupts it. |
+
+The menu offers **Install** (or **Reinstall or change the access** once
+installed), **Update, Status, Back up, Restore, Configuration, Notifications,
+Semantic search, Administrator access, Erase everything, Uninstall**. Only
+what applies is shown: on a machine without Memex the menu is reduced to the
+installation, and an entry that cannot be used in the current state is greyed
+out with the reason. The line under the boxes describes the highlighted one.
+On a narrow or short terminal the boxes become plain lines. Secrets (a tunnel token, an API key) are typed masked. What an
+action prints stays on screen until you leave it; anything you must keep (the
+admin key and the setup link, a password-reset link) is printed again on the
+normal screen when the assistant closes, so it remains in the scrollback.
+
+The terminal is given back in its previous state on exit, on `Ctrl-C`, when
+the program is terminated, and if it crashes.
+
+### Line-by-line mode
+
+The full-screen interface is used only when both the input and the output are
+a terminal. Otherwise the same questions are asked one line at a time, with
+the same answers and the same result. That mode is selected automatically
+when `TERM` is `dumb` (or unset), and on request with the global `--plain`
+flag:
+
+```sh
+sudo memex --plain
+sudo memex --plain install
+```
+
+Without a terminal at all (a script, a pipe), nothing is asked: commands need
+their flags, as described under [Scripted installation](#scripted-installation).
+
+### Commands
+
+Every entry of the menu is also a subcommand with flags, so everything can be
+scripted:
 
 ```
 memex install     memex update      memex status     memex backup
 memex restore     memex reset       memex uninstall  memex reindex
 memex admin-key   memex version     memex serve      memex model
+memex config      memex notify
 ```
 
 Run them with `sudo`: the configuration and the data are not readable by
 ordinary users.
+
+## Settings
+
+`memex config` shows and changes the settings of an installed instance; the
+**Configuration** entry of the assistant edits the same values.
+
+```sh
+sudo memex config show
+sudo memex config get public_url
+sudo memex config set public_url https://brain.example.com
+sudo memex config set update_mode notify
+```
+
+| Setting | Stored in | Meaning |
+| --- | --- | --- |
+| `public_url` | configuration file | Address people and AI applications use to reach the instance (links in messages, sign-in redirections). An `http://` or `https://` URL. |
+| `trusted_proxy` | configuration file | `true` when a reverse proxy sits in front of Memex and its `X-Forwarded-*` headers are to be believed. |
+| `tls.email` | configuration file | Contact given to the certificate authority. |
+| `update_mode` | database | `auto`, `notify` or `manual` (see [updates](updates.md)). |
+| `instance_name` | database | Name shown in the app and in notifications. |
+| `allow_member_brains` | database | `true` lets members create brains, not only administrators. |
+
+Where a setting is stored decides when a change applies:
+
+- **Database** settings are the ones of the administration pages of the app.
+  The running server reads them when it needs them, so a change applies at
+  once, without a restart, and is recorded in the audit log.
+- **Configuration file** settings are read when the server starts.
+  `memex config set` rewrites `/etc/memex/config.toml` (same owner and
+  permissions) and says that a restart is needed. In a terminal it offers to
+  restart the service; `--restart` does it without asking; otherwise it
+  prints the command (`sudo systemctl restart memex`). Without a systemd
+  service, the change applies the next time the server is started.
+
+Values are checked before anything is written: an invalid URL or an unknown
+update mode is refused with the reason. The listening address, the TLS mode,
+the domain and the tunnel are shown by `memex config show` but are not
+changed here, because they come with a reverse-proxy site, a certificate or a
+tunnel: run `memex install` again to change the way the instance is reached.
+The tunnel token is never displayed.
 
 ## Access modes
 

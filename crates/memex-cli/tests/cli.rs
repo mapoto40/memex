@@ -429,3 +429,160 @@ fn commands_do_not_disturb_the_database_of_a_running_server() {
     assert_eq!(service.store.get_setting("semantic_enabled").unwrap().as_deref(), Some("true"));
     assert_eq!(service.store.get_setting("probe").unwrap().as_deref(), Some("before"));
 }
+
+#[test]
+fn config_show_get_and_set() {
+    let i = Instance::new();
+    drop(memex_service::Service::open(&i.data()).unwrap());
+
+    let shown = i.ok(&["config", "show"]);
+    for expected in
+        ["public_url", "https://brain.example.com", "update_mode", "notify", "listen", "tunnel.token"]
+    {
+        assert!(shown.contains(expected), "missing `{expected}` in:\n{shown}");
+    }
+    assert_eq!(i.ok(&["config", "get", "public_url"]).trim(), "https://brain.example.com");
+    assert_eq!(i.ok(&["config", "get", "listen"]).trim(), "127.0.0.1:8787");
+    assert!(i.fails(&["config", "get", "nope"]).contains("public_url"), "unknown keys list the known ones");
+
+    // A file setting: validated, written, and the restart is explained
+    // (no service runs here).
+    let out = i.ok(&["config", "set", "public_url", "https://notes.example.org/"]);
+    assert!(out.contains("public_url = https://notes.example.org"), "{out}");
+    assert!(out.contains("next time it starts"), "{out}");
+    assert_eq!(i.ok(&["config", "get", "public_url"]).trim(), "https://notes.example.org");
+    let file = std::fs::read_to_string(i.config()).unwrap();
+    assert!(
+        file.contains("public_url = \"https://notes.example.org\"") && file.contains("data_dir"),
+        "{file}"
+    );
+    assert!(i.fails(&["config", "set", "public_url", "notes.example.org"]).contains("https://"));
+    assert_eq!(i.ok(&["config", "get", "public_url"]).trim(), "https://notes.example.org");
+
+    // Database settings apply at once and are those the web app edits.
+    let out = i.ok(&["config", "set", "update_mode", "auto"]);
+    assert!(out.contains("update_mode = auto") && out.contains("immediately"), "{out}");
+    assert!(i.ok(&["status"]).contains("Updates: auto"));
+    assert!(i.fails(&["config", "set", "update_mode", "weekly"]).contains("auto, notify, manual"));
+    i.ok(&["config", "set", "instance_name", "Team brain"]);
+    assert_eq!(i.ok(&["config", "get", "instance_name"]).trim(), "Team brain");
+    assert!(i.ok(&["--lang", "fr", "config", "set", "allow_member_brains", "oui"]).contains("true"));
+
+    // What `memex install` decides is read-only here.
+    assert!(i.fails(&["config", "set", "listen", "0.0.0.0:80"]).contains("memex install"));
+}
+
+/// Answers every request like a mail provider would, with `status` and
+/// `body`, and hands back what it received.
+fn provider_stub(status: &'static str, body: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                head.push_str(&line);
+            }
+            let mut content = vec![0u8; length];
+            let _ = reader.read_exact(&mut content);
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = tx.send(format!("{head}\n{}", String::from_utf8_lossy(&content)));
+        }
+    });
+    (url, rx)
+}
+
+#[test]
+fn notify_channels_from_the_command_line() {
+    let i = Instance::new();
+    drop(memex_service::Service::open(&i.data()).unwrap());
+    add_admin(&i.data(), "ada@example.test");
+    assert!(i.ok(&["notify", "list"]).contains("No notification channel yet"));
+    let providers = i.ok(&["notify", "providers"]);
+    assert!(providers.contains("resend") && providers.contains("MEMEX_NOTIFY_API_KEY"), "{providers}");
+
+    // Without a terminal everything must be on the command line.
+    assert!(i.fails(&["notify", "set", "Mail"]).contains("--kind"));
+    let missing =
+        i.fails(&["notify", "set", "Mail", "--kind", "resend", "--field", "from=memex@example.org"]);
+    assert!(missing.contains("api_key") && missing.contains("--field"), "{missing}");
+    assert!(i.fails(&["notify", "set", "Mail", "--kind", "pigeon"]).contains("resend"));
+
+    // The key comes from the environment, so it is not in the process list.
+    let (url, received) = provider_stub("200 OK", r#"{"id":"1"}"#);
+    let base = format!("api_base={url}");
+    let out = Command::new(env!("CARGO_BIN_EXE_memex"))
+        .args([
+            "notify",
+            "set",
+            "Mail",
+            "--kind",
+            "resend",
+            "-f",
+            "from=Memex <memex@example.org>",
+            "-f",
+            &base,
+        ])
+        .env_clear()
+        .env("MEMEX_CONFIG", i.config())
+        .env("MEMEX_NOTIFY_API_KEY", "re_cli_secret")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let created = text(&out);
+    assert!(out.status.success(), "{created}");
+    assert!(created.contains("Channel \"Mail\" saved") && created.contains("********"), "{created}");
+    assert!(!created.contains("re_cli_secret"), "the key must never be printed:\n{created}");
+    let listed = i.ok(&["notify", "list"]);
+    assert!(listed.contains("Mail - E-mail (Resend) - on") && !listed.contains("re_cli_secret"), "{listed}");
+
+    // The test goes to the first administrator unless told otherwise, with
+    // the stored key, and the provider's verdict is reported.
+    let out = i.ok(&["notify", "test", "mail"]);
+    assert!(out.contains("ada@example.test") && out.contains("accepted"), "{out}");
+    let request = received.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert!(request.starts_with("POST /emails "), "{request}");
+    assert!(request.to_lowercase().contains("authorization: bearer re_cli_secret"), "{request}");
+    assert!(request.contains("ada@example.test"), "{request}");
+    i.ok(&["notify", "test", "Mail", "--to", "bob@example.test"]);
+    assert!(received.recv_timeout(std::time::Duration::from_secs(10)).unwrap().contains("bob@example.test"));
+    assert!(i.fails(&["notify", "test", "Mail", "--to", "nobody"]).contains("not an e-mail address"));
+
+    // A refusal by the provider is shown as answered, and fails the command.
+    let (refusing, _requests) = provider_stub("403 Forbidden", r#"{"message":"API key is invalid"}"#);
+    let out =
+        i.ok(&["notify", "set", "Mail", "--field", &format!("api_base={refusing}"), "--name", "Team mail"]);
+    assert!(out.contains("Team mail"), "{out}");
+    let refused = i.fails(&["notify", "test", "Team mail"]);
+    assert!(refused.contains("403") && refused.contains("API key is invalid"), "{refused}");
+    assert!(!refused.contains("re_cli_secret"), "{refused}");
+
+    // The channel is what the web app reads: same table, key kept.
+    let store = memex_store::Store::open(&i.data().join("memex.db")).unwrap();
+    let channels = store.list_notify_channels().unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].config["api_key"], "re_cli_secret");
+    assert_eq!(channels[0].config["from"], "Memex <memex@example.org>");
+    drop(store);
+
+    assert!(i.ok(&["notify", "set", "Team mail", "--disable"]).contains("off"));
+    assert!(i.fails(&["notify", "remove", "Team mail"]).contains("--yes"));
+    assert!(i.ok(&["notify", "remove", "Team mail", "--yes"]).contains("removed"));
+    assert!(i.fails(&["notify", "test", "Team mail"]).contains("Team mail"));
+    assert!(i.ok(&["notify", "list"]).contains("No notification channel yet"));
+}

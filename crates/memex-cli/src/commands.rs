@@ -1,6 +1,8 @@
 //! Entry points of the maintenance subcommands and of the interactive menu.
 
 use crate::config::Config;
+use crate::front;
+use crate::menu::{self, Action, MenuId};
 use crate::setup::apply::{self, AssumeYes, Outcome};
 use crate::setup::plan::{self, Answers, HttpsChoice, Mode, Plan, PlanError, ProxyChoice};
 use crate::setup::wizard::{self, Canceled, Prompting};
@@ -30,7 +32,7 @@ impl Context {
     }
 
     /// The configuration file, or the defaults when there is none.
-    fn config(&self) -> Result<Config> {
+    pub fn config(&self) -> Result<Config> {
         if self.config_path.exists() {
             Config::load(&self.config_path).map_err(|e| {
                 let denied = e.chain().any(|cause| {
@@ -52,7 +54,7 @@ impl Context {
     }
 
     /// Opens the database of an installed instance (never creates one).
-    fn store(&self, config: &Config) -> Result<Store> {
+    pub fn store(&self, config: &Config) -> Result<Store> {
         let db = config.data_dir.join("memex.db");
         if !db.exists() {
             bail!(self.ui.ta("cli-error-no-data", &[("path", &config.data_dir.to_string_lossy())]));
@@ -169,7 +171,7 @@ pub struct UninstallArgs {
 }
 
 /// Asks for confirmation unless `yes`; without a terminal, `--yes` is required.
-fn confirmed(ui: Ui, yes: bool, message: &str, default: bool) -> Result<bool> {
+pub(crate) fn confirmed(ui: Ui, yes: bool, message: &str, default: bool) -> Result<bool> {
     if yes {
         return Ok(true);
     }
@@ -262,6 +264,11 @@ pub fn summary(ui: Ui, plan: &Plan, outcome: &Outcome) -> String {
 /// `memex install`.
 pub fn install(ctx: &Context, args: &InstallArgs) -> Result<()> {
     let ui = ctx.ui;
+    // The questions of the assistant are asked full screen when possible,
+    // also when it is started as `memex install`.
+    if args.mode.is_none() && front::active().is_none() && front::fullscreen() {
+        return crate::tui::run_single(ctx, ui.t("cli-menu-install"), |ctx| install(ctx, args));
+    }
     let det = detect::detect(&ctx.sys);
     let mut answers = answers_from(args, &ctx.config_path);
     if args.mode.is_none() {
@@ -272,24 +279,24 @@ pub fn install(ctx: &Context, args: &InstallArgs) -> Result<()> {
     }
     let plan = plan::build(&answers, &det).map_err(|PlanError(message)| anyhow!(message.render(ui)))?;
 
-    println!("{}", ui.t("cli-install-plan-title"));
+    front::say(&ui.t("cli-install-plan-title"));
     for line in plan.lines() {
-        println!("  {line}");
+        front::say(&format!("  {line}"));
     }
     for note in &plan.notes {
-        println!("- {}", note.render(ui));
+        front::say(&format!("- {}", note.render(ui)));
     }
     if !confirmed(ui, args.yes, &ui.t("cli-install-ask-proceed"), true)? {
-        println!("{}", ui.t("cli-canceled"));
+        front::say(&ui.t("cli-canceled"));
         return Ok(());
     }
-    println!("{}", ui.t("cli-install-applying"));
+    front::say(&ui.t("cli-install-applying"));
     let outcome = if args.yes {
         apply::apply(&plan, &ctx.sys, &AssumeYes, ui)?
     } else {
         apply::apply(&plan, &ctx.sys, &Prompting(ui), ui)?
     };
-    println!("{}", summary(ui, &plan, &outcome));
+    front::say(&summary(ui, &plan, &outcome));
     Ok(())
 }
 
@@ -297,7 +304,7 @@ pub fn install(ctx: &Context, args: &InstallArgs) -> Result<()> {
 pub fn status(ctx: &Context) -> Result<()> {
     let config = ctx.config()?;
     let status = crate::status::gather(&ctx.sys, &config, &ctx.config_path);
-    println!("{}", crate::status::render(&status, ctx.ui));
+    front::say(&crate::status::render(&status, ctx.ui));
     Ok(())
 }
 
@@ -341,7 +348,7 @@ pub fn restore(ctx: &Context, args: &RestoreArgs) -> Result<()> {
     );
     let question = ui.ta("cli-restore-ask", &[("path", &config.data_dir.to_string_lossy())]);
     if !confirmed(ui, args.yes, &question, false)? {
-        println!("{}", ui.t("cli-canceled"));
+        front::say(&ui.t("cli-canceled"));
         return Ok(());
     }
     let report = crate::backup::restore(&args.file, &config.data_dir, Some(&ctx.config_path), &ctx.sys)?;
@@ -366,7 +373,7 @@ fn print_setup_key(ctx: &Context, config: &Config, store: &Store) -> Result<()> 
     let url = reset::instance_url(config, Some(store));
     ctx.ui.say_args("cli-summary-key", &[("key", &key)]);
     ctx.ui.say("cli-summary-link-intro");
-    println!("    {}", reset::setup_link(&url, &key));
+    front::say(&format!("    {}", reset::setup_link(&url, &key)));
     Ok(())
 }
 
@@ -409,7 +416,7 @@ pub fn reset(ctx: &Context, args: &ResetArgs) -> Result<()> {
         if !confirmed(ui, args.yes, &ui.t("cli-erase-ask"), false)?
             || !confirmed_erase(ui, args.confirm.as_deref(), &url)?
         {
-            println!("{}", ui.t("cli-canceled"));
+            front::say(&ui.t("cli-canceled"));
             return Ok(());
         }
         let erased = reset::erase(&ctx.sys, &config, &ctx.config_path, !args.no_backup)?;
@@ -419,7 +426,7 @@ pub fn reset(ctx: &Context, args: &ResetArgs) -> Result<()> {
         }
         ui.say_args("cli-summary-key", &[("key", &erased.admin_key)]);
         ui.say("cli-summary-link-intro");
-        println!("    {}", reset::setup_link(&url, &erased.admin_key));
+        front::say(&format!("    {}", reset::setup_link(&url, &erased.admin_key)));
         return Ok(());
     }
 
@@ -447,7 +454,7 @@ pub fn reset(ctx: &Context, args: &ResetArgs) -> Result<()> {
         };
         let link = reset::password_link(&store, &config, admin)?;
         ui.say_args("cli-reset-link", &[("name", &admin.name), ("email", &admin.email)]);
-        println!("    {link}");
+        front::say(&format!("    {link}"));
         Ok(())
     })();
     drop(store);
@@ -464,7 +471,7 @@ pub fn uninstall(ctx: &Context, args: &UninstallArgs) -> Result<()> {
     let config = ctx.config()?;
     let mut purge = args.purge;
     if !confirmed(ui, args.yes, &ui.t("cli-uninstall-ask"), false)? {
-        println!("{}", ui.t("cli-canceled"));
+        front::say(&ui.t("cli-canceled"));
         return Ok(());
     }
     if !purge && !args.yes && wizard::interactive() {
@@ -472,7 +479,7 @@ pub fn uninstall(ctx: &Context, args: &UninstallArgs) -> Result<()> {
         purge = wizard::confirm(ui, &question, false)?;
     }
     if purge && !confirmed_erase(ui, args.confirm.as_deref(), "")? {
-        println!("{}", ui.t("cli-canceled"));
+        front::say(&ui.t("cli-canceled"));
         return Ok(());
     }
     let report = removal::uninstall(&ctx.sys, &config.data_dir, &ctx.config_path, purge)?;
@@ -543,7 +550,7 @@ pub fn model(ctx: &Context, command: &crate::model::ModelCommand) -> Result<()> 
             if confirmed(ui, args.yes, &ui.t("cli-model-remove-ask"), false)? {
                 model::remove_model(ui, &store, &config.data_dir, args.purge).map(|_| ())
             } else {
-                println!("{}", ui.t("cli-canceled"));
+                front::say(&ui.t("cli-canceled"));
                 Ok(())
             }
         }
@@ -586,7 +593,7 @@ pub fn update(ctx: &Context, args: &UpdateArgs) -> Result<()> {
     }
     if args.rollback {
         if !confirmed(ui, args.yes, &ui.t("cli-update-ask-rollback"), false)? {
-            println!("{}", ui.t("cli-canceled"));
+            front::say(&ui.t("cli-canceled"));
             return Ok(());
         }
         update::rollback(&binary)?;
@@ -626,7 +633,7 @@ pub fn update(ctx: &Context, args: &UpdateArgs) -> Result<()> {
         bail!(obstacle);
     }
     if !confirmed(ui, args.yes, &ui.ta("cli-update-ask", &[("version", &latest)]), true)? {
-        println!("{}", ui.t("cli-canceled"));
+        front::say(&ui.t("cli-canceled"));
         return Ok(());
     }
     ui.say("cli-update-installing");
@@ -639,61 +646,56 @@ pub fn update(ctx: &Context, args: &UpdateArgs) -> Result<()> {
     restart_service(&ctx.sys)
 }
 
-/// `memex setup`: the interactive menu.
+/// `memex setup`: the interactive menu, full screen when the terminal
+/// allows it and line by line otherwise.
 pub fn setup(ctx: &mut Context, ask_language: bool) -> Result<()> {
     if !wizard::interactive() {
         bail!(ctx.ui.t("cli-error-not-interactive"));
+    }
+    if front::fullscreen() {
+        return crate::tui::run(ctx, ask_language);
     }
     if ask_language {
         ctx.ui = Ui { lang: wizard::choose_language(ctx.ui.lang)? };
     }
     let ui = ctx.ui;
     println!("{}", ui.ta("cli-menu-welcome", &[("version", crate::VERSION)]));
-    loop {
-        let keys = [
-            "cli-menu-install",
-            "cli-menu-update",
-            "cli-menu-status",
-            "cli-menu-backup",
-            "cli-menu-restore",
-            "cli-menu-reset",
-            "cli-menu-uninstall",
-            "cli-menu-quit",
-        ];
-        let options = keys.iter().map(|k| ui.t(k)).collect();
-        let choice = match wizard::select(ui, &ui.t("cli-menu-title"), options) {
-            Ok(choice) => choice,
-            Err(e) if e.is::<Canceled>() => return Ok(()),
+    let mut path = vec![MenuId::Main];
+    while let Some(current) = path.last() {
+        let snapshot = menu::snapshot(ctx);
+        let Some(shown) = menu::build(current, &snapshot, ui) else {
+            // What this menu was about is gone (a removed channel).
+            path.pop();
+            continue;
+        };
+        // A line-by-line list cannot grey entries out: leave them out.
+        let items: Vec<&menu::Item> = shown.items.iter().filter(|item| item.disabled.is_none()).collect();
+        let labels = items.iter().map(|item| item.label.clone()).collect();
+        let action = match wizard::select(ui, &shown.title, labels) {
+            Ok(choice) => items[choice].action.clone(),
+            Err(e) if e.is::<Canceled>() => Action::Back,
             Err(e) => return Err(e),
         };
-        let result = match choice {
-            0 => install(
-                ctx,
-                &InstallArgs {
-                    port: plan::DEFAULT_PORT,
-                    data_dir: default_data_dir(ctx),
-                    ..InstallArgs::default()
-                },
-            ),
-            1 => update(ctx, &UpdateArgs::default()),
-            2 => status(ctx),
-            3 => backup(ctx, &BackupArgs::default()),
-            4 => wizard::text(&ui.t("cli-restore-ask-file"), None)
-                .and_then(|file| restore(ctx, &RestoreArgs { file: PathBuf::from(file), yes: false })),
-            5 => reset(ctx, &ResetArgs::default()),
-            6 => uninstall(ctx, &UninstallArgs::default()),
-            _ => return Ok(()),
-        };
-        match result {
-            Ok(()) => {}
-            Err(e) if e.is::<Canceled>() => println!("{}", ui.t("cli-canceled")),
-            Err(e) => eprintln!("{} {e:#}", ui.t("cli-error")),
+        match action {
+            Action::Open(id) => path.push(id),
+            Action::Back => {
+                path.pop();
+            }
+            Action::Quit => break,
+            Action::Run(task) => {
+                match menu::run_task(ctx, &task) {
+                    Ok(()) => {}
+                    Err(e) if e.is::<Canceled>() => println!("{}", ui.t("cli-canceled")),
+                    Err(e) => eprintln!("{} {e:#}", ui.t("cli-error")),
+                }
+                println!();
+            }
         }
-        println!();
     }
+    Ok(())
 }
 
 /// Data directory of the existing installation, or the default one.
-fn default_data_dir(ctx: &Context) -> PathBuf {
+pub(crate) fn default_data_dir(ctx: &Context) -> PathBuf {
     ctx.config().map(|c| c.data_dir).unwrap_or_else(|_| PathBuf::from(crate::config::DEFAULT_DATA_DIR))
 }

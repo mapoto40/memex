@@ -8,10 +8,15 @@
 pub mod backup;
 pub mod commands;
 pub mod config;
+pub mod front;
+pub mod menu;
 pub mod model;
+pub mod notify;
+pub mod settings;
 pub mod setup;
 pub mod status;
 pub mod system;
+pub mod tui;
 pub mod tunnel;
 pub mod ui;
 pub mod update;
