@@ -1,4 +1,4 @@
-//! The MCP server handler: server info and the thirteen tools.
+//! The MCP server handler: server info and the tools.
 //!
 //! Every tool is a thin adapter over [`Service`]: it resolves the caller from
 //! the HTTP request, runs the (blocking) service call on the blocking pool and
@@ -7,6 +7,7 @@
 
 use axum::http::request::Parts;
 use memex_core::{Error, ErrorKind, Principal};
+use memex_service::retrieve::{self, estimate_tokens, RetrieveOptions};
 use memex_service::{Service, WriteMode, WriteOutcome};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -31,8 +32,8 @@ How to work with it:
 - Call `list_brains` first. Every other tool takes a `brain` argument (the brain id or its slug).
 - Paths are relative to the root of the brain and use `/` as separator, for example \
 `Clients/Martin/brief.md`. Notes end with `.md`.
-- Use `search` to find notes by the words they contain, `list_directory` to browse, `read_note` to read. \
-`semantic_search` finds notes by meaning, across languages, on servers where it is enabled.
+- Use `search` to find the passages that answer a question, `list_directory` to browse, `read_note` to \
+read. Open a long note cheaply: `read_note` with `outline`, then with `section`.
 - Notes link to each other with `[[wiki links]]` (`[[Note name]]` or `[[Folder/Note|label]]`). Keep and \
 add such links when you write; `get_links` shows the links and backlinks of a note.
 - Prefer `edit_note` (exact text replacement) or `append_note` over rewriting a whole note with \
@@ -155,6 +156,22 @@ struct PathParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+struct ReadNoteParams {
+    /// Brain id or slug, as returned by `list_brains`.
+    brain: String,
+    /// Path of the note relative to the brain root (for example `Clients/Martin/brief.md`).
+    path: String,
+    /// When true, return the headings of the note with their sizes instead of its content.
+    #[serde(default)]
+    outline: Option<bool>,
+    /// Return only the section under this heading (with its sub-sections): a heading title, or a
+    /// path such as `Travel > Expenses` when several headings share the title.
+    #[serde(default)]
+    section: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 struct WriteNoteParams {
     /// Brain id or slug, as returned by `list_brains`.
     brain: String,
@@ -215,24 +232,19 @@ struct MoveParams {
 struct SearchParams {
     /// Brain id or slug, as returned by `list_brains`.
     brain: String,
-    /// Words to look for in note titles and content.
+    /// Keywords, or a question in natural language. In `keyword` mode a note must contain every
+    /// word (the last one as a prefix; `"quoted words"` as a phrase): use few, specific words.
     query: String,
     /// Maximum number of results (default 10, at most 50).
     #[serde(default)]
     limit: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[schemars(crate = "rmcp::schemars")]
-struct SemanticSearchParams {
-    /// Brain id or slug, as returned by `list_brains`.
-    brain: String,
-    /// What you are looking for, in natural language and in any language (a question or a
-    /// description works better than isolated keywords).
-    query: String,
-    /// Maximum number of results (default 10, at most 50).
+    /// Token budget of the results (default 2000, from 200 to 20000).
     #[serde(default)]
-    limit: Option<u32>,
+    max_tokens: Option<u32>,
+    /// For each of the first 3 results, list up to this many notes linked to or from it (default
+    /// 0, at most 5).
+    #[serde(default)]
+    neighbors: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -348,12 +360,12 @@ impl MemexServer {
     }
 
     #[tool(
-        description = "Read a note: returns its text content, its content hash (pass it as `expected_hash` to `write_note`), and when and by whom it was last changed.",
+        description = "Read a note: its text, its content hash (pass it as `expected_hash` to `write_note`), and when and by whom it was last changed. For a long note, set `outline` to get only its headings with their size in tokens, then `section` to read one of them.",
         annotations(title = "Read note", read_only_hint = true, open_world_hint = false)
     )]
     async fn read_note(
         &self,
-        Parameters(args): Parameters<PathParams>,
+        Parameters(args): Parameters<ReadNoteParams>,
         context: RequestContext<RoleServer>,
     ) -> ToolResult {
         self.run(&context, move |service, p| {
@@ -365,20 +377,61 @@ impl MemexServer {
                     file.meta.path
                 ));
             };
-            if size > MAX_READ_BYTES {
-                return fail(format!(
-                    "error-too-large: {} is too large to read in one call ({size} bytes, the limit is {MAX_READ_BYTES}). Use `search` to find the relevant passages instead.",
-                    file.meta.path
-                ));
-            }
-            Ok(json!({
+            let wanted = args.section.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let mut result = json!({
                 "path": file.meta.path,
-                "content": content,
                 "hash": file.meta.hash,
                 "size": size,
                 "updated_at": iso8601(file.meta.updated_at),
                 "updated_by": file.meta.updated_by,
-            }))
+            });
+            if args.outline.unwrap_or(false) {
+                if wanted.is_some() {
+                    return fail("error-invalid: pass `outline` or `section`, not both");
+                }
+                let headings: Vec<Value> = retrieve::outline(&content)
+                    .iter()
+                    .map(|h| {
+                        json!({
+                            "level": h.level,
+                            "heading": h.path.last(),
+                            "tokens": estimate_tokens(&content[h.range.clone()]),
+                        })
+                    })
+                    .collect();
+                result["tokens"] = json!(estimate_tokens(&content));
+                result["outline"] = json!(headings);
+                return Ok(result);
+            }
+            let text = match wanted {
+                Some(wanted) => {
+                    let headings = retrieve::outline(&content);
+                    let found = retrieve::find_sections(&headings, wanted);
+                    let Some(first) = found.first() else {
+                        return fail(format!(
+                            "error-no-section: no heading of {} matches `{wanted}`. Call `read_note` with `outline` set to list its headings.",
+                            file.meta.path
+                        ));
+                    };
+                    result["section"] = json!(first.path.join(" > "));
+                    if found.len() > 1 {
+                        // The first one is returned; the caller can ask for another by its path.
+                        let others: Vec<String> = found[1..].iter().map(|h| h.path.join(" > ")).collect();
+                        result["other_matches"] = json!(others);
+                    }
+                    &content[first.range.clone()]
+                }
+                None => content.as_str(),
+            };
+            if text.len() > MAX_READ_BYTES {
+                return fail(format!(
+                    "error-too-large: {} is too large to read in one call ({} bytes, the limit is {MAX_READ_BYTES}). Call `read_note` with `outline` set, then read one `section`, or use `search` to find the relevant passages.",
+                    file.meta.path,
+                    text.len()
+                ));
+            }
+            result["content"] = json!(text);
+            Ok(result)
         })
         .await
     }
@@ -600,7 +653,7 @@ impl MemexServer {
     }
 
     #[tool(
-        description = "Full-text search in the notes of a brain. Returns the best matching notes with their path, title and an excerpt around the match. Only notes you can read are searched.",
+        description = "Find the passages of a brain that best answer a query, among the notes you can read. Full-text search, combined with search by meaning (any wording, any language) on servers that have it: `mode` in the answer is `hybrid` then, `keyword` otherwise. Each result is one passage of a note: path, title, heading path, excerpt, day of last change. The answer stops at `max_tokens` and says so with `truncated`; read more with `read_note` and its `section`.",
         annotations(title = "Search notes", read_only_hint = true, open_world_hint = false)
     )]
     async fn search(
@@ -609,43 +662,21 @@ impl MemexServer {
         context: RequestContext<RoleServer>,
     ) -> ToolResult {
         self.run(&context, move |service, p| {
-            let limit = args.limit.unwrap_or(10).clamp(1, 50) as usize;
-            let results: Vec<Value> = service
-                .search(p, &args.brain, &args.query, limit)?
-                .into_iter()
-                .take(limit)
-                .map(|hit| json!({ "path": hit.path, "title": hit.title, "snippet": plain_snippet(&hit.snippet) }))
-                .collect();
-            Ok(json!({ "results": results }))
-        })
-        .await
-    }
-
-    #[tool(
-        description = "Search the notes of a brain by meaning rather than by exact words: finds passages that say something close to the query even when they use other words or another language. Returns the best matching notes with their path, title, the most relevant passage and a similarity score (higher is closer). Only notes you can read are searched. Not every server has this enabled; when it answers that semantic search is unavailable, use `search` instead.",
-        annotations(title = "Semantic search", read_only_hint = true, open_world_hint = false)
-    )]
-    async fn semantic_search(
-        &self,
-        Parameters(args): Parameters<SemanticSearchParams>,
-        context: RequestContext<RoleServer>,
-    ) -> ToolResult {
-        self.run(&context, move |service, p| {
-            // Checked before the brain is resolved: the answer is the same
-            // for every brain and says nothing about any of them.
-            if !service.semantic_available() {
-                return fail(
-                    "error-semantic-unavailable: semantic search is not enabled on this server. Use `search` (full-text) instead.",
-                );
-            }
-            let limit = args.limit.unwrap_or(10).clamp(1, 50) as usize;
-            let results: Vec<Value> = service
-                .semantic_search(p, &args.brain, &args.query, limit)?
-                .into_iter()
-                .take(limit)
-                .map(|hit| json!({ "path": hit.path, "title": hit.title, "excerpt": hit.excerpt, "score": hit.score }))
-                .collect();
-            Ok(json!({ "results": results }))
+            let defaults = RetrieveOptions::default();
+            // Out-of-range values are clamped by the service.
+            let options = RetrieveOptions {
+                limit: args.limit.map_or(defaults.limit, |n| n as usize),
+                max_tokens: args.max_tokens.map_or(defaults.max_tokens, |n| n as usize),
+                neighbors: args.neighbors.map_or(defaults.neighbors, |n| n as usize),
+                now: defaults.now,
+            };
+            let found = service.retrieve(p, &args.brain, &args.query, &options)?;
+            Ok(json!({
+                "mode": found.mode,
+                "results": found.results,
+                "truncated": found.truncated,
+                "tokens": found.tokens,
+            }))
         })
         .await
     }
@@ -747,18 +778,6 @@ fn clean(path: &str) -> &str {
     path.trim_matches('/')
 }
 
-/// Turns the HTML excerpt of the search index (`<mark>` around matches,
-/// everything else escaped) into plain text.
-fn plain_snippet(html: &str) -> String {
-    html.replace("<mark>", "")
-        .replace("</mark>", "")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
-}
-
 /// Formats a UNIX timestamp (seconds) as ISO 8601 in UTC, for example
 /// `2026-03-09T14:05:00Z`.
 fn iso8601(timestamp: i64) -> String {
@@ -788,14 +807,6 @@ mod tests {
         assert_eq!(iso8601(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(iso8601(1_796_169_599), "2026-12-01T23:59:59Z");
         assert_eq!(iso8601(-1), "1969-12-31T23:59:59Z");
-    }
-
-    #[test]
-    fn snippets_become_plain_text() {
-        assert_eq!(
-            plain_snippet("…a &lt;b&gt; <mark>budget</mark> &amp;amp; &quot;x&quot; it&#39;s…"),
-            "…a <b> budget &amp; \"x\" it's…"
-        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use crate::{db_err, users::like_prefix, Store};
 use memex_core::{Change, ChangeOp, FileMeta, Result};
 use rusqlite::{params, OptionalExtension, Row};
+use std::collections::HashMap;
 
 /// A change about to be appended to a brain's log.
 #[derive(Debug, Clone)]
@@ -168,6 +169,24 @@ impl Store {
             )
             .optional()
             .map_err(db_err)
+    }
+
+    /// Last modification time of the live files among `paths`. Paths that
+    /// hold no file are absent from the answer.
+    pub fn file_times(&self, brain_id: &str, paths: &[&str]) -> Result<HashMap<String, i64>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare_cached("SELECT updated_at FROM files WHERE brain_id = ?1 AND path = ?2 AND deleted = 0")
+            .map_err(db_err)?;
+        let mut out = HashMap::with_capacity(paths.len());
+        for path in paths {
+            let at: Option<i64> =
+                st.query_row(params![brain_id, path], |r| r.get(0)).optional().map_err(db_err)?;
+            if let Some(at) = at {
+                out.insert(path.to_string(), at);
+            }
+        }
+        Ok(out)
     }
 
     /// All live files of a brain, sorted by path.

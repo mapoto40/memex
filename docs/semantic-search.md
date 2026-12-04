@@ -6,7 +6,8 @@ when they use other words or another language: `comment poser des vacances`
 finds a note titled "Requesting holidays".
 
 - The search box of the web app combines both (**hybrid** search).
-- AI clients get an extra MCP tool, `semantic_search`.
+- AI clients get it through the MCP `search` tool, which combines both in the same way
+  and tells them so (`"mode": "hybrid"`, see [mcp.md](mcp.md#how-search-answers)).
 - Everything is computed on your server. No text, query or vector is sent to
   any third-party service.
 

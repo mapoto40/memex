@@ -1080,7 +1080,7 @@ async fn mcp_through_the_full_stack() {
     assert_eq!(v["result"]["serverInfo"]["name"], "memex");
 
     let v: Value = call(rpc("tools/list", json!({}))).send().await.unwrap().json().await.unwrap();
-    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 13);
 
     let tool = |name: &str, args: Value| call(rpc("tools/call", json!({"name": name, "arguments": args})));
     let v: Value = tool("list_directory", json!({"brain": b, "recursive": true}))

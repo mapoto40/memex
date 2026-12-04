@@ -13,6 +13,7 @@ mod grants;
 mod graph;
 mod maintenance;
 mod quota;
+pub mod retrieve;
 pub mod semantic;
 
 pub use brains::BrainInfo;
@@ -22,6 +23,7 @@ pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};
 pub use graph::{Graph, GraphEdge, GraphNode, LinkInfo};
 pub use maintenance::{ReconcileReport, SyncedChange};
 pub use quota::{OwnedBrain, Usage};
+pub use retrieve::{Neighbor, Passage, Retrieval, RetrieveOptions};
 pub use semantic::{SearchHit, SearchMode, SearchResults, SemanticHit, SemanticStatus};
 
 use memex_core::perm::Access;
@@ -53,6 +55,8 @@ pub struct Service {
     indexes: Mutex<HashMap<String, Arc<SearchIndex>>>,
     events: broadcast::Sender<Event>,
     semantic: Arc<semantic::Semantic>,
+    /// Resolved links of recently searched brains (see [`retrieve`]).
+    links: retrieve::LinkCache,
     /// One lock per brain, held by every operation that checks the state of
     /// a brain and then changes it.
     write_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -90,6 +94,7 @@ impl Service {
             indexes: Mutex::new(HashMap::new()),
             events,
             semantic,
+            links: retrieve::LinkCache::default(),
             write_locks: Mutex::default(),
             ignore: std::sync::RwLock::new(None),
         })
@@ -199,6 +204,7 @@ impl Service {
     pub(crate) fn forget(&self, brain_id: &str) {
         self.vaults.lock().unwrap_or_else(|p| p.into_inner()).remove(brain_id);
         self.indexes.lock().unwrap_or_else(|p| p.into_inner()).remove(brain_id);
+        self.links.forget(brain_id);
     }
 
     /// The rights of `p` on `brain`.

@@ -90,7 +90,8 @@ Memex is its own OAuth 2.1 authorization server.
   therefore never see more than its user, and loses access at the same time
   the user does.
 - An AI client is capped at `editor`: it cannot change rights, manage
-  members, create or delete brains, or touch account settings.
+  members, delete brains, or touch account settings. It creates a brain
+  only when the user allowed it on the consent screen.
 - Every change records who (the user), through what (`mcp`) and with which
   client ("Claude"), in the change log and in the git history.
 - Connections are listed under *Settings → Connected AIs* and can be revoked

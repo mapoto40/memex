@@ -9,6 +9,10 @@ show them in the same interface as the web app, online or not.
 | Desktop | Linux x86_64 (deb, rpm, AppImage), macOS 11+ (Apple Silicon and Intel), Windows 10/11 x86_64 | the [GitHub release](https://github.com/mlafraise/memex/releases/latest) |
 | Mobile | Android 8+ (arm64, x86_64), iOS/iPadOS 16+ | Google Play / TestFlight, or the APK attached to the release |
 
+> Status: the desktop builds are attached to pre-releases and are not yet
+> signed; the mobile apps are not published on the stores yet
+> ([mobile.md](mobile.md)).
+
 An app needs a Memex server and an account on it (or an invitation, or
 the setup key of a fresh server). It is one program: a native window (the
 *shell*, `apps/desktop`) around a local Memex instance and the sync

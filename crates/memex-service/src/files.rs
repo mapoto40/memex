@@ -215,6 +215,8 @@ impl Service {
     /// Keeps the search index and the link graph in step with a write.
     /// Indexing problems are logged, never fatal: the file itself is safe.
     pub(crate) fn index_ops(&self, brain: &Brain, ops: &[FileOp]) {
+        // Whatever happens below, files or links changed.
+        let _changed = self.links.changing();
         let index = match self.index(brain) {
             Ok(i) => i,
             Err(e) => {

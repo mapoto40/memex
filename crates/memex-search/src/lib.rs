@@ -42,6 +42,17 @@ const TITLE_BOOST: f32 = 4.0;
 const TAGS_BOOST: f32 = 2.0;
 const PATH_BOOST: f32 = 1.5;
 
+/// One ranked note, without an excerpt (see [`SearchIndex::search_ranked`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RankedHit {
+    /// Brain-relative path of the document.
+    pub path: String,
+    /// Human title (see [`links::title_of`]). Plain text, not escaped.
+    pub title: String,
+    /// BM25 relevance score (higher is better).
+    pub score: f32,
+}
+
 /// One search result.
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
@@ -203,11 +214,57 @@ impl SearchIndex {
     /// paged through until `limit` allowed hits are found or it is exhausted).
     pub fn search(&self, query: &str, limit: usize, allow: &dyn Fn(&str) -> bool) -> Result<Vec<Hit>> {
         let clauses = parse_query(query);
+        let matcher = Matcher::new(&clauses);
+        self.collect(&clauses, limit, allow, |path, score, doc| Hit {
+            path: path.to_string(),
+            title: self.stored(doc, self.fields.title).to_string(),
+            snippet: make_snippet(self.stored(doc, self.fields.body), &matcher),
+            score,
+        })
+    }
+
+    /// Like [`SearchIndex::search`], without building excerpts: the ranking
+    /// only. Callers that pick their own passages use this.
+    pub fn search_ranked(
+        &self,
+        query: &str,
+        limit: usize,
+        allow: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<RankedHit>> {
+        self.collect(&parse_query(query), limit, allow, |path, score, doc| RankedHit {
+            path: path.to_string(),
+            title: self.stored(doc, self.fields.title).to_string(),
+            score,
+        })
+    }
+
+    /// Indexed title of the document at `path`, if it is indexed.
+    pub fn title(&self, path: &str) -> Result<Option<String>> {
+        let searcher = self.reader.searcher();
+        let query = TermQuery::new(Term::from_field_text(self.fields.path, path), IndexRecordOption::Basic);
+        let top = searcher.search(&query, &TopDocs::with_limit(1).order_by_score()).map_err(internal)?;
+        let Some((_, address)) = top.into_iter().next() else { return Ok(None) };
+        let doc: TantivyDocument = searcher.doc(address).map_err(internal)?;
+        Ok(Some(self.stored(&doc, self.fields.title).to_string()))
+    }
+
+    fn stored<'a>(&self, doc: &'a TantivyDocument, field: Field) -> &'a str {
+        doc.get_first(field).and_then(|v| v.as_str()).unwrap_or_default()
+    }
+
+    /// Pages through the matches of `clauses`, best first, until `limit`
+    /// allowed documents were turned into results.
+    fn collect<T>(
+        &self,
+        clauses: &[Clause],
+        limit: usize,
+        allow: &dyn Fn(&str) -> bool,
+        make: impl Fn(&str, f32, &TantivyDocument) -> T,
+    ) -> Result<Vec<T>> {
         if limit == 0 || clauses.is_empty() {
             return Ok(Vec::new());
         }
-        let tantivy_query = self.build_query(&clauses);
-        let matcher = Matcher::new(&clauses);
+        let tantivy_query = self.build_query(clauses);
         let searcher = self.reader.searcher();
 
         let mut hits = Vec::new();
@@ -219,19 +276,13 @@ impl SearchIndex {
             let fetched = top.len();
             for (score, address) in top {
                 let doc: TantivyDocument = searcher.doc(address).map_err(internal)?;
-                let text = |field: Field| doc.get_first(field).and_then(|v| v.as_str());
-                let Some(path) = text(self.fields.path) else {
+                let Some(path) = doc.get_first(self.fields.path).and_then(|v| v.as_str()) else {
                     continue;
                 };
                 if !allow(path) {
                     continue;
                 }
-                hits.push(Hit {
-                    path: path.to_string(),
-                    title: text(self.fields.title).unwrap_or_default().to_string(),
-                    snippet: make_snippet(text(self.fields.body).unwrap_or_default(), &matcher),
-                    score,
-                });
+                hits.push(make(path, score, &doc));
                 if hits.len() >= limit {
                     return Ok(hits);
                 }
@@ -427,6 +478,52 @@ impl Matcher {
     fn is_match(&self, token: &str) -> bool {
         self.exact.iter().any(|word| word == token)
             || self.prefix.as_deref().is_some_and(|prefix| token.starts_with(prefix))
+    }
+}
+
+/// The words of a query, for callers that look for them in a text themselves
+/// (to choose which passage of a note to show).
+pub struct QueryTerms(Matcher);
+
+/// Where and how often the words of a query occur in a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TermScan {
+    /// How many different words of the query occur.
+    pub distinct: usize,
+    /// Total number of occurrences.
+    pub total: usize,
+    /// Byte offset of the first occurrence.
+    pub first: Option<usize>,
+}
+
+impl QueryTerms {
+    /// Analyzes `query` exactly as [`SearchIndex::search`] does.
+    pub fn new(query: &str) -> QueryTerms {
+        QueryTerms(Matcher::new(&parse_query(query)))
+    }
+
+    /// Looks for the words of the query in `text`.
+    pub fn scan(&self, text: &str) -> TermScan {
+        let matcher = &self.0;
+        // One slot per exact word, plus one for the prefix.
+        let mut seen = vec![false; matcher.exact.len() + 1];
+        let mut scan = TermScan::default();
+        let mut analyzer = analyzer();
+        let mut stream = analyzer.token_stream(text);
+        while stream.advance() {
+            let token = stream.token();
+            let slot = matcher.exact.iter().position(|word| *word == token.text).or_else(|| {
+                let prefix = matcher.prefix.as_deref()?;
+                token.text.starts_with(prefix).then_some(matcher.exact.len())
+            });
+            if let Some(slot) = slot {
+                seen[slot] = true;
+                scan.total += 1;
+                scan.first.get_or_insert(token.offset_from);
+            }
+        }
+        scan.distinct = seen.iter().filter(|s| **s).count();
+        scan
     }
 }
 

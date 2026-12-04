@@ -331,6 +331,55 @@ fn parse(text: &str, body: usize, opts: &ChunkOptions) -> Vec<Section> {
     sections
 }
 
+/// One heading of a note and the part of the note it covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heading {
+    /// 1 for `#` to 6 for `######`.
+    pub level: usize,
+    /// Titles from the outermost heading down to this one.
+    pub path: Vec<String>,
+    /// Byte range from the heading line to the next heading of the same or
+    /// a higher level (or the end of the note): the heading, its text and
+    /// its sub-headings.
+    pub range: Range<usize>,
+}
+
+/// The headings of a note, in order, recognized exactly as the chunker
+/// does: the `path` of a heading is the `headings` of the chunks under it.
+pub fn outline(text: &str) -> Vec<Heading> {
+    let mut out: Vec<Heading> = Vec::new();
+    // Level and position in `out` of the headings still open.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut code: Option<(u8, usize)> = None;
+    let mut pos = body_start(text);
+    for line in text[pos..].split_inclusive('\n') {
+        let start = pos;
+        pos += line.len();
+        if let Some(fence) = code {
+            if fence_close(line, fence) {
+                code = None;
+            }
+            continue;
+        }
+        if let Some(fence) = fence_open(line) {
+            code = Some(fence);
+            continue;
+        }
+        let Some((level, title)) = heading(line) else { continue };
+        while let Some((_, index)) = open.pop_if(|(l, _)| *l >= level) {
+            out[index].range.end = start;
+        }
+        if title.is_empty() {
+            continue;
+        }
+        let mut path = open.last().map(|(_, index)| out[*index].path.clone()).unwrap_or_default();
+        path.push(title.to_string());
+        open.push((level, out.len()));
+        out.push(Heading { level, path, range: start..text.len() });
+    }
+    out
+}
+
 /// The lines put in front of a passage before it is embedded.
 fn preamble(ctx: &NoteContext<'_>, headings: &[String]) -> String {
     let mut out = String::new();
@@ -596,6 +645,29 @@ mod tests {
         let blob = "é".repeat(5000);
         let tiny = ChunkOptions { target_tokens: 1, max_tokens: 1, overlap_tokens: 0 };
         assert!(!chunk_markdown(&blob, &ctx("", &[]), &tiny).is_empty());
+    }
+
+    #[test]
+    fn outline_matches_the_chunker() {
+        let text = "---\ntitle: x\n---\nIntro.\n\n# Title\n\nLead.\n\n## Alpha\n\nA text.\n\n### Deep\n\nD text.\n\n```\n# not a heading\n```\n\n## Beta\n\nB text.\n\n# \n\nLoose.\n";
+        let headings = outline(text);
+        let paths: Vec<String> = headings.iter().map(|h| h.path.join(" > ")).collect();
+        assert_eq!(paths, ["Title", "Title > Alpha", "Title > Alpha > Deep", "Title > Beta"]);
+        assert_eq!(headings.iter().map(|h| h.level).collect::<Vec<_>>(), [1, 2, 3, 2]);
+        let section = |i: usize| &text[headings[i].range.clone()];
+        assert!(section(1).starts_with("## Alpha\n") && section(1).ends_with("```\n\n"));
+        assert!(section(1).contains("### Deep") && !section(1).contains("Beta"));
+        assert_eq!(section(2), "### Deep\n\nD text.\n\n```\n# not a heading\n```\n\n");
+        // An empty heading closes what is open without being listed.
+        assert_eq!(section(3), "## Beta\n\nB text.\n\n");
+        assert!(section(0).ends_with("B text.\n\n"));
+        // Every heading path is the heading path of a chunk, and conversely.
+        let chunks = chunk_markdown(text, &ctx("x", &[]), &OPTS);
+        for chunk in chunks.iter().filter(|c| !c.headings.is_empty()) {
+            assert!(headings.iter().any(|h| h.path == chunk.headings), "{:?}", chunk.headings);
+        }
+        assert!(outline("no heading at all").is_empty());
+        assert!(outline("").is_empty());
     }
 
     #[test]

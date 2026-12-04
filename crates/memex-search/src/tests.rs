@@ -557,3 +557,28 @@ fn concurrent_upserts_and_searches() {
     assert_eq!(index.len(), 1 + WRITERS * (PER_WRITER - removed_per_writer));
     assert_eq!(paths(&index, "commun").len(), index.len());
 }
+
+#[test]
+fn ranked_search_matches_search_and_titles_are_readable() {
+    let (_dir, index) = new_index();
+    index.upsert("a.md", "# Alpha\n\nLe pain est bon, le pain est chaud.").unwrap();
+    index.upsert("b.md", "# Beta\n\nDu pain.").unwrap();
+    index.upsert("hidden/c.md", "# Pain\n\nPain pain pain.").unwrap();
+    let allow = |path: &str| !path.starts_with("hidden/");
+    let full: Vec<String> = index.search("pain", 10, &allow).unwrap().into_iter().map(|h| h.path).collect();
+    let ranked = index.search_ranked("pain", 10, &allow).unwrap();
+    assert_eq!(ranked.iter().map(|h| h.path.clone()).collect::<Vec<_>>(), full);
+    assert!(ranked.iter().all(|h| !h.path.starts_with("hidden/")));
+    assert!(ranked.windows(2).all(|w| w[0].score >= w[1].score));
+    assert_eq!(index.title("a.md").unwrap().as_deref(), Some("Alpha"));
+    assert_eq!(index.title("missing.md").unwrap(), None);
+}
+
+#[test]
+fn query_terms_are_found_in_a_text() {
+    let terms = QueryTerms::new("Café budg");
+    let scan = terms.scan("Intro. The cafe was closed; budgets and Budget, cafe again.");
+    assert_eq!(scan, TermScan { distinct: 2, total: 4, first: Some(11) });
+    assert_eq!(terms.scan("nothing here"), TermScan::default());
+    assert_eq!(QueryTerms::new("").scan("anything"), TermScan::default());
+}

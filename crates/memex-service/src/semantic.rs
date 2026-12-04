@@ -347,7 +347,7 @@ fn floor_boundary(text: &str, index: usize) -> usize {
 }
 
 /// `text` cut to `max` characters, with an ellipsis when something was cut.
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((cut, _)) => {
             let head = &text[..cut];
@@ -408,7 +408,7 @@ impl Semantic {
         lock(&self.config).clone()
     }
 
-    fn embedder(&self) -> Option<Arc<dyn Embedder>> {
+    pub(crate) fn embedder(&self) -> Option<Arc<dyn Embedder>> {
         self.embedder.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
@@ -417,7 +417,7 @@ impl Semantic {
         self.invalidate(None);
     }
 
-    fn available(&self) -> bool {
+    pub(crate) fn available(&self) -> bool {
         self.enabled.load(Ordering::SeqCst) && self.embedder().is_some()
     }
 
@@ -997,7 +997,7 @@ impl Service {
     }
 
     /// Best passage per readable note, best first: `(path, score, byte range)`.
-    fn semantic_ranked(
+    pub(crate) fn semantic_ranked(
         &self,
         brain: &Brain,
         access: &Access,

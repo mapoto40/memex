@@ -259,7 +259,7 @@ async fn protocol_basics_are_stateless_json() {
     assert!(result["capabilities"]["tools"].is_object(), "{result}");
     let instructions = result["instructions"].as_str().unwrap();
     for word in
-        ["list_brains", "[[wiki links]]", "edit_note", "append_note", "expected_hash", "semantic_search"]
+        ["list_brains", "[[wiki links]]", "edit_note", "append_note", "expected_hash", "`search`", "outline"]
     {
         assert!(instructions.contains(word), "instructions do not mention {word}");
     }
@@ -290,19 +290,10 @@ async fn protocol_basics_are_stateless_json() {
             "read_note",
             "recent_changes",
             "search",
-            "semantic_search",
             "write_note"
         ]
     );
-    let read_only = [
-        "get_links",
-        "list_brains",
-        "list_directory",
-        "read_note",
-        "recent_changes",
-        "search",
-        "semantic_search",
-    ];
+    let read_only = ["get_links", "list_brains", "list_directory", "read_note", "recent_changes", "search"];
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(tool["description"].as_str().unwrap().len() > 20, "{name}");
@@ -339,7 +330,7 @@ async fn protocol_basics_are_stateless_json() {
         .await;
     assert_eq!(reply.status, 200, "{}", reply.text);
     assert_eq!(reply.content_type, "application/json");
-    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
     assert_eq!(reply.json()["id"], "a");
 }
 
@@ -381,7 +372,7 @@ async fn mounting_and_trailing_slash() {
         let reply = e.send(post(&e, suffix)).await;
         assert_eq!(reply.status, 200, "{suffix:?}: {}", reply.text);
         assert_eq!(reply.content_type, "application/json");
-        assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
         let reply = e.send(e.http.post(format!("{}{suffix}", e.url)).body(LIST)).await;
         assert_eq!(reply.status, 401, "{suffix:?}");
         let reply = e.send(e.http.get(format!("{}{suffix}", e.url)).bearer_auth(ADMIN)).await;
@@ -395,7 +386,7 @@ async fn mounting_and_trailing_slash() {
     let e = env().await;
     let reply = e.send(post(&e, "")).await;
     assert_eq!(reply.status, 200, "{}", reply.text);
-    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
     for suffix in ["/", "/other"] {
         let reply = e.send(post(&e, suffix)).await;
         assert_eq!(reply.text, "outer fallback", "{suffix:?}");
@@ -512,22 +503,31 @@ async fn reading_tools() {
     let err = e.call(ADMIN, "read_note", json!({ "brain": b, "path": "../memex.db" })).await.err();
     assert!(err.starts_with("error-path-invalid"), "{err}");
 
-    // search: plain-text snippets.
+    // search: plain-text passages, and the mode that ran.
     let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    let mut keys: Vec<&String> = found.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["mode", "results", "tokens", "truncated"]);
+    assert_eq!((&found["mode"], &found["truncated"]), (&json!("keyword"), &json!(false)));
     let mut hits = Env::paths(&found, "results");
     hits.sort();
     assert_eq!(hits, ["Clients/Leroux/note.md", "Finance/budget.md"]);
     for hit in found["results"].as_array().unwrap() {
-        let snippet = hit["snippet"].as_str().unwrap();
+        let excerpt = hit["excerpt"].as_str().unwrap();
         assert!(
-            snippet.contains("zebras") && !snippet.contains("<mark>") && !snippet.contains("&amp;"),
-            "{snippet}"
+            excerpt.contains("zebras") && !excerpt.contains("<mark>") && !excerpt.contains("&amp;"),
+            "{excerpt}"
         );
         assert!(hit["title"].as_str().is_some_and(|t| !t.is_empty()));
+        let mut keys: Vec<&String> = hit.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["excerpt", "path", "title", "updated"]);
+        let updated = hit["updated"].as_str().unwrap();
+        assert!(updated.len() == 10 && updated.starts_with("20"), "{updated}");
     }
     let leroux =
         found["results"].as_array().unwrap().iter().find(|h| h["path"] == "Clients/Leroux/note.md").unwrap();
-    assert!(leroux["snippet"].as_str().unwrap().contains("zebras & <tags>"), "{leroux}");
+    assert_eq!(leroux["excerpt"], "Leroux likes zebras & <tags>.");
     let one = e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras", "limit": 1 })).await.ok();
     assert_eq!(one["results"].as_array().unwrap().len(), 1);
     // Out-of-range limits are clamped rather than refused.
@@ -879,95 +879,258 @@ fn enable_semantic(e: &Env) {
 }
 
 #[tokio::test]
-async fn semantic_search_tool() {
+async fn search_is_hybrid_where_semantic_search_is_enabled() {
     let e = env().await;
     let b = e.brain();
 
-    // Not enabled on this server: a tool error the model can act on, the
-    // same whether or not the brain exists, and `search` keeps working.
-    let err = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.err();
-    assert!(err.starts_with("error-semantic-unavailable") && err.contains("`search`"), "{err}");
-    let other =
-        e.call(ADMIN, "semantic_search", json!({ "brain": "no-such-brain", "query": "zebras" })).await.err();
-    assert_eq!(other, err);
-    assert_eq!(
-        e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras" })).await.ok()["results"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    // Not enabled on this server: full-text only, and the answer says so.
+    let query = "which note likes zebras and tags";
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    assert_eq!(found["mode"], "keyword");
+    assert_eq!(found["results"].as_array().unwrap().len(), 2);
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": query })).await.ok();
+    assert_eq!((&found["mode"], &found["results"]), (&json!("keyword"), &json!([])));
+    // The separate tool is gone.
+    let gone = e.rpc(ADMIN, "tools/call", json!({ "name": "semantic_search", "arguments": {} })).await;
+    assert!(gone["error"].is_object(), "{gone}");
 
     enable_semantic(&e);
     // A question in other words than the notes: no keyword hit, but the
     // notes sharing its vocabulary come back, closest first.
-    let query = "which note likes zebras and tags";
-    assert_eq!(
-        e.call(ADMIN, "search", json!({ "brain": b, "query": query })).await.ok()["results"],
-        json!([])
-    );
-    let found = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": query })).await.ok();
-    let results = found["results"].as_array().unwrap();
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": query })).await.ok();
+    assert_eq!(found["mode"], "hybrid");
     assert_eq!(Env::paths(&found, "results")[0], "Clients/Leroux/note.md");
     assert!(Env::paths(&found, "results").contains(&"Finance/budget.md".to_string()));
-    let top = &results[0];
+    let top = &found["results"][0];
     let mut keys: Vec<&String> = top.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["excerpt", "path", "score", "title"]);
+    assert_eq!(keys, ["excerpt", "match", "path", "title", "updated"]);
     assert_eq!(top["title"], "Note");
+    assert_eq!(top["match"], "semantic");
     // The excerpt is the passage itself, as plain text.
     assert_eq!(top["excerpt"], "Leroux likes zebras & <tags>.");
-    let scores: Vec<f64> = results.iter().map(|r| r["score"].as_f64().unwrap()).collect();
-    assert!(scores.windows(2).all(|w| w[0] >= w[1]) && scores[0] > 0.2 && scores[0] <= 1.0, "{scores:?}");
+    // Words and meaning agree on a note: it is reported as found by both.
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    assert_eq!(found["mode"], "hybrid");
+    assert!(found["results"].as_array().unwrap().iter().all(|r| r["match"] == "both"), "{found}");
 
-    // Limits: default, explicit, clamped.
-    let one = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": query, "limit": 1 })).await.ok();
+    // Limits: explicit, clamped; blank queries; service errors.
+    let one = e.call(ADMIN, "search", json!({ "brain": b, "query": query, "limit": 1 })).await.ok();
     assert_eq!(one["results"].as_array().unwrap().len(), 1);
-    let many =
-        e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": query, "limit": 5000 })).await.ok();
-    assert_eq!(many["results"], found["results"]);
-    let none = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": "   " })).await.ok();
+    let all = e.call(ADMIN, "search", json!({ "brain": b, "query": query })).await.ok();
+    let many = e.call(ADMIN, "search", json!({ "brain": b, "query": query, "limit": 5000 })).await.ok();
+    assert_eq!(many["results"], all["results"]);
+    let none = e.call(ADMIN, "search", json!({ "brain": b, "query": "   " })).await.ok();
     assert_eq!(none["results"], json!([]));
-    // Errors of the service are tool errors, as for the other tools.
-    let err =
-        e.call(ADMIN, "semantic_search", json!({ "brain": "no-such-brain", "query": "zebras" })).await.err();
+    let err = e.call(ADMIN, "search", json!({ "brain": "no-such-brain", "query": "zebras" })).await.err();
     assert_eq!(err, "error-not-found: brain not found");
 }
 
 #[tokio::test]
-async fn semantic_search_respects_folder_restrictions() {
+async fn hybrid_search_respects_folder_restrictions() {
     let e = env().await;
     let b = e.brain();
     enable_semantic(&e);
 
     // "zebras" is in a note under Clients and in one under Finance.
-    let all = e.call(ADMIN, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    let all = e.call(ADMIN, "search", json!({ "brain": b, "query": "zebras" })).await.ok();
     let mut everything = Env::paths(&all, "results");
     everything.sort();
     assert_eq!(everything, ["Clients/Leroux/note.md", "Finance/budget.md"]);
 
     // The client capped to Clients never sees Finance, by any wording.
     let t = CLIENTS_RO;
-    let found = e.call(t, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    let found = e.call(t, "search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    assert_eq!(found["mode"], "hybrid");
     assert_eq!(Env::paths(&found, "results"), ["Clients/Leroux/note.md"]);
-    let score_of = |v: &Value| {
-        v["results"].as_array().unwrap().iter().find(|r| r["path"] == "Clients/Leroux/note.md").unwrap()
-            ["score"]
+    let visible = |v: &Value| {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == "Clients/Leroux/note.md")
+            .unwrap()
             .clone()
     };
-    assert_eq!(score_of(&found), score_of(&all), "hidden notes must not change visible scores");
+    assert_eq!(visible(&found), visible(&all), "hidden notes must not change what visible ones look like");
     for query in ["secret budget", "the secret budget mentions zebras too", "Budget"] {
-        let found = e.call(t, "semantic_search", json!({ "brain": b, "query": query })).await.ok();
-        let paths = Env::paths(&found, "results");
-        assert!(paths.iter().all(|p| p.starts_with("Clients/")), "{query}: {paths:?}");
-        let text = found.to_string();
-        assert!(!text.contains("secret") && !text.contains("Finance"), "{query}: {text}");
+        for neighbors in [0, 5] {
+            let args = json!({ "brain": b, "query": query, "neighbors": neighbors });
+            let found = e.call(t, "search", args).await.ok();
+            let paths = Env::paths(&found, "results");
+            assert!(paths.iter().all(|p| p.starts_with("Clients/")), "{query}: {paths:?}");
+            let text = found.to_string();
+            assert!(!text.contains("secret") && !text.contains("Finance"), "{query}: {text}");
+        }
     }
     assert_eq!(
-        e.call(t, "semantic_search", json!({ "brain": b, "query": "secret budget" })).await.ok()["results"],
+        e.call(t, "search", json!({ "brain": b, "query": "secret budget" })).await.ok()["results"],
         json!([])
     );
     // A read-only connection can search: the tool does not write.
-    let found = e.call(NO_WRITE, "semantic_search", json!({ "brain": b, "query": "zebras" })).await.ok();
+    let found = e.call(NO_WRITE, "search", json!({ "brain": b, "query": "zebras" })).await.ok();
     assert_eq!(found["results"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn search_stops_at_the_token_budget() {
+    let e = env().await;
+    let b = e.brain();
+    for i in 0..15 {
+        let text =
+            format!("# Report {i}\n\n## Findings\n\n{}\n", "The \"okapi\" count rose again. ".repeat(30));
+        let path = format!("Reports/r{i:02}.md");
+        e.service.write(&e.admin, &e.brain.id, &path, text.into_bytes(), WriteMode::Overwrite).unwrap();
+    }
+    let measured = |found: &Value| -> usize {
+        found["results"].as_array().unwrap().iter().map(|r| r.to_string().chars().count().div_ceil(4)).sum()
+    };
+    // The default budget.
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "okapi" })).await.ok();
+    let count = found["results"].as_array().unwrap().len();
+    assert!((2..10).contains(&count), "{count}");
+    assert_eq!(found["truncated"], true);
+    assert_eq!(found["tokens"], measured(&found));
+    assert!(measured(&found) <= 2000, "{}", measured(&found));
+    assert_eq!(found["results"][0]["heading"], "Findings");
+    // An explicit one, a larger one, and values out of range.
+    for (asked, effective) in [(500, 500), (6000, 6000), (1, 200), (10_000_000, 20_000)] {
+        let args = json!({ "brain": b, "query": "okapi", "max_tokens": asked, "limit": 50 });
+        let found = e.call(ADMIN, "search", args).await.ok();
+        assert!(measured(&found) <= effective, "{asked}: {}", measured(&found));
+        assert_eq!(found["tokens"], measured(&found));
+        let count = found["results"].as_array().unwrap().len();
+        assert_eq!(found["truncated"], count < 15, "{asked}: {count} results");
+        assert!(count >= 1, "{asked}");
+    }
+}
+
+#[tokio::test]
+async fn search_lists_linked_notes_within_the_rights_of_the_client() {
+    let e = env().await;
+    let b = e.brain();
+    let secret = "# Ledger\n\nThe secret ledger refers to [[brief]] and its TODO list.\n";
+    e.service
+        .write(&e.admin, &e.brain.id, "Finance/ledger.md", secret.as_bytes().to_vec(), WriteMode::Overwrite)
+        .unwrap();
+    let brief = |v: &Value| {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == "Clients/Martin/brief.md")
+            .unwrap()
+            .clone()
+    };
+    // Off unless asked for.
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "TODO" })).await.ok();
+    assert!(brief(&found).get("links").is_none(), "{found}");
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "TODO", "neighbors": 5 })).await.ok();
+    assert_eq!(
+        brief(&found)["links"],
+        json!([
+            { "path": "Clients/Leroux/note.md", "title": "Note" },
+            { "path": "Finance/ledger.md", "title": "Ledger" },
+        ])
+    );
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "TODO", "neighbors": 1 })).await.ok();
+    assert_eq!(brief(&found)["links"].as_array().unwrap().len(), 1);
+    // The capped client sees neither the hidden note nor that it links here.
+    let found =
+        e.call(CLIENTS_RO, "search", json!({ "brain": b, "query": "TODO", "neighbors": 5 })).await.ok();
+    assert_eq!(Env::paths(&found, "results"), ["Clients/Martin/brief.md"]);
+    assert_eq!(brief(&found)["links"], json!([{ "path": "Clients/Leroux/note.md", "title": "Note" }]));
+    let text = found.to_string();
+    assert!(!text.contains("Finance") && !text.contains("edger"), "{text}");
+}
+
+#[tokio::test]
+async fn read_note_outline_and_section() {
+    let e = env().await;
+    let b = e.brain();
+    let text = "# Handbook\n\nIntro.\n\n## Travel\n\nBook early.\n\n### Expenses\n\nKeep receipts.\n\n\
+                ## Holidays\n\nAsk first.\n\n### Expenses\n\nNone.\n";
+    let path = "Team/handbook.md";
+    e.service.write(&e.admin, &e.brain.id, path, text.as_bytes().to_vec(), WriteMode::Overwrite).unwrap();
+    let read = |extra: Value| {
+        let mut args = json!({ "brain": b, "path": path });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        e.call(ADMIN, "read_note", args)
+    };
+
+    // The default is unchanged: the whole note.
+    let whole = read(json!({})).await.ok();
+    assert_eq!(whole["content"], text);
+    let mut keys: Vec<&String> = whole.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["content", "hash", "path", "size", "updated_at", "updated_by"]);
+    assert_eq!(read(json!({ "outline": false, "section": " " })).await.ok(), whole);
+
+    // Outline: headings and sizes, no content.
+    let outline = read(json!({ "outline": true })).await.ok();
+    assert!(outline.get("content").is_none(), "{outline}");
+    assert_eq!((&outline["hash"], &outline["size"]), (&whole["hash"], &whole["size"]));
+    assert_eq!(outline["tokens"], text.chars().count().div_ceil(4));
+    let tokens = |section: &str| section.chars().count().div_ceil(4);
+    assert_eq!(
+        outline["outline"],
+        json!([
+            { "level": 1, "heading": "Handbook", "tokens": tokens(text) },
+            { "level": 2, "heading": "Travel", "tokens": tokens("## Travel\n\nBook early.\n\n### Expenses\n\nKeep receipts.\n\n") },
+            { "level": 3, "heading": "Expenses", "tokens": tokens("### Expenses\n\nKeep receipts.\n\n") },
+            { "level": 2, "heading": "Holidays", "tokens": tokens("## Holidays\n\nAsk first.\n\n### Expenses\n\nNone.\n") },
+            { "level": 3, "heading": "Expenses", "tokens": tokens("### Expenses\n\nNone.\n") },
+        ])
+    );
+
+    // One section, with its sub-sections, exactly as it is in the note.
+    let travel = read(json!({ "section": "travel" })).await.ok();
+    assert_eq!(travel["content"], "## Travel\n\nBook early.\n\n### Expenses\n\nKeep receipts.\n\n");
+    assert_eq!(travel["section"], "Handbook > Travel");
+    assert_eq!(travel["hash"], whole["hash"], "the hash is the one of the whole note");
+    assert!(travel.get("other_matches").is_none());
+    // An ambiguous title returns the first match and names the others.
+    let first = read(json!({ "section": "Expenses" })).await.ok();
+    assert_eq!(first["content"], "### Expenses\n\nKeep receipts.\n\n");
+    assert_eq!(first["other_matches"], json!(["Handbook > Holidays > Expenses"]));
+    let second = read(json!({ "section": "Holidays > Expenses" })).await.ok();
+    assert_eq!(second["content"], "### Expenses\n\nNone.\n");
+    // The heading path of a search result opens the passage it came from.
+    let found = e.call(ADMIN, "search", json!({ "brain": b, "query": "receipts" })).await.ok();
+    assert_eq!(found["results"][0]["heading"], "Travel > Expenses");
+    let opened = read(json!({ "section": found["results"][0]["heading"] })).await.ok();
+    assert_eq!(opened["content"], first["content"]);
+
+    let err = read(json!({ "section": "Salaries" })).await.err();
+    assert!(err.starts_with("error-no-section") && err.contains("`outline`"), "{err}");
+    let err = read(json!({ "outline": true, "section": "Travel" })).await.err();
+    assert!(err.starts_with("error-invalid"), "{err}");
+
+    // Rights are those of a plain read: a hidden note has no outline either.
+    for extra in [json!({ "outline": true }), json!({ "section": "Budget" })] {
+        let mut args = json!({ "brain": b, "path": "Finance/budget.md" });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let hidden = e.call(CLIENTS_RO, "read_note", args.clone()).await.err();
+        assert_eq!(hidden, "error-not-found: file not found");
+        args["path"] = json!("Finance/nope.md");
+        assert_eq!(e.call(CLIENTS_RO, "read_note", args).await.err(), hidden);
+    }
+    let allowed = json!({ "brain": b, "path": "Clients/Leroux/note.md", "outline": true });
+    assert_eq!(e.call(CLIENTS_RO, "read_note", allowed).await.ok()["outline"][0]["heading"], "Note");
+
+    // A note too large to read whole can still be outlined and read by section.
+    let big =
+        format!("# Big\n\n## Small\n\nTiny part.\n\n## Large\n\n{}", "lorem ipsum dolor\n".repeat(60_000));
+    e.service.write(&e.admin, &e.brain.id, "Big/huge.md", big.into_bytes(), WriteMode::Overwrite).unwrap();
+    let huge = |extra: Value| {
+        let mut args = json!({ "brain": b, "path": "Big/huge.md" });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        e.call(ADMIN, "read_note", args)
+    };
+    let err = huge(json!({})).await.err();
+    assert!(err.starts_with("error-too-large") && err.contains("`outline`"), "{err}");
+    assert_eq!(huge(json!({ "outline": true })).await.ok()["outline"].as_array().unwrap().len(), 3);
+    assert_eq!(huge(json!({ "section": "Small" })).await.ok()["content"], "## Small\n\nTiny part.\n\n");
+    let err = huge(json!({ "section": "Large" })).await.err();
+    assert!(err.starts_with("error-too-large") && err.len() < 400, "{err}");
 }

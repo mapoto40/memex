@@ -184,6 +184,7 @@ impl Service {
     /// Rebuilds the search index and the link table of a brain from disk.
     pub fn reindex(&self, brain: &Brain) -> Result<usize> {
         let vault = self.vault(brain)?;
+        let _changed = self.links.changing();
         let index = self.index(brain)?;
         index.clear()?;
         let mut docs = Vec::new();

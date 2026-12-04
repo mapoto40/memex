@@ -19,7 +19,7 @@ pub mod testing;
 mod tokenizer;
 pub mod vector;
 
-pub use chunk::{chunk_markdown, Chunk, ChunkOptions, NoteContext};
+pub use chunk::{chunk_markdown, outline, Chunk, ChunkOptions, Heading, NoteContext};
 pub use manifest::{default_model, Manifest, ManifestFile, DEFAULT_MODEL_ID};
 pub use model::StaticModel;
 
