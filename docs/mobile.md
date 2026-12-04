@@ -146,7 +146,7 @@ Without secrets:
 
 | Missing | Result |
 | --- | --- |
-| Android keystore | APK signed with a throwaway key (installable for testing, cannot be upgraded to a real release), AAB unsigned, nothing uploaded. Warning in the summary. |
+| Android keystore | APK signed with a throwaway key (installable for testing, cannot be upgraded to a real release) and attached to the release as `Memex_X.Y.Z_android-trial.apk`; AAB unsigned, nothing uploaded to Play. Warning in the summary. |
 | Play service account | Signed files in the workflow artifacts and on the release; no Play upload. |
 | Apple secrets | No iOS app. The job only compiles the Rust code for `aarch64-apple-ios`, and says so in the summary. |
 

@@ -253,13 +253,22 @@ jobs:
           compression-level: 0
 
       - name: Attach the APK to the GitHub release
-        if: needs.meta.outputs.release == 'true' && steps.sign.outputs.signed == 'true'
+        if: needs.meta.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ steps.sign.outputs.signed }}
         # The release is created by release.yml; see wait-release.sh.
+        # Without the release key the APK is still published, so that the
+        # release can be tried on a phone, under a name that says what it
+        # is: it cannot be updated by a later build.
         run: |
           packaging/apps/wait-release.sh "${{ needs.meta.outputs.tag }}" 90
-          gh release upload "${{ needs.meta.outputs.tag }}" "dist/Memex_${VERSION}_android.apk" --clobber
+          apk="dist/Memex_${VERSION}_android.apk"
+          if [ "$SIGNED" != "true" ]; then
+            cp "$apk" "dist/Memex_${VERSION}_android-trial.apk"
+            apk="dist/Memex_${VERSION}_android-trial.apk"
+          fi
+          gh release upload "${{ needs.meta.outputs.tag }}" "$apk" --clobber
 
       - name: Read the application id
         id: app

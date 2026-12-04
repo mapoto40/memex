@@ -31,7 +31,7 @@ File names on the release page, for version `X.Y.Z`:
 | Debian, Ubuntu | `Memex_X.Y.Z_linux_x86_64.deb` | `sudo apt install ./Memex_….deb` |
 | Fedora, openSUSE | `Memex_X.Y.Z_linux_x86_64.rpm` | `sudo dnf install ./Memex_….rpm` |
 | Other Linux | `Memex_X.Y.Z_linux_x86_64.AppImage` | `chmod +x`, then run. Needs FUSE 2 (`libfuse2`) on some distributions. |
-| Android (sideload) | `Memex_X.Y.Z_android.apk` | Allow installation from your browser or file manager when asked. |
+| Android (sideload) | `Memex_X.Y.Z_android.apk` | Allow installation from your browser or file manager when asked. Until the project signs its builds the file is named `…_android-trial.apk`: uninstall it before installing a later version. |
 
 The Linux packages need WebKitGTK 4.1 (Ubuntu 22.04, Debian 12, Fedora 38
 or newer); the deb and rpm declare it as a dependency. The tray icon
