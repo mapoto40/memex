@@ -45,7 +45,16 @@ async fn syncs_over_https_and_wss() {
 
     // The stream reconnects over TLS after a cut, and catches up.
     cable.set_online(false);
-    eventually("the offline state", || async { device.state().await["sync"]["status"] == "offline" }).await;
+    // Reports what the engine says instead when it never gets there.
+    let deadline = Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let sync = device.state().await["sync"].clone();
+        if sync["status"] == "offline" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the device never reported being offline: {sync}");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     remote.put(&brain, "while-away.md", "written during the cut").await;
     cable.set_online(true);
     let tree = converged(&remote, &brain, "agency", &[&device]).await;

@@ -663,6 +663,7 @@ impl Engine {
                 self.save_brains();
             }
             Err(e) if is_network_error(&e) => {
+                tracing::debug!("the server cannot be reached: {}", e.message);
                 self.offline = true;
                 self.schedule_retry();
             }
@@ -673,6 +674,7 @@ impl Engine {
                 self.error = Some("error-unauthorized".into());
             }
             Err(e) => {
+                tracing::debug!("listing the brains failed: {} ({})", e.message, e.code);
                 self.error = Some(e.code);
                 self.schedule_retry();
             }
@@ -688,10 +690,12 @@ impl Engine {
         let mut online = false;
         match outcome.error {
             Some(e) if is_network_error(&e) => {
+                tracing::debug!(brain = %rep.brain.slug, "sync pass stopped, server unreachable: {}", e.message);
                 rep.offline = true;
                 retry = true;
             }
             Some(e) => {
+                tracing::debug!(brain = %rep.brain.slug, "sync pass failed: {} ({})", e.message, e.code);
                 rep.offline = false;
                 online = outcome.synced;
                 // The brain may be gone or the token refused: the discovery
@@ -806,13 +810,17 @@ impl Engine {
                     },
                     Some(Cmd::All) => self.all_dirty(),
                     Some(Cmd::WsUp) => {
+                        tracing::debug!("event stream connected");
                         // Back in touch: catch up now rather than at the
                         // next retry.
                         self.back_online();
                         self.all_dirty();
                     }
                     // Find out quickly whether the server is really gone.
-                    Some(Cmd::WsDown) => self.discover_dirty = true,
+                    Some(Cmd::WsDown) => {
+                        tracing::debug!("event stream lost");
+                        self.discover_dirty = true;
+                    }
                     Some(Cmd::Now(waiter)) => {
                         self.all_dirty();
                         self.waiters.push(waiter);
