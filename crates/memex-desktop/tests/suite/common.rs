@@ -250,6 +250,9 @@ pub struct Proxy {
     pub url: String,
     online: Arc<AtomicBool>,
     links: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    /// Connections cut by the last unplugging, and those refused since.
+    cut: Mutex<Vec<tokio::task::AbortHandle>>,
+    refused: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Proxy {
@@ -258,7 +261,8 @@ impl Proxy {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let online = Arc::new(AtomicBool::new(true));
         let links: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
-        let (flag, list) = (online.clone(), links.clone());
+        let refused: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let (flag, list, turned_away) = (online.clone(), links.clone(), refused.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((mut inbound, _)) = listener.accept().await else { return };
@@ -268,6 +272,7 @@ impl Proxy {
                 // keep-alive connection and never notices it is offline.
                 let mut list = list.lock().unwrap();
                 if !flag.load(Ordering::SeqCst) {
+                    turned_away.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
                 let link = tokio::spawn(async move {
@@ -279,17 +284,32 @@ impl Proxy {
                 list.push(link.abort_handle());
             }
         });
-        Proxy { url, online, links }
+        Proxy { url, online, links, cut: Mutex::default(), refused }
     }
 
     pub fn set_online(&self, online: bool) {
         let mut links = self.links.lock().unwrap();
         self.online.store(online, Ordering::SeqCst);
         if !online {
+            let mut cut = self.cut.lock().unwrap();
+            cut.clear();
             for link in links.drain(..) {
                 link.abort();
+                cut.push(link);
             }
         }
+    }
+
+    /// For a failing test: what became of the connections since the cut.
+    pub fn report(&self) -> String {
+        let cut = self.cut.lock().unwrap();
+        format!(
+            "{} connections cut, {} of them still open; {} refused since; {} open now",
+            cut.len(),
+            cut.iter().filter(|link| !link.is_finished()).count(),
+            self.refused.load(Ordering::SeqCst),
+            self.links.lock().unwrap().iter().filter(|link| !link.is_finished()).count(),
+        )
     }
 }
 

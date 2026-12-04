@@ -52,7 +52,11 @@ async fn syncs_over_https_and_wss() {
         if sync["status"] == "offline" {
             break;
         }
-        assert!(Instant::now() < deadline, "the device never reported being offline: {sync}");
+        assert!(
+            Instant::now() < deadline,
+            "the device never reported being offline: {sync}\ncable: {}",
+            cable.report()
+        );
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     remote.put(&brain, "while-away.md", "written during the cut").await;

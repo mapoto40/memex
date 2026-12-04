@@ -572,6 +572,7 @@ impl Engine {
     fn start_discovery(&mut self) {
         self.discover_dirty = false;
         self.discover_running = true;
+        tracing::debug!("asking the server for the brains");
         let (api, host, tx) = (self.api.clone(), self.host.clone(), self.tx.clone());
         tokio::spawn(async move {
             let result = async {
@@ -646,6 +647,7 @@ impl Engine {
         self.discover_running = false;
         match result {
             Ok(list) => {
+                tracing::debug!("the server answered: {} brains", list.len());
                 self.back_online();
                 self.error = None;
                 let visible: HashSet<String> = list.iter().map(|(b, _)| b.id.clone()).collect();
