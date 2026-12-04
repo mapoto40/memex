@@ -107,7 +107,7 @@ assert.match(client.getInstructions() ?? "", /brain/i);
 const { tools } = await client.listTools();
 assert.deepEqual(
   tools.map((t) => t.name).sort(),
-  ["append_note", "create_folder", "delete_path", "edit_note", "get_links", "list_brains", "list_directory",
+  ["append_note", "create_brain", "create_folder", "delete_path", "edit_note", "get_links", "list_brains", "list_directory",
    "move_path", "read_note", "recent_changes", "search", "semantic_search", "write_note"],
 );
 for (const t of tools) assert.equal(t.inputSchema.type, "object", `${t.name} has an object schema`);
