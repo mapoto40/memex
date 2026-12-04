@@ -501,6 +501,7 @@ mod tests {
             via: Via::Web,
             client: None,
             restrictions: None,
+            authorization: None,
             can_write: true,
         }
     }

@@ -135,6 +135,8 @@ pub struct Principal {
     pub client: Option<String>,
     /// `None` for first-party sessions; `Some` for delegated (OAuth) access.
     pub restrictions: Option<Vec<Restriction>>,
+    /// Id of the OAuth consent a delegated access comes from.
+    pub authorization: Option<String>,
     /// OAuth scope allows writes. Always true for first-party sessions.
     pub can_write: bool,
 }
@@ -285,6 +287,7 @@ mod tests {
             via: Via::Web,
             client: None,
             restrictions,
+            authorization: None,
             can_write: true,
         }
     }

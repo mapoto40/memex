@@ -160,6 +160,7 @@ pub fn first_party(user: &User, via: Via) -> Principal {
         via,
         client: None,
         restrictions: None,
+        authorization: None,
         can_write: true,
     }
 }

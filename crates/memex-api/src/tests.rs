@@ -978,6 +978,16 @@ async fn ui_shell_and_fallbacks() {
 
 /// Runs the whole OAuth dance for `user` and returns an access token.
 async fn oauth_access_token(s: &Server, user: &Client, restrictions: Value) -> String {
+    oauth_access_token_with(s, user, restrictions, false).await
+}
+
+/// Same, choosing whether the client may create brains.
+async fn oauth_access_token_with(
+    s: &Server,
+    user: &Client,
+    restrictions: Value,
+    create_brains: bool,
+) -> String {
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     const CALLBACK: &str = "http://127.0.0.1:7777/callback";
     let anon = Client::new();
@@ -997,7 +1007,9 @@ async fn oauth_access_token(s: &Server, user: &Client, restrictions: Value) -> S
     });
     let v: Value = user
         .post(s.api("/oauth/consent"))
-        .json(&json!({"params": params, "approve": true, "restrictions": restrictions}))
+        .json(&json!({
+            "params": params, "approve": true, "restrictions": restrictions, "create_brains": create_brains,
+        }))
         .send()
         .await
         .unwrap()
@@ -1059,7 +1071,7 @@ async fn mcp_through_the_full_stack() {
     assert_eq!(v["result"]["serverInfo"]["name"], "memex");
 
     let v: Value = call(rpc("tools/list", json!({}))).send().await.unwrap().json().await.unwrap();
-    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 14);
 
     let tool = |name: &str, args: Value| call(rpc("tools/call", json!({"name": name, "arguments": args})));
     let v: Value = tool("list_directory", json!({"brain": b, "recursive": true}))
@@ -1101,9 +1113,52 @@ async fn mcp_through_the_full_stack() {
         (Some("mcp"), Some("Claude"))
     );
 
+    // Creating a brain was not part of this consent.
+    let v: Value =
+        tool("create_brain", json!({"name": "Research"})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["result"]["isError"], true, "{v}");
+
     // GET would be an SSE stream: not offered.
     let res = anon.get(format!("{}/mcp", s.url)).bearer_auth(&token).send().await.unwrap();
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ai_creates_a_brain_when_the_consent_allows_it() {
+    let s = server().await;
+    let admin = s.admin().await;
+    let b = s.brain(&admin, "Agence").await;
+    let anon = Client::new();
+    // Nothing shared, only the right to create brains.
+    let token = oauth_access_token_with(&s, &admin, json!([]), true).await;
+    let tool = |name: &str, args: Value| {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        });
+        let req = anon.post(format!("{}/mcp", s.url)).bearer_auth(&token).json(&body);
+        async move { req.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+
+    let v = tool("create_brain", json!({"name": "Research"})).await;
+    assert_ne!(v["result"]["isError"], true, "{v}");
+    assert!(text(&v).contains("research"), "{v}");
+
+    // The AI works in the brain it created, and still sees nothing else.
+    let listed = text(&tool("list_brains", json!({})).await);
+    assert!(listed.contains("research") && !listed.contains(&b), "{listed}");
+    let v = tool("write_note", json!({"brain": "research", "path": "note.md", "content": "# Hi"})).await;
+    assert_ne!(v["result"]["isError"], true, "{v}");
+    let v = tool("list_directory", json!({"brain": b})).await;
+    assert_eq!(v["result"]["isError"], true, "{v}");
+
+    // The person owns the brain and sees what the consent covers.
+    let v: Value = admin.get(s.api("/brains")).send().await.unwrap().json().await.unwrap();
+    assert!(v.to_string().contains("research"), "{v}");
+    let v: Value = admin.get(s.api("/me/authorizations")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(v["authorizations"][0]["create_brains"], true);
+    assert_eq!(v["authorizations"][0]["restrictions"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

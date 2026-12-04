@@ -60,6 +60,7 @@ fn user(svc: &Service, name: &str, role: Role) -> Principal {
         via: Via::Sync,
         client: None,
         restrictions: None,
+        authorization: None,
         can_write: true,
     }
 }

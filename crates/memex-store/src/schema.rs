@@ -234,4 +234,8 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE changes ADD COLUMN moved_from TEXT;
     ALTER TABLE changes ADD COLUMN moved_to TEXT;
     "#,
+    // 4 — a consent may let its client create brains
+    r#"
+    ALTER TABLE oauth_authorizations ADD COLUMN create_brains INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];

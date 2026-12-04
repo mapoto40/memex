@@ -570,6 +570,13 @@ const { test, watch, newContext, api, row, menuItem, contextMenu, saved, mode, s
     await rowOf('Finance').getByText(T.notShared).waitFor();
     await rowOf('Clients').locator('input[type=checkbox]').uncheck();
     assert(await form.locator('[data-action=approve]').isDisabled(), 'Authorize is disabled until something is ticked');
+    // Letting the AI create brains is offered, off by default, and is enough to authorize.
+    const createBrains = form.locator('[data-option=create-brains] input[type=checkbox]');
+    assert(!(await createBrains.isChecked()), 'creating brains is not pre-ticked');
+    await createBrains.check();
+    assert(await form.locator('[data-action=approve]').isEnabled(), 'creating brains alone can be authorized');
+    await createBrains.uncheck();
+    assert(await form.locator('[data-action=approve]').isDisabled(), 'Authorize is disabled again');
     await rowOf('Clients').locator('input[type=checkbox]').check();
     await rowOf('Clients').locator('select').selectOption('read');
     await shot(page, 'consent');

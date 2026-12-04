@@ -504,11 +504,16 @@ pub async fn validate_authorize(
 /// `restrictions` is the list of folders the user ticked. The caller must
 /// have dropped entries the user cannot read; levels above the user's own
 /// are harmless because the effective right is always the minimum of both.
+///
+/// `create_brains` lets the client create brains of its own; it is ignored
+/// for a read-only scope, and the user's own right to create brains is
+/// checked again each time the client uses it.
 pub fn approve(
     store: &Store,
     user: &User,
     req: &AuthorizeRequest,
     restrictions: Vec<Restriction>,
+    create_brains: bool,
 ) -> Result<String, OAuthError> {
     let restrictions: Vec<Restriction> = restrictions
         .into_iter()
@@ -524,6 +529,7 @@ pub fn approve(
         created_at: now(),
         last_used: 0,
         revoked: false,
+        create_brains: create_brains && req.scope.split_whitespace().any(|s| s == SCOPE_WRITE),
         restrictions,
     };
     store.create_oauth_authorization(&authorization)?;
@@ -725,6 +731,7 @@ pub fn bearer(store: &Store, access_token: &str) -> memex_core::Result<Option<De
         client: Some(authorization.client_name.clone()),
         can_write: authorization.scope.split_whitespace().any(|s| s == SCOPE_WRITE),
         restrictions: Some(authorization.restrictions),
+        authorization: Some(authorization.id.clone()),
     };
     Ok(Some(Delegated { user, principal, authorization_id: authorization.id }))
 }
@@ -770,7 +777,7 @@ mod tests {
     ) -> String {
         let req =
             validate_authorize(store, &params(client_id), ISSUER, FetchPolicy::default()).await.unwrap();
-        let redirect = approve(store, user, &req, restrictions).unwrap();
+        let redirect = approve(store, user, &req, restrictions, false).unwrap();
         let url = Url::parse(&redirect).unwrap();
         assert!(redirect.starts_with(CALLBACK));
         let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
@@ -896,11 +903,13 @@ mod tests {
         let mut p = params(&client_id);
         p.scope = Some(SCOPE_READ.into());
         let req = validate_authorize(&store, &p, ISSUER, FetchPolicy::default()).await.unwrap();
-        let redirect = approve(&store, &user, &req, vec![]).unwrap();
+        // Asking to create brains is pointless without write access.
+        let redirect = approve(&store, &user, &req, vec![], true).unwrap();
         let code =
             Url::parse(&redirect).unwrap().query_pairs().find(|(k, _)| k == "code").unwrap().1.to_string();
         let res = token(&store, &code_form(&client_id, &code), ISSUER).unwrap();
         let access = res["access_token"].as_str().unwrap();
+        assert!(store.list_oauth_authorizations(&user.id).unwrap().iter().all(|a| !a.create_brains));
         assert!(!bearer(&store, access).unwrap().unwrap().principal.can_write);
         revoke(&store, res["refresh_token"].as_str().unwrap()).unwrap();
         assert!(bearer(&store, access).unwrap().is_none());

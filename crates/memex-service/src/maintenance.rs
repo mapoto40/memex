@@ -44,6 +44,7 @@ impl Service {
             via: Via::External,
             client: None,
             restrictions: None,
+            authorization: None,
             can_write: true,
         }
     }
@@ -170,6 +171,7 @@ impl Service {
                 via: change.via.as_deref().map(Via::parse).unwrap_or(Via::Sync),
                 client: change.client.clone(),
                 restrictions: None,
+                authorization: None,
                 can_write: true,
             };
             let options = CommitOptions { found: true, moves, at: change.at };

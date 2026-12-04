@@ -137,6 +137,14 @@ struct ListDirectoryParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+struct CreateBrainParams {
+    /// Name of the new brain, as people will see it (for example
+    /// `Agency`). Its slug is derived from it.
+    name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 struct PathParams {
     /// Brain id or slug, as returned by `list_brains`.
     brain: String,
@@ -261,6 +269,28 @@ impl MemexServer {
                 })
                 .collect();
             Ok(json!({ "brains": brains }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Create a new, empty brain owned by the user you act for, and get read and write access to it. Only works when the user allowed it while connecting you; otherwise it answers that you do not have permission, and the user has to create the brain themselves. Returns the id, slug and name of the new brain.",
+        annotations(
+            title = "Create brain",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn create_brain(
+        &self,
+        Parameters(args): Parameters<CreateBrainParams>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        self.run(&context, move |service, p| {
+            let brain = service.create_brain(p, &args.name)?;
+            Ok(json!({ "id": brain.id, "slug": brain.slug, "name": brain.name, "level": "editor" }))
         })
         .await
     }

@@ -428,6 +428,8 @@ pub struct Authorization {
     #[serde(default)]
     pub last_used: Option<i64>,
     #[serde(default)]
+    pub create_brains: bool,
+    #[serde(default)]
     pub restrictions: Vec<Restriction>,
 }
 
@@ -718,6 +720,9 @@ pub struct ConsentInfo {
     pub client: Option<ConsentClient>,
     #[serde(default)]
     pub can_write: bool,
+    /// The user may let the client create brains of its own.
+    #[serde(default)]
+    pub can_create_brains: bool,
     #[serde(default)]
     pub user: Option<ConsentUser>,
     #[serde(default)]

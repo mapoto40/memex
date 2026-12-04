@@ -181,6 +181,7 @@ async fn local_history_says_who_changed_what_on_the_server() {
         via: memex_core::Via::Mcp,
         client: Some("Claude".into()),
         restrictions: None,
+        authorization: None,
         can_write: true,
     };
     let (svc, id) = (remote.svc.clone(), brain.clone());

@@ -26,6 +26,7 @@ fn user(svc: &Service, name: &str, role: Role) -> Principal {
         via: Via::Web,
         client: None,
         restrictions: None,
+        authorization: None,
         can_write: true,
     }
 }
@@ -63,8 +64,79 @@ fn delegate(p: &Principal, brain: &Brain, path: &str, level: Level) -> Principal
         via: Via::Mcp,
         client: Some("Claude".into()),
         restrictions: Some(vec![Restriction { brain_id: brain.id.clone(), path: path.into(), level }]),
+        authorization: None,
         ..p.clone()
     }
+}
+
+/// An OAuth client creates brains only when its consent says so, within
+/// the user's own right to do it, and gets access to what it created.
+#[test]
+fn a_client_creates_brains_only_when_its_consent_allows_it() {
+    use memex_store::oauth::OAuthAuthorization;
+    let e = env();
+    let consent = |user: &Principal, create_brains: bool| {
+        let a = OAuthAuthorization {
+            id: memex_core::new_id(),
+            user_id: user.user_id.clone(),
+            client_id: "c".into(),
+            client_name: "Claude".into(),
+            scope: "brain:read brain:write".into(),
+            created_at: memex_core::now(),
+            last_used: 0,
+            revoked: false,
+            create_brains,
+            restrictions: Vec::new(),
+        };
+        e.svc.store.create_oauth_authorization(&a).unwrap();
+        a.id
+    };
+    let client = |user: &Principal, id: &str| {
+        let a = e.svc.store.get_oauth_authorization(id).unwrap().unwrap();
+        Principal {
+            via: Via::Mcp,
+            client: Some(a.client_name),
+            restrictions: Some(a.restrictions),
+            authorization: Some(a.id),
+            ..user.clone()
+        }
+    };
+
+    // Not ticked on the consent screen: refused, even for an administrator.
+    let plain = consent(&e.admin, false);
+    assert!(e.svc.create_brain(&client(&e.admin, &plain), "Nope").is_err());
+    // A delegated access with no consent behind it: refused.
+    assert!(e.svc.create_brain(&delegate(&e.admin, &e.brain, "", Level::Editor), "Nope").is_err());
+
+    let allowed = consent(&e.admin, true);
+    // Read-only access never creates anything.
+    let read_only = Principal { can_write: false, ..client(&e.admin, &allowed) };
+    assert!(e.svc.create_brain(&read_only, "Nope").is_err());
+    // Someone else's consent is of no use.
+    let member = user(&e.svc, "member", Role::Member);
+    assert!(e.svc.create_brain(&client(&member, &allowed), "Nope").is_err());
+
+    let ai = client(&e.admin, &allowed);
+    assert!(e.svc.list_brains(&ai).unwrap().is_empty());
+    let brain = e.svc.create_brain(&ai, "Research").unwrap();
+    // The next request sees the new brain, and only that one.
+    let ai = client(&e.admin, &allowed);
+    let seen = e.svc.list_brains(&ai).unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].brain.id, brain.id);
+    assert_eq!(seen[0].level, Level::Editor);
+    e.svc.write(&ai, &brain.id, "note.md", b"# Hello".to_vec(), WriteMode::Overwrite).unwrap();
+    // The person owns it.
+    assert_eq!(e.svc.open_brain(&e.admin, &brain.id).unwrap().1.level(""), Level::Owner);
+
+    // The consent does not lift the instance rule for members…
+    let members = consent(&member, true);
+    assert!(e.svc.create_brain(&client(&member, &members), "Nope").is_err());
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    e.svc.create_brain(&client(&member, &members), "Mine").unwrap();
+    // …and dies with it.
+    e.svc.store.revoke_oauth_authorization(&members).unwrap();
+    assert!(e.svc.create_brain(&client(&member, &members), "Nope").is_err());
 }
 
 #[test]

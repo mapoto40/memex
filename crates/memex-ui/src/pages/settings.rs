@@ -755,6 +755,9 @@ fn Connected() -> impl IntoView {
                                                     </span>
                                                 }
                                             }).collect_view()}
+                                            {a.create_brains.then(|| view! {
+                                                <span class="pill neutral">{icon("plus")} {tr("ui-ai-create-brains")}</span>
+                                            })}
                                         </div>
                                     </div>
                                     <button class="btn danger small" type="button" on:click=move |_| revoke(id.clone(), name.clone())>{tr("ui-revoke")}</button>

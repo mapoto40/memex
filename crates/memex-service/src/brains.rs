@@ -1,5 +1,5 @@
 use crate::{require_first_party, Event, Service};
-use memex_core::{new_id, now, slugify, Brain, Error, Grant, Level, Principal, Result, Role};
+use memex_core::{new_id, now, slugify, Brain, Error, Grant, Level, Principal, Restriction, Result, Role};
 use serde::Serialize;
 
 /// A brain as seen by one principal.
@@ -30,18 +30,32 @@ impl Service {
     }
 
     /// May this principal create brains?
+    ///
+    /// A person may when their role allows it. An OAuth client acting for
+    /// them may only when, on top of that, the consent says so and the
+    /// client was given write access.
     pub fn can_create_brain(&self, p: &Principal) -> bool {
-        p.is_first_party()
-            && match p.role {
-                Role::Admin => true,
-                Role::Member => self.setting_bool("allow_member_brains", false),
-                Role::Guest => false,
-            }
+        let role_allows = match p.role {
+            Role::Admin => true,
+            Role::Member => self.setting_bool("allow_member_brains", false),
+            Role::Guest => false,
+        };
+        role_allows && (p.is_first_party() || self.client_may_create_brains(p))
     }
 
-    /// Creates a brain owned by the caller.
+    fn client_may_create_brains(&self, p: &Principal) -> bool {
+        let Some(id) = p.authorization.as_deref() else { return false };
+        p.can_write
+            && matches!(
+                self.store.get_oauth_authorization(id),
+                Ok(Some(a)) if a.create_brains && !a.revoked && a.user_id == p.user_id
+            )
+    }
+
+    /// Creates a brain owned by the caller. Created through an OAuth client,
+    /// the brain is also opened to that client, which could not see it
+    /// otherwise.
     pub fn create_brain(&self, p: &Principal, name: &str) -> Result<Brain> {
-        require_first_party(p)?;
         if !self.can_create_brain(p) {
             return Err(Error::new(
                 memex_core::ErrorKind::Forbidden,
@@ -67,6 +81,12 @@ impl Service {
             user_id: p.user_id.clone(),
             level: Level::Owner,
         })?;
+        if let Some(id) = p.authorization.as_deref() {
+            self.store.add_oauth_authorization_scope(
+                id,
+                &Restriction { brain_id: brain.id.clone(), path: String::new(), level: Level::Editor },
+            )?;
+        }
         self.vault(&brain)?;
         self.audit(p, "brain.created", &brain.slug, "");
         self.emit(Event::BrainsChanged);

@@ -40,6 +40,7 @@ pub fn Consent() -> impl IntoView {
     let rows = StoredValue::new(Vec::<RowSpec>::new());
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let create_brains = RwSignal::new(false);
 
     spawn_local(async move {
         let query = util::location_search();
@@ -86,7 +87,8 @@ pub fn Consent() -> impl IntoView {
         }
     });
 
-    let any_ticked = move || rows.with_value(|r| r.iter().any(|s| s.row.ticked.get()));
+    let any_ticked =
+        move || create_brains.get() || rows.with_value(|r| r.iter().any(|s| s.row.ticked.get()));
 
     let decide = move |approve: bool| {
         if busy.get_untracked() {
@@ -108,7 +110,12 @@ pub fn Consent() -> impl IntoView {
         } else {
             Vec::new()
         };
-        let body = json!({ "params": params(), "approve": approve, "restrictions": restrictions });
+        let body = json!({
+            "params": params(),
+            "approve": approve,
+            "restrictions": restrictions,
+            "create_brains": approve && create_brains.get_untracked(),
+        });
         spawn_local(async move {
             match api::send::<_, ConsentInfo>("POST", "/oauth/consent", &body).await {
                 Ok(res) => {
@@ -239,6 +246,16 @@ pub fn Consent() -> impl IntoView {
                                 }
                                     .into_any()
                             }).collect_view()}
+                            {c.can_create_brains.then(|| view! {
+                                <div class="consent-list">
+                                    <div class="consent-row" class:off=move || !create_brains.get() data-option="create-brains">
+                                        <label>
+                                            <input type="checkbox" bind:checked=create_brains />
+                                            <span>{tr("ui-consent-create-brains")}</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            })}
                             <p class="muted">
                                 {move || ta("ui-consent-explain", &[("client", &n2)])} " "
                                 {read_only_scope.then(|| tr("ui-consent-read-only-scope"))}

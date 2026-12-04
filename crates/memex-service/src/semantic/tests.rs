@@ -31,6 +31,7 @@ fn user(svc: &Service, name: &str, role: Role) -> Principal {
         via: Via::Web,
         client: None,
         restrictions: None,
+        authorization: None,
         can_write: true,
     }
 }
@@ -63,6 +64,7 @@ fn delegate(p: &Principal, brain: &Brain, path: &str, level: Level) -> Principal
         via: Via::Mcp,
         client: Some("Claude".into()),
         restrictions: Some(vec![Restriction { brain_id: brain.id.clone(), path: path.into(), level }]),
+        authorization: None,
         ..p.clone()
     }
 }

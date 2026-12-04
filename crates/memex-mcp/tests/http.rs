@@ -84,6 +84,7 @@ async fn env_mounted(mount: impl FnOnce(axum::Router) -> axum::Router) -> Env {
         via: Via::Web,
         client: None,
         restrictions: None,
+        authorization: None,
         can_write: true,
     };
     let brain = service.create_brain(&admin, "Mon agence").unwrap();
@@ -107,6 +108,7 @@ async fn env_mounted(mount: impl FnOnce(axum::Router) -> axum::Router) -> Env {
                 .map(|(path, level)| Restriction { brain_id: brain.id.clone(), path: path.into(), level })
                 .collect(),
         ),
+        authorization: None,
         can_write,
         ..admin.clone()
     };
@@ -277,6 +279,7 @@ async fn protocol_basics_are_stateless_json() {
         names,
         [
             "append_note",
+            "create_brain",
             "create_folder",
             "delete_path",
             "edit_note",
@@ -305,7 +308,7 @@ async fn protocol_basics_are_stateless_json() {
         assert!(tool["description"].as_str().unwrap().len() > 20, "{name}");
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object", "{name}");
-        if name != "list_brains" {
+        if name != "list_brains" && name != "create_brain" {
             let properties = schema["properties"].as_object().unwrap();
             assert!(properties.contains_key("brain"), "{name}");
             for (param, spec) in properties {
@@ -336,7 +339,7 @@ async fn protocol_basics_are_stateless_json() {
         .await;
     assert_eq!(reply.status, 200, "{}", reply.text);
     assert_eq!(reply.content_type, "application/json");
-    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 14);
     assert_eq!(reply.json()["id"], "a");
 }
 
@@ -378,7 +381,7 @@ async fn mounting_and_trailing_slash() {
         let reply = e.send(post(&e, suffix)).await;
         assert_eq!(reply.status, 200, "{suffix:?}: {}", reply.text);
         assert_eq!(reply.content_type, "application/json");
-        assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 14);
         let reply = e.send(e.http.post(format!("{}{suffix}", e.url)).body(LIST)).await;
         assert_eq!(reply.status, 401, "{suffix:?}");
         let reply = e.send(e.http.get(format!("{}{suffix}", e.url)).bearer_auth(ADMIN)).await;
@@ -392,7 +395,7 @@ async fn mounting_and_trailing_slash() {
     let e = env().await;
     let reply = e.send(post(&e, "")).await;
     assert_eq!(reply.status, 200, "{}", reply.text);
-    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(reply.json()["result"]["tools"].as_array().unwrap().len(), 14);
     for suffix in ["/", "/other"] {
         let reply = e.send(post(&e, suffix)).await;
         assert_eq!(reply.text, "outer fallback", "{suffix:?}");

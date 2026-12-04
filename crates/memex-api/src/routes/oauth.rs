@@ -156,7 +156,7 @@ async fn consent_info(
         Err(e) => return Ok(authorize_error(e)),
     };
     let principal = caller.principal.clone();
-    let brains = state
+    let (brains, may_create) = state
         .run(move |svc| {
             let mut out = Vec::new();
             for info in svc.list_brains(&principal)? {
@@ -175,7 +175,7 @@ async fn consent_info(
                     "folders": folders,
                 }));
             }
-            Ok(out)
+            Ok((out, svc.can_create_brain(&principal)))
         })
         .await?;
     let redirect_host = url::Url::parse(&req.redirect_uri).ok().and_then(|u| u.host_str().map(String::from));
@@ -188,6 +188,7 @@ async fn consent_info(
         },
         "scope": req.scope,
         "can_write": req.scope.contains(oauth::SCOPE_WRITE),
+        "can_create_brains": may_create && req.scope.contains(oauth::SCOPE_WRITE),
         "user": { "name": caller.user.name, "email": caller.user.email },
         "brains": brains,
     })))
@@ -199,6 +200,9 @@ struct ConsentBody {
     approve: bool,
     #[serde(default)]
     restrictions: Vec<Restriction>,
+    /// The client may create brains of its own.
+    #[serde(default)]
+    create_brains: bool,
 }
 
 async fn consent_decide(
@@ -237,7 +241,8 @@ async fn consent_decide(
                     });
                 }
             }
-            oauth::approve(&svc.store, &user, &req, kept)
+            let create_brains = b.create_brains && svc.can_create_brain(&principal);
+            oauth::approve(&svc.store, &user, &req, kept, create_brains)
                 .map_err(|e| memex_core::Error::internal(e.description))
         })
         .await?;

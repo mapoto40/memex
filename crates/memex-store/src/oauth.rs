@@ -29,6 +29,9 @@ pub struct OAuthAuthorization {
     pub created_at: i64,
     pub last_used: i64,
     pub revoked: bool,
+    /// The user let this client create brains of its own.
+    #[serde(default)]
+    pub create_brains: bool,
     pub restrictions: Vec<Restriction>,
 }
 
@@ -122,9 +125,9 @@ impl Store {
     pub fn create_oauth_authorization(&self, a: &OAuthAuthorization) -> Result<()> {
         self.tx(|c| {
             c.execute(
-                "INSERT INTO oauth_authorizations(id, user_id, client_id, client_name, scope, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![a.id, a.user_id, a.client_id, a.client_name, a.scope, a.created_at],
+                "INSERT INTO oauth_authorizations(id, user_id, client_id, client_name, scope, created_at, create_brains)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![a.id, a.user_id, a.client_id, a.client_name, a.scope, a.created_at, a.create_brains],
             )?;
             for r in &a.restrictions {
                 c.execute(
@@ -155,6 +158,7 @@ impl Store {
                     created_at: r.get("created_at")?,
                     last_used: r.get("last_used")?,
                     revoked: r.get::<_, i64>("revoked")? != 0,
+                    create_brains: r.get::<_, i64>("create_brains")? != 0,
                     restrictions: Vec::new(),
                 })
             })
@@ -178,6 +182,18 @@ impl Store {
                 .map_err(db_err)?;
         }
         Ok(list)
+    }
+
+    /// Opens one more folder to an existing consent.
+    pub fn add_oauth_authorization_scope(&self, id: &str, r: &Restriction) -> Result<()> {
+        self.conn()
+            .execute(
+                "INSERT OR REPLACE INTO oauth_authorization_scopes(authorization_id, brain_id, path, level)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![id, r.brain_id, r.path, r.level.as_str()],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     pub fn get_oauth_authorization(&self, id: &str) -> Result<Option<OAuthAuthorization>> {
@@ -347,6 +363,7 @@ mod tests {
             created_at: now(),
             last_used: 0,
             revoked: false,
+            create_brains: false,
             restrictions: vec![Restriction {
                 brain_id: "b".into(),
                 path: "Clients".into(),

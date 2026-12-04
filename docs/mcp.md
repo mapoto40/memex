@@ -66,12 +66,13 @@ stdio servers can go through a bridge such as `mcp-remote`.
 
 ## Tools
 
-Every tool except `list_brains` takes a `brain` argument: the brain id or its slug. Paths
+Every tool except `list_brains` and `create_brain` takes a `brain` argument: the brain id or its slug. Paths
 are relative to the root of the brain and use `/` (for example `Clients/Martin/brief.md`).
 
 | Tool | What it does |
 |---|---|
 | `list_brains` | Brains the AI can access: id, slug, name, its permission level, number of readable files. |
+| `create_brain` | Creates a new, empty brain (`name`) owned by the user, and opens it to the AI with read and write access. Refused unless the user ticked **Can create new brains** on the consent screen. |
 | `list_directory` | Folders and files under a folder (`path`, default: the root; `recursive`, default: false), with size, hash, last change and level. |
 | `read_note` | Text of a note with its content hash, last modification time and author. |
 | `write_note` | Creates a note or replaces its whole content. With `expected_hash` the write is refused if the note changed since it was read. |
