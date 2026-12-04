@@ -382,6 +382,7 @@ async fn start_core(app: &AppHandle) -> anyhow::Result<()> {
         // docs/mobile.md); desktop systems have a keychain.
         secret_store: if cfg!(mobile) { SecretStoreKind::File } else { SecretStoreKind::Keychain },
         app_version: app.package_info().version.to_string(),
+        hosted_url: memex_desktop::OFFICIAL_INSTANCE_URL.to_string(),
     })
     .await?;
     let addr = desktop.local_addr();

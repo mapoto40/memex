@@ -30,6 +30,10 @@ pub const REPOSITORY_URL: &str = concat!("https://github.com/", repository!());
 pub const RELEASE_FEED_URL: &str =
     concat!("https://api.github.com/repos/", repository!(), "/releases/latest");
 
+/// Address of the official hosted instance, which the apps offer as
+/// "Hosted by OpenMemex" next to a self-hosted server.
+pub const OFFICIAL_INSTANCE_URL: &str = "https://app.openmemex.dev";
+
 /// Maximum size of a single file stored in a brain (50 MiB).
 pub const MAX_FILE_SIZE: u64 = 50 * 1024 * 1024;
 

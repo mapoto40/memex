@@ -45,8 +45,11 @@ for lang in $LANGS; do
   printf 'data_dir = "%s/data"\nlisten = "127.0.0.1:%s"\n' "$work" "$port" > "$work/config.toml"
   "$SERVER" serve --config "$work/config.toml" > "$work/server.log" 2>&1 &
   server_pid=$!
-  # The test server is plain HTTP on loopback, hence --allow-insecure.
-  "$DESKTOP" "$work/app" "$work/brains" --allow-insecure > "$work/desktop.log" 2>&1 &
+  # The test server is plain HTTP on loopback, hence --allow-insecure. It
+  # also stands in for the official instance ("Hosted by OpenMemex"), which
+  # no test may depend on.
+  "$DESKTOP" "$work/app" "$work/brains" --allow-insecure --hosted-url "http://127.0.0.1:$port" \
+    > "$work/desktop.log" 2>&1 &
   desktop_pid=$!
   key="$(wait_for 'setup?key=[A-Za-z0-9_-]*' "$work/server.log" | cut -d= -f2)"
   entry="$(wait_for 'http://127[^ ]*' "$work/desktop.log")"

@@ -4,8 +4,12 @@ use crate::api;
 use crate::components::icons::icon;
 use crate::components::sync::{brain_status_label, choose_folder, FolderChoice};
 use crate::components::ui::{Field, FormError};
-use crate::i18n::{self, t, tr};
-use crate::logic::desktop::{brain_synced, parse_invitation, parse_server, DesktopState};
+use crate::i18n::{self, t, ta, tr};
+use crate::logic::desktop::{
+    brain_synced, initial_mode, parse_invitation, parse_server, server_address, server_step_ready,
+    signup_url, DesktopState, ServerMode,
+};
+use crate::logic::paths::host_of;
 use crate::pages::auth::AuthLayout;
 use crate::state::{self, app};
 use crate::util;
@@ -65,6 +69,19 @@ pub fn Connect() -> impl IntoView {
     let linked_invitation = util::query_param(&search, "invitation").unwrap_or_default();
 
     let server = RwSignal::new(linked_server.clone());
+    // Which server: the official instance or a self-hosted one. Chosen by
+    // the user, unless a link already named a server.
+    let hosted_url =
+        move || state.desktop.with(|d| d.as_ref().map(|d| d.hosted_url.clone()).unwrap_or_default());
+    let mode = RwSignal::new((!linked_server.is_empty()).then_some(ServerMode::SelfHosted));
+    Effect::new(move |_| {
+        // Once the app has said whether it offers an official instance.
+        if let Some(hosted) = state.desktop.with(|d| d.as_ref().map(|d| d.hosted_url.clone())) {
+            if mode.get_untracked().is_none() {
+                mode.set(initial_mode(&server.get_untracked(), &hosted));
+            }
+        }
+    });
     let method =
         RwSignal::new(if linked_invitation.is_empty() { Method::Password } else { Method::Invitation });
     let invitation = RwSignal::new(linked_invitation.clone());
@@ -107,14 +124,27 @@ pub fn Connect() -> impl IntoView {
 
     let submit_server = move |e: SubmitEvent| {
         e.prevent_default();
-        let p = parsed.get_untracked();
-        if !p.is_valid() {
+        let chosen = mode.get_untracked();
+        if chosen.is_none() {
+            return;
+        }
+        if !server_step_ready(chosen, &server.get_untracked()) {
             server_error.set(Some(i18n::tu("ui-connect-server-invalid")));
             return;
         }
-        server.set(p.url);
+        if chosen == Some(ServerMode::SelfHosted) {
+            server.set(parsed.get_untracked().url);
+        }
         server_error.set(None);
+        error.set(None);
         step.set(Step::SignIn);
+    };
+    let choose_mode = move |chosen: ServerMode| {
+        mode.set(Some(chosen));
+        server_error.set(None);
+        if !chosen.offers_setup_key() && method.get_untracked() == Method::SetupKey {
+            method.set(Method::Password);
+        }
     };
 
     let connect = move |e: SubmitEvent| {
@@ -128,12 +158,18 @@ pub fn Connect() -> impl IntoView {
         let token = parse_invitation(&invitation.get_untracked())
             .map(|(_, t)| t)
             .unwrap_or_else(|| invitation.get_untracked().trim().to_string());
+        let chosen = mode.get_untracked().unwrap_or(ServerMode::SelfHosted);
+        let hosted = hosted_url();
         let mut body = json!({
-            "server_url": p.url,
+            "mode": chosen.as_str(),
             "method": m.as_str(),
             "email": email.get_untracked().trim(),
             "password": password.get_untracked(),
         });
+        // The official instance is named by the app, never by the page.
+        if chosen == ServerMode::SelfHosted {
+            body["server_url"] = json!(p.url);
+        }
         match m {
             Method::Password => {}
             Method::Invitation => {
@@ -169,7 +205,14 @@ pub fn Connect() -> impl IntoView {
                 }
                 Err(e) => {
                     started.try_set_value(false);
-                    if is_server_error(&e.code) {
+                    if is_server_error(&e.code) && chosen == ServerMode::Hosted {
+                        // No address to correct: say that it is the
+                        // instance that does not answer.
+                        error.set(Some(i18n::tua(
+                            "ui-connect-hosted-unreachable",
+                            &[("host", host_of(&hosted))],
+                        )));
+                    } else if is_server_error(&e.code) {
                         server_error.set(Some(e.text()));
                         step.set(Step::Server);
                     } else {
@@ -269,6 +312,18 @@ pub fn Connect() -> impl IntoView {
             </label>
         }
     };
+    let mode_card = move |m: ServerMode| {
+        view! {
+            <label class="choice" class:on=move || mode.get() == Some(m) data-mode=m.as_str()>
+                <input type="radio" name="mode" prop:checked=move || mode.get() == Some(m) on:change=move |_| choose_mode(m) />
+                <span class="choice-ico">{icon(if m == ServerMode::Hosted { "globe" } else { "home" })}</span>
+                <span class="choice-text">
+                    <strong>{tr(m.label_key())}</strong>
+                    <small>{move || ta(m.hint_key(), &[("host", host_of(&hosted_url()))])}</small>
+                </span>
+            </label>
+        }
+    };
     let sync_done =
         move || state.desktop.with(|d| d.as_ref().map(|d| d.sync.first_sync_done()).unwrap_or(false));
 
@@ -298,30 +353,48 @@ pub fn Connect() -> impl IntoView {
                     Step::Server => view! {
                         <form class="form" on:submit=submit_server>
                             <h1>{tr("ui-connect-server-title")}</h1>
-                            <p class="muted">{tr("ui-connect-server-hint")}</p>
-                            <Field label="ui-connect-server" value=server name="server" kind="text" autocomplete="url" required=true placeholder=Signal::derive(|| "https://brain.example.org".to_string()) />
-                            <Show when=move || parsed.get().insecure>
-                                <p class="notice warn" data-notice="insecure">{tr("ui-connect-insecure")}</p>
+                            <Show when=move || !hosted_url().is_empty()>
+                                <p class="muted">{tr("ui-connect-mode-hint")}</p>
+                                <div class="choices" role="radiogroup" aria-label=tr("ui-connect-server-title") data-choices="mode">
+                                    {ServerMode::ALL.into_iter().map(mode_card).collect_view()}
+                                </div>
                             </Show>
-                            <Show when=move || parsed.get().invitation.is_some()>
-                                <p class="notice ok" data-notice="invitation">{tr("ui-connect-invitation-found")}</p>
+                            <Show when=move || mode.get() == Some(ServerMode::SelfHosted)>
+                                <p class="muted">{tr("ui-connect-server-hint")}</p>
+                                <Field label="ui-connect-server" value=server name="server" kind="text" autocomplete="url" required=true placeholder=Signal::derive(|| "https://brain.example.org".to_string()) />
+                                <Show when=move || parsed.get().insecure>
+                                    <p class="notice warn" data-notice="insecure">{tr("ui-connect-insecure")}</p>
+                                </Show>
+                                <Show when=move || parsed.get().invitation.is_some()>
+                                    <p class="notice ok" data-notice="invitation">{tr("ui-connect-invitation-found")}</p>
+                                </Show>
                             </Show>
                             <FormError error=server_error />
                             <div class="row">
-                                <button class="btn" type="button" on:click=move |_| step.set(Step::Welcome)>{tr("ui-back")}</button>
-                                <button class="btn primary grow" type="submit" data-action="next">{tr("ui-continue")}</button>
+                                <button class="btn" type="button" data-action="back" on:click=move |_| step.set(Step::Welcome)>{tr("ui-back")}</button>
+                                <button class="btn primary grow" type="submit" data-action="next" disabled=move || mode.get().is_none()>{tr("ui-continue")}</button>
                             </div>
                         </form>
                     }.into_any(),
                     Step::SignIn => view! {
                         <form class="form" on:submit=connect>
                             <h1>{tr("ui-connect-signin-title")}</h1>
-                            <p class="muted mono" style="margin-top:-8px">{move || parse_server(&server.get()).url}</p>
+                            <p class="muted mono" style="margin-top:-8px" data-field="connect-server">{move || server_address(mode.get(), &server.get(), &hosted_url())}</p>
                             <div class="choices" role="radiogroup" aria-label=tr("ui-connect-signin-title")>
                                 {method_card(Method::Password, "user", "ui-connect-have-account", "ui-connect-have-account-hint")}
                                 {method_card(Method::Invitation, "mail", "ui-connect-have-invitation", "ui-connect-have-invitation-hint")}
-                                {method_card(Method::SetupKey, "shield", "ui-connect-new-server", "ui-connect-new-server-hint")}
+                                <Show when=move || mode.get().is_none_or(ServerMode::offers_setup_key)>
+                                    {method_card(Method::SetupKey, "shield", "ui-connect-new-server", "ui-connect-new-server-hint")}
+                                </Show>
                             </div>
+                            <Show when=move || mode.get() == Some(ServerMode::Hosted) && method.get() == Method::Password && !signup_url(&hosted_url()).is_empty()>
+                                <p class="muted" data-note="hosted-signup">
+                                    {tr("ui-connect-hosted-signup-hint")} " "
+                                    <a href=move || signup_url(&hosted_url()) target="_blank" rel="noopener external" data-action="hosted-signup">
+                                        {move || ta("ui-connect-hosted-signup", &[("host", host_of(&hosted_url()))])}
+                                    </a>
+                                </p>
+                            </Show>
                             <Show when=move || method.get() == Method::Invitation>
                                 <Field label="ui-connect-invitation" value=invitation name="invitation" required=true />
                             </Show>
@@ -341,7 +414,7 @@ pub fn Connect() -> impl IntoView {
                             }}
                             <FormError error=error />
                             <div class="row">
-                                <button class="btn" type="button" on:click=move |_| step.set(Step::Server)>{tr("ui-back")}</button>
+                                <button class="btn" type="button" data-action="back" on:click=move |_| step.set(Step::Server)>{tr("ui-back")}</button>
                                 <button class="btn primary grow" type="submit" data-action="connect" disabled=move || busy.get()>
                                     {move || if busy.get() { t("ui-connect-connecting") } else { t("ui-connect-submit") }}
                                 </button>

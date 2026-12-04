@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 pub const PW: &str = "a-long-password";
 pub const ADMIN: &str = "admin@example.test";
+/// Stands in for the official instance: a local port nothing listens on.
+pub const HOSTED: &str = "http://127.0.0.1:9";
 
 /// A scratch folder. The suite writes and flushes thousands of small files:
 /// a memory-backed file system keeps it fast where one is available.
@@ -332,6 +334,8 @@ pub struct Device {
     /// Certificates this device trusts besides the public ones.
     pub roots: Vec<Vec<u8>>,
     pub desktop: Option<Desktop>,
+    /// The address this device offers as the official instance.
+    pub hosted: String,
     /// A client that has entered: it holds the secret cookie.
     pub http: Client,
 }
@@ -344,6 +348,8 @@ impl Device {
             allow_insecure: false,
             secret_store: SecretStoreKind::File,
             app_version: "9.9.9-test".into(),
+            // Nothing listens there: no test may reach the real instance.
+            hosted_url: HOSTED.into(),
         }
     }
 
@@ -352,7 +358,21 @@ impl Device {
     }
 
     pub async fn start_trusting(roots: Vec<Vec<u8>>) -> Device {
-        let mut device = Device { dir: scratch(), roots, desktop: None, http: client() };
+        let mut device =
+            Device { dir: scratch(), roots, desktop: None, hosted: HOSTED.into(), http: client() };
+        device.boot().await;
+        device
+    }
+
+    /// A device whose "Hosted by OpenMemex" is the server at `hosted`.
+    pub async fn start_hosted_on(hosted: &str) -> Device {
+        let mut device = Device {
+            dir: scratch(),
+            roots: Vec::new(),
+            desktop: None,
+            hosted: hosted.into(),
+            http: client(),
+        };
         device.boot().await;
         device
     }
@@ -365,7 +385,8 @@ impl Device {
             .with_test_writer()
             .try_init();
         let tuning = Tuning { extra_roots: self.roots.clone(), ..tuning() };
-        let desktop = Desktop::start_with(Device::config(self.dir.path()), tuning).await.unwrap();
+        let config = DesktopConfig { hosted_url: self.hosted.clone(), ..Device::config(self.dir.path()) };
+        let desktop = Desktop::start_with(config, tuning).await.unwrap();
         self.http = client();
         let res = self.http.get(desktop.entry_url()).send().await.unwrap();
         assert_eq!(res.status(), StatusCode::SEE_OTHER);

@@ -13,8 +13,8 @@ show them in the same interface as the web app, online or not.
 > signed; the mobile apps are not published on the stores yet
 > ([mobile.md](mobile.md)).
 
-An app needs a Memex server and an account on it (or an invitation, or
-the setup key of a fresh server). It is one program: a native window (the
+An app needs a Memex server and an account on it (see *Choosing a
+server*). It is one program: a native window (the
 *shell*, `apps/desktop`) around a local Memex instance and the sync
 engine (the *core*, [desktop.md](desktop.md)). Sync behavior, conflicts,
 read-only folders and the security of the local API are described there
@@ -22,6 +22,35 @@ and apply to every app.
 
 Releasing the apps: [desktop-release.md](desktop-release.md) and
 [mobile.md](mobile.md).
+
+## Choosing a server
+
+The first screen after the welcome asks which server the app links to.
+There are two answers:
+
+| | What you give | Signing in |
+| --- | --- | --- |
+| **Hosted by OpenMemex** | Nothing: the app knows the address of the official instance, `https://app.openmemex.dev`. | Your e-mail and password, or an invitation link. *Create an account* opens the sign-up page of the instance in your browser; confirm your e-mail address there, then sign in from the app. |
+| **Self-hosted** | The address of your server, or of your team's, as you type it in a browser. An invitation link works too. | Your e-mail and password, an invitation link, or the setup key of a server that was just installed. |
+
+The address of the official instance is a single constant in the code
+(`memex_core::OFFICIAL_INSTANCE_URL`). When a server does not answer, the
+app says so within a few seconds, on the screen where it can be fixed:
+the address for a self-hosted server, the sign-in screen for the official
+instance (there is no address to correct).
+
+**Changing server.** *Settings → This device* shows the server in use and
+which of the two it is. To use another one, disconnect there; the app
+then asks the question again. The notes already on the device are kept
+aside, not mixed with those of the new account (see *Limits*).
+
+**There is no mode without a server.** The app is a local copy of an
+account that exists on a server: creating, renaming and sharing brains,
+accounts and settings are all done by the server, and the local instance
+has no account of its own. What works without a connection is reading,
+searching and editing the notes already synced; the changes are sent when
+the server is back. Keeping notes on one device only, with no account and
+no sync, is not something the app does today.
 
 ## Installing
 
@@ -65,6 +94,8 @@ GNOME; plain GNOME needs the *AppIndicator* extension).
   can be changed in *Settings → This device*; the app moves the files.
 - **App data** holds the local database, the local history, the search
   index, the sync state and `desktop.json` (server address, account).
+  The choice between the official instance and a self-hosted server is
+  not stored apart: it is what the server address says.
   Everything in it can be rebuilt from the server and the notes.
 - **The app token** (the only credential kept) is in the system keychain
   on desktop (Keychain, Credential Manager, Secret Service), and falls

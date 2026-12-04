@@ -59,6 +59,13 @@ pub struct DesktopState {
     pub connected: bool,
     #[serde(default)]
     pub server_url: Option<String>,
+    /// What the server is; absent while no server is linked, and from a
+    /// core that predates the choice.
+    #[serde(default, deserialize_with = "known_mode")]
+    pub mode: Option<ServerMode>,
+    /// Address of the official instance, offered as "Hosted by OpenMemex".
+    #[serde(default)]
+    pub hosted_url: String,
     #[serde(default)]
     pub user: Option<DesktopUser>,
     #[serde(default)]
@@ -67,6 +74,99 @@ pub struct DesktopState {
     pub version: String,
     #[serde(default)]
     pub sync: SyncState,
+}
+
+/// Which server the app links to. A server is always needed: the app
+/// mirrors an account that exists on one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerMode {
+    /// The official instance: nothing to type.
+    Hosted,
+    /// A server whose address the user gives.
+    SelfHosted,
+}
+
+/// A mode this version does not know reads as none, like an absent one.
+fn known_mode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<ServerMode>, D::Error> {
+    let text = Option::<String>::deserialize(de)?;
+    Ok(text.as_deref().and_then(ServerMode::parse))
+}
+
+impl ServerMode {
+    pub fn parse(text: &str) -> Option<ServerMode> {
+        ServerMode::ALL.into_iter().find(|mode| mode.as_str() == text)
+    }
+
+    pub const ALL: [ServerMode; 2] = [ServerMode::Hosted, ServerMode::SelfHosted];
+
+    /// The value the core expects in `POST /desktop/connect`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServerMode::Hosted => "hosted",
+            ServerMode::SelfHosted => "self_hosted",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            ServerMode::Hosted => "ui-connect-mode-hosted",
+            ServerMode::SelfHosted => "ui-connect-mode-self",
+        }
+    }
+
+    pub fn hint_key(self) -> &'static str {
+        match self {
+            ServerMode::Hosted => "ui-connect-mode-hosted-hint",
+            ServerMode::SelfHosted => "ui-connect-mode-self-hint",
+        }
+    }
+
+    /// Ways to sign in that make sense there. Nobody sets up the official
+    /// instance with a setup key.
+    pub fn offers_setup_key(self) -> bool {
+        self == ServerMode::SelfHosted
+    }
+}
+
+/// The mode the connection screen starts with: none until the user
+/// chooses, except when a link already names a server, or when the core
+/// offers no official instance (an older core).
+pub fn initial_mode(linked_server: &str, hosted_url: &str) -> Option<ServerMode> {
+    if !linked_server.trim().is_empty() || hosted_url.trim().is_empty() {
+        Some(ServerMode::SelfHosted)
+    } else {
+        None
+    }
+}
+
+/// Whether the screen can leave the "which server" step: a mode is chosen,
+/// and a self-hosted server has a usable address.
+pub fn server_step_ready(mode: Option<ServerMode>, typed: &str) -> bool {
+    match mode {
+        Some(ServerMode::Hosted) => true,
+        Some(ServerMode::SelfHosted) => parse_server(typed).is_valid(),
+        None => false,
+    }
+}
+
+/// The address sign-in happens on, for display.
+pub fn server_address(mode: Option<ServerMode>, typed: &str, hosted_url: &str) -> String {
+    match mode {
+        Some(ServerMode::Hosted) => hosted_url.trim().trim_end_matches('/').to_string(),
+        _ => parse_server(typed).url,
+    }
+}
+
+/// Where an account is created on the official instance: its sign-up page,
+/// opened in the browser. Empty when the address is not a web address.
+pub fn signup_url(hosted_url: &str) -> String {
+    let base = hosted_url.trim().trim_end_matches('/');
+    if base.starts_with("https://") || base.starts_with("http://") {
+        format!("{base}/signup")
+    } else {
+        String::new()
+    }
 }
 
 /// What the shell says about itself (`app_info`). Everything is optional:
@@ -376,6 +476,59 @@ mod tests {
 
     fn state(status: &str, brains: Vec<BrainSync>) -> SyncState {
         SyncState { status: status.into(), last_sync: Some(100), error: None, brains }
+    }
+
+    #[test]
+    fn the_connection_screen_starts_from_what_is_known() {
+        let hosted = "https://app.openmemex.dev";
+        // First run: the user chooses.
+        assert_eq!(initial_mode("", hosted), None);
+        // A link that names a server answers the question.
+        assert_eq!(initial_mode("https://brain.example.org", hosted), Some(ServerMode::SelfHosted));
+        // A core that offers no official instance: the address field, as before.
+        assert_eq!(initial_mode("", ""), Some(ServerMode::SelfHosted));
+
+        assert!(!server_step_ready(None, "brain.example.org"));
+        assert!(server_step_ready(Some(ServerMode::Hosted), ""));
+        assert!(!server_step_ready(Some(ServerMode::SelfHosted), ""));
+        assert!(!server_step_ready(Some(ServerMode::SelfHosted), "two words"));
+        assert!(server_step_ready(Some(ServerMode::SelfHosted), "brain.example.org"));
+
+        // Hosted ignores whatever was typed before switching.
+        assert_eq!(
+            server_address(Some(ServerMode::Hosted), "brain.example.org", "https://app.openmemex.dev/"),
+            hosted
+        );
+        assert_eq!(
+            server_address(Some(ServerMode::SelfHosted), "brain.example.org", hosted),
+            "https://brain.example.org"
+        );
+        assert_eq!(server_address(None, "", hosted), "");
+    }
+
+    #[test]
+    fn modes_and_the_sign_up_page() {
+        assert_eq!(ServerMode::Hosted.as_str(), "hosted");
+        assert_eq!(ServerMode::SelfHosted.as_str(), "self_hosted");
+        for mode in ServerMode::ALL {
+            assert_eq!(ServerMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(ServerMode::parse("local"), None);
+        assert!(!ServerMode::Hosted.offers_setup_key());
+        assert!(ServerMode::SelfHosted.offers_setup_key());
+        assert_eq!(signup_url("https://app.openmemex.dev"), "https://app.openmemex.dev/signup");
+        assert_eq!(signup_url("https://app.openmemex.dev/"), "https://app.openmemex.dev/signup");
+        assert_eq!(signup_url("javascript:alert(1)"), "");
+        assert_eq!(signup_url(""), "");
+        // A mode this version does not know is no mode, not a broken state.
+        for raw in [r#"{"desktop":true,"mode":"local"}"#, r#"{"desktop":true,"mode":null}"#] {
+            assert_eq!(serde_json::from_str::<DesktopState>(raw).unwrap().mode, None, "{raw}");
+        }
+        let s: DesktopState = serde_json::from_str(
+            r#"{"desktop":true,"connected":true,"mode":"hosted","hosted_url":"https://app.openmemex.dev"}"#,
+        )
+        .unwrap();
+        assert_eq!((s.mode, s.hosted_url.as_str()), (Some(ServerMode::Hosted), "https://app.openmemex.dev"));
     }
 
     #[test]

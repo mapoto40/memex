@@ -21,6 +21,7 @@ mod remote;
 pub mod secrets;
 mod settings;
 
+pub use memex_core::OFFICIAL_INSTANCE_URL;
 pub use memex_sync::manager::{BrainSync, SyncOverview, SyncStatus, Tuning};
 pub use secrets::SecretStoreKind;
 
@@ -57,6 +58,46 @@ pub struct DesktopConfig {
     pub secret_store: SecretStoreKind,
     /// Version of the app, as shown in the interface.
     pub app_version: String,
+    /// The instance offered as "Hosted by OpenMemex":
+    /// [`OFFICIAL_INSTANCE_URL`], except in tests.
+    pub hosted_url: String,
+}
+
+/// Which server the app is linked to: the official instance, or one whose
+/// address the user typed. There is no third mode without a server: the
+/// local instance only mirrors an account that exists on one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerMode {
+    Hosted,
+    SelfHosted,
+}
+
+impl ServerMode {
+    /// The mode a server address stands for. The address alone decides, so
+    /// that typing the official address by hand is the hosted mode too.
+    pub fn of(server_url: &str, hosted_url: &str) -> ServerMode {
+        if same_server(server_url, hosted_url) {
+            ServerMode::Hosted
+        } else {
+            ServerMode::SelfHosted
+        }
+    }
+}
+
+/// Whether two addresses name the same server: scheme, host and port,
+/// whatever the case of the host or a trailing slash.
+fn same_server(a: &str, b: &str) -> bool {
+    let origin = |text: &str| {
+        url::Url::parse(text.trim())
+            .ok()
+            .filter(|u| u.host().is_some())
+            .map(|u| (u.origin().ascii_serialization(), u.path().trim_end_matches('/').to_string()))
+    };
+    match (origin(a), origin(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// The connected account, as shown in the interface.
@@ -74,6 +115,10 @@ pub struct DesktopState {
     pub desktop: bool,
     pub connected: bool,
     pub server_url: Option<String>,
+    /// What `server_url` is: the official instance or a self-hosted server.
+    pub mode: Option<ServerMode>,
+    /// Address of the official instance, for the connection screen.
+    pub hosted_url: String,
     pub user: Option<DesktopUser>,
     /// The folder holding one sub-folder per brain.
     pub local_folder: String,
@@ -129,6 +174,10 @@ pub(crate) struct Core {
 /// Body of `POST /api/v1/desktop/connect`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ConnectRequest {
+    /// `hosted`: the official instance, whatever `server_url` says.
+    /// `self_hosted` or absent: the address in `server_url`.
+    mode: Option<ServerMode>,
+    #[serde(default)]
     server_url: String,
     method: String,
     email: String,
@@ -174,7 +223,9 @@ impl Core {
         DesktopState {
             desktop: true,
             connected: active.is_some(),
+            mode: active.as_ref().map(|a| ServerMode::of(&a.server_url, &self.config.hosted_url)),
             server_url: active.as_ref().map(|a| a.server_url.clone()),
+            hosted_url: self.config.hosted_url.clone(),
             language: settings.user.as_ref().map(|u| u.locale.clone()).unwrap_or_else(|| "en".into()),
             user: active.as_ref().and(settings.user).map(|u| DesktopUser { name: u.name, email: u.email }),
             local_folder: self.svc.brains_dir().display().to_string(),
@@ -289,10 +340,14 @@ impl Core {
             _ => Err(Failure::invalid("a name is required to create the account")),
         };
         // Find the address that answers like a Memex server.
+        let address = match req.mode {
+            Some(ServerMode::Hosted) => self.config.hosted_url.as_str(),
+            Some(ServerMode::SelfHosted) | None => req.server_url.as_str(),
+        };
         let mut server = None;
         let mut last = Failure::offline();
-        for base in remote::candidate_urls(&req.server_url, self.config.allow_insecure)? {
-            let candidate = Onboarding { http: &self.http, base };
+        for base in remote::candidate_urls(address, self.config.allow_insecure)? {
+            let candidate = Onboarding { http: &self.http, base, patience: self.tuning.connect_timeout * 2 };
             match candidate.check().await {
                 Ok(()) => {
                     server = Some(candidate);
@@ -536,6 +591,8 @@ impl Desktop {
             desktop: true,
             connected: false,
             server_url: None,
+            mode: None,
+            hosted_url: config.hosted_url.clone(),
             user: None,
             local_folder: brains_dir.display().to_string(),
             version: config.app_version.clone(),
@@ -623,5 +680,47 @@ impl Desktop {
         if tokio::time::timeout(Duration::from_secs(2), &mut server).await.is_err() {
             server.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_decides_the_mode() {
+        let official = OFFICIAL_INSTANCE_URL;
+        assert_eq!(official, "https://app.openmemex.dev");
+        for same in [
+            official,
+            "https://app.openmemex.dev/",
+            "HTTPS://App.OpenMemex.dev",
+            "https://app.openmemex.dev:443",
+        ] {
+            assert_eq!(ServerMode::of(same, official), ServerMode::Hosted, "{same}");
+        }
+        for other in [
+            "https://memex.example.org",
+            "http://app.openmemex.dev",
+            "https://app.openmemex.dev:8443",
+            "https://app.openmemex.dev.example.org",
+            "https://app.openmemex.dev/other",
+            "app.openmemex.dev",
+            "",
+        ] {
+            assert_eq!(ServerMode::of(other, official), ServerMode::SelfHosted, "{other:?}");
+        }
+        // A test instance under a path, as a self-hosted server can be.
+        assert_eq!(
+            ServerMode::of("http://127.0.0.1:8080/memex/", "http://127.0.0.1:8080/memex"),
+            ServerMode::Hosted
+        );
+    }
+
+    #[test]
+    fn modes_travel_as_snake_case() {
+        assert_eq!(serde_json::to_string(&ServerMode::SelfHosted).unwrap(), "\"self_hosted\"");
+        assert_eq!(serde_json::from_str::<ServerMode>("\"hosted\"").unwrap(), ServerMode::Hosted);
+        assert!(serde_json::from_str::<ServerMode>("\"local\"").is_err());
     }
 }

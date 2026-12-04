@@ -1,13 +1,17 @@
 //! Runs the desktop core without a window.
 //!
 //! ```text
-//! cargo run -p memex-desktop --example desktop-headless -- <app-data-dir> <brains-dir> [--allow-insecure]
+//! cargo run -p memex-desktop --example desktop-headless -- <app-data-dir> <brains-dir> [--allow-insecure] [--hosted-url <address>]
 //! ```
+//!
+//! `--hosted-url` replaces the official instance offered as "Hosted by
+//! OpenMemex", so that tests never depend on it.
 //!
 //! Prints the entry URL on standard output and runs until interrupted. Open
 //! that URL once to receive the secret cookie; the local API then answers
 //! on the same origin.
 
+use anyhow::Context;
 use memex_desktop::{Desktop, DesktopConfig, SecretStoreKind};
 use std::path::PathBuf;
 
@@ -15,14 +19,19 @@ use std::path::PathBuf;
 async fn main() -> anyhow::Result<()> {
     let mut dirs = Vec::new();
     let mut allow_insecure = false;
-    for arg in std::env::args().skip(1) {
+    let mut hosted_url = memex_desktop::OFFICIAL_INSTANCE_URL.to_string();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--allow-insecure" => allow_insecure = true,
+            "--hosted-url" => hosted_url = args.next().context("--hosted-url takes an address")?,
             _ => dirs.push(PathBuf::from(arg)),
         }
     }
     let [app_data_dir, default_brains_dir] = <[PathBuf; 2]>::try_from(dirs).map_err(|_| {
-        anyhow::anyhow!("usage: desktop-headless <app-data-dir> <brains-dir> [--allow-insecure]")
+        anyhow::anyhow!(
+            "usage: desktop-headless <app-data-dir> <brains-dir> [--allow-insecure] [--hosted-url <address>]"
+        )
     })?;
     let desktop = Desktop::start(DesktopConfig {
         app_data_dir,
@@ -31,6 +40,7 @@ async fn main() -> anyhow::Result<()> {
         // A headless run has no keychain prompt to answer.
         secret_store: SecretStoreKind::File,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        hosted_url,
     })
     .await?;
     println!("{}", desktop.entry_url());

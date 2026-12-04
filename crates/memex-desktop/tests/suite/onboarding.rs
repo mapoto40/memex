@@ -379,3 +379,86 @@ async fn deleting_the_account_signs_the_app_out_and_keeps_the_files() {
     assert_eq!(remote.get(&brain, "by-lea.md").await.as_deref(), Some("written by léa"));
     assert_eq!(remote.svc.store.path_history(&brain, "by-lea.md", 1).unwrap()[0].author_name, "Léa");
 }
+
+/// The two ways to name a server: the official instance, which needs no
+/// address, and a self-hosted one. The state says which one is in use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_official_instance_needs_no_address() {
+    let remote = Remote::start().await;
+    let brain = remote.brain("Agency").await;
+    remote.put(&brain, "note.md", "hello").await;
+
+    // Typed by hand, the server is a self-hosted one.
+    let typed = Device::start().await;
+    let (_, before) = typed.get("/desktop/state").await;
+    assert_eq!((&before["hosted_url"], &before["mode"]), (&json!(HOSTED), &json!(null)));
+    let (status, state) = typed.connect(&remote.url, ADMIN).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["mode"], "self_hosted");
+
+    // The official instance: the app knows where it is.
+    let mut hosted = Device::start_hosted_on(&remote.url).await;
+    let sign_in = json!({"mode": "hosted", "method": "password", "email": ADMIN, "password": PW});
+    let (status, state) = hosted.post("/desktop/connect", sign_in.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!((&state["mode"], &state["server_url"]), (&json!("hosted"), &json!(remote.url)));
+    converged(&remote, &brain, "agency", &[&hosted]).await;
+    // The mode is what the address says, and survives a restart.
+    hosted.stop().await;
+    hosted.boot().await;
+    assert_eq!(hosted.state().await["mode"], "hosted");
+    // Whatever address comes with the request, hosted means the official one.
+    let (status, _) = hosted.post("/desktop/disconnect", json!({"remove_local_data": true})).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut elsewhere = sign_in.clone();
+    elsewhere["server_url"] = json!("https://elsewhere.example.org");
+    let (status, state) = hosted.post("/desktop/connect", elsewhere).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["server_url"], remote.url);
+
+    // An unknown mode is refused before anything is contacted.
+    let other = Device::start().await;
+    let mut unknown = sign_in.clone();
+    unknown["mode"] = json!("local");
+    assert_eq!(other.post("/desktop/connect", unknown).await.0, StatusCode::BAD_REQUEST);
+    for device in [typed, hosted, other] {
+        let mut device = device;
+        device.stop().await;
+    }
+}
+
+/// The official instance may be down, or not exist yet: the answer comes
+/// quickly and says that the server cannot be reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreachable_official_instance_is_reported_at_once() {
+    let mut device = Device::start().await;
+    let started = std::time::Instant::now();
+    let (status, answer) = device
+        .post(
+            "/desktop/connect",
+            json!({"mode": "hosted", "method": "password", "email": ADMIN, "password": PW}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(answer["error"]["code"], "error-server-unreachable");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(device.state().await["connected"], false);
+
+    // A server that accepts the connection and never answers does not
+    // hold the screen either.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let held = tokio::spawn(async move {
+        let mut kept = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            kept.push(socket);
+        }
+    });
+    let started = std::time::Instant::now();
+    let (status, answer) = device.connect(&address, ADMIN).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(answer["error"]["code"], "error-server-unreachable");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+    held.abort();
+    device.stop().await;
+}

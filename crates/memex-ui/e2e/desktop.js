@@ -12,8 +12,8 @@ const EMAIL = process.env.ADMIN_EMAIL || 'matteo.leroy@example.org';
 const SLUG = 'mon-agence';
 
 const T = {
-  en: { insecure: 'not encrypted', invalid: 'does not look like a server address', wrong: 'Wrong e-mail or password', offline: 'You are offline', needs: 'Needs a connection', pending: '3 changes to send', conflict: '1 conflict', upToDate: 'Up to date', copy: 'my version', lastAdmin: 'last administrator' },
-  fr: { insecure: 'pas chiffrée', invalid: 'ne ressemble pas à une adresse', wrong: 'E-mail ou mot de passe incorrect', offline: 'Tu es hors ligne', needs: 'Connexion nécessaire', pending: '3 modifications à envoyer', conflict: '1 conflit', upToDate: 'À jour', copy: 'ma version', lastAdmin: 'dernier administrateur' },
+  en: { insecure: 'not encrypted', invalid: 'does not look like a server address', wrong: 'Wrong e-mail or password', offline: 'You are offline', needs: 'Needs a connection', pending: '3 changes to send', conflict: '1 conflict', upToDate: 'Up to date', copy: 'my version', lastAdmin: 'last administrator', hostedDown: 'cannot be reached right now' },
+  fr: { insecure: 'pas chiffrée', invalid: 'ne ressemble pas à une adresse', wrong: 'E-mail ou mot de passe incorrect', offline: 'Tu es hors ligne', needs: 'Connexion nécessaire', pending: '3 modifications à envoyer', conflict: '1 conflit', upToDate: 'À jour', copy: 'ma version', lastAdmin: 'dernier administrateur', hostedDown: 'est injoignable pour le moment' },
 }[LANG];
 
 // A stand-in for the shell's `window.__TAURI__`, injected before the app
@@ -95,6 +95,12 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await shot(page, 'connect-1-welcome');
     await page.locator('[data-action=next]').click();
     await step(2).waitFor();
+    // Which server comes first: nothing is assumed, and an address is only
+    // asked for a self-hosted one.
+    await page.locator('[data-mode=hosted]').waitFor();
+    assert(await page.locator('[data-action=next]').isDisabled(), 'a choice is needed to continue');
+    assert((await page.locator('input[name=server]').count()) === 0, 'no address field before the choice');
+    await page.locator('[data-mode=self_hosted]').click();
     await page.fill('input[name=server]', 'two words');
     await page.locator('[data-action=next]').click();
     await page.locator('.form-error', { hasText: T.invalid }).waitFor();
@@ -128,6 +134,52 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
       .locator('.form-error', { hasText: /does not answer like a Memex server|ne répond pas comme un serveur Memex/ })
       .waitFor();
     if (plain) plain.close();
+  });
+
+  await test('onboarding: "Hosted by OpenMemex" needs no address; "Self-hosted" asks for one', async () => {
+    const hosted = (await (await ctx.request.get(url + '/api/v1/desktop/state')).json()).hosted_url;
+    assert(hosted === BASE, 'the suite stands in for the official instance: ' + hosted);
+    const host = new URL(hosted).host;
+    const cards = page.locator('[data-choices=mode] .choice');
+    assert((await cards.count()) === 2, 'two ways to name a server, and no mode without one');
+    await page.locator('[data-mode=hosted]').click();
+    await page.locator('[data-mode=hosted]', { hasText: host }).waitFor();
+    assert((await page.locator('input[name=server]').count()) === 0, 'nothing to type for the official instance');
+    await shot(page, 'connect-2-mode');
+    await page.locator('[data-action=next]').click();
+    await step(3).waitFor();
+    assert((await page.locator('[data-field=connect-server]').innerText()) === hosted, 'the sign-in names the instance');
+    assert((await page.locator('[data-method=setup_key]').count()) === 0, 'nobody sets up the official instance');
+    assert((await page.locator('[data-method=invitation]').count()) === 1, 'an invitation still works there');
+    const signup = page.locator('[data-note=hosted-signup] [data-action=hosted-signup]');
+    assert((await signup.getAttribute('href')) === `${hosted}/signup`, 'accounts are created on its sign-up page');
+    assert(((await signup.getAttribute('rel')) || '').includes('external'), 'which opens outside the app');
+    if (!real) {
+      // The instance does not answer: said at once, on the same screen,
+      // since there is no address to correct.
+      await control({ hosted_down: true });
+      await page.fill('input[name=email]', EMAIL);
+      await page.fill('input[name=password]', PASSWORD);
+      await page.locator('[data-action=connect]').click();
+      await page.locator('.form-error', { hasText: T.hostedDown }).waitFor();
+      await page.locator('.form-error', { hasText: host }).waitFor();
+      await step(3).waitFor();
+      await shot(page, 'connect-3-hosted-unreachable');
+      await control({ hosted_down: false });
+      consoleErrors.length = 0; // the refused connection logs its 503
+      const last = (await calls()).filter((c) => c.call === 'connect').pop();
+      assert(last.body.mode === 'hosted' && !('server_url' in last.body), 'the page sends the mode, never an address');
+    }
+    // Back to a self-hosted server: the address typed earlier is still there.
+    await page.locator('[data-action=back]').click();
+    await step(2).waitFor();
+    await page.locator('[data-mode=self_hosted]').click();
+    await page.locator('input[name=server]').waitFor();
+    await page.locator('[data-action=next]').click();
+    await step(3).waitFor();
+    assert((await page.locator('[data-method=setup_key]').count()) === 1, 'a self-hosted server can be a new one');
+    await page.locator('[data-action=back]').click();
+    await step(2).waitFor();
   });
 
   await test('onboarding: an invitation link fills the server and the invitation', async () => {
@@ -436,6 +488,9 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     await mp.locator('[data-connect][data-step="1"]').waitFor();
     assert(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'onboarding fits a phone');
     await mp.locator('[data-action=next]').tap();
+    await mp.locator('[data-mode=hosted]').waitFor();
+    assert(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'the choice of a server fits a phone');
+    await mp.locator('[data-mode=self_hosted]').tap();
     await mp.locator('input[name=server]').waitFor();
     await shot(mp, 'mobile-connect');
     await phone.close();
@@ -470,6 +525,39 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
       unwatch(desk);
     });
 
+  }
+
+  await test('change server: after disconnecting, "Hosted by OpenMemex" links the device without an address', async () => {
+    const D = api(ctx, url);
+    await D.post('/desktop/disconnect', { remove_local_data: false });
+    await page.goto(url + '/');
+    await page.waitForURL('**/connect');
+    await step(1).waitFor();
+    await page.locator('[data-action=next]').click();
+    await step(2).waitFor();
+    await page.locator('[data-mode=hosted]').click();
+    await page.locator('[data-action=next]').click();
+    await step(3).waitFor();
+    await page.fill('input[name=email]', EMAIL);
+    await page.fill('input[name=password]', PASSWORD);
+    await page.locator('[data-action=connect]').click();
+    await step(4).waitFor();
+    const state = await D.get('/desktop/state');
+    assert(state.connected && state.mode === 'hosted' && state.server_url === BASE, 'linked to the official instance: ' + JSON.stringify([state.mode, state.server_url]));
+    if (!real) {
+      const last = (await calls()).filter((c) => c.call === 'connect').pop();
+      assert(last.body.mode === 'hosted' && !('server_url' in last.body), 'nothing was typed or sent as an address');
+    }
+    await page.goto(url + '/settings/device');
+    const panel = page.locator('[data-panel=device]');
+    await panel.locator('[data-field=mode][data-mode=hosted]').waitFor();
+    assert((await panel.locator('[data-field=server]').innerText()) === BASE, 'the device names its server');
+    await page.locator('[data-note=change-server]').waitFor();
+    await shot(page, 'device-hosted');
+    assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
+  });
+
+  if (!real) {
     await test('delete my account: typed e-mail, password, last-administrator rule, then onboarding', async () => {
       await page.goto(url + '/settings/profile');
       await page.locator('[data-panel=delete-account] [data-action=delete-account]').click();

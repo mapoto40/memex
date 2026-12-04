@@ -53,6 +53,7 @@ pub struct DesktopConfig {
     pub allow_insecure: bool,        // accept plain http to non-local servers
     pub secret_store: SecretStoreKind, // Keychain | File
     pub app_version: String,
+    pub hosted_url: String,          // the official instance; OFFICIAL_INSTANCE_URL outside tests
 }
 
 impl Desktop {
@@ -81,10 +82,12 @@ redirect from another site) would not carry it afterwards.
 To run the core without a window (tests of the interface, debugging):
 
 ```sh
-cargo run -p memex-desktop --example desktop-headless -- <app-data-dir> <brains-dir> [--allow-insecure]
+cargo run -p memex-desktop --example desktop-headless -- <app-data-dir> <brains-dir> [--allow-insecure] [--hosted-url <address>]
 ```
 
-It prints the entry URL and runs until interrupted.
+It prints the entry URL and runs until interrupted. `--hosted-url` puts
+another address in place of the official instance, so that tests never
+depend on it.
 
 ## Local API
 
@@ -130,6 +133,7 @@ All under `/api/v1/desktop/`. Errors use the usual
 
   ```json
   { "desktop": true, "connected": true, "server_url": "https://memex.example.org",
+    "mode": "self_hosted", "hosted_url": "https://app.openmemex.dev",
     "user": { "name": "Ada", "email": "ada@example.org" },
     "local_folder": "/home/ada/Memex", "version": "0.1.0", "language": "en",
     "sync": { "status": "idle", "last_sync": 1764771234, "error": null,
@@ -140,6 +144,11 @@ All under `/api/v1/desktop/`. Errors use the usual
                                      "kind": "conflict" } ] } ] } }
   ```
 
+  `hosted_url` is the official instance, offered as "Hosted by
+  OpenMemex". `mode` is `hosted` when `server_url` is that instance (same
+  scheme, host and port), `self_hosted` for any other server, `null` while
+  the app is not connected. It is derived from the address, not stored.
+
   `status` is `idle`, `syncing`, `offline` or `error`. `pending` counts
   local changes the server does not have yet. `level` is the account's
   level on the root of the brain. `conflicts[].kind` is `conflict` (an
@@ -149,12 +158,16 @@ All under `/api/v1/desktop/`. Errors use the usual
   deleted or moved. `error` holds an error code; `error-unauthorized` means
   the server closed the session and the user must connect again.
 
-- `POST connect` with `{ "server_url", "method", "email", "password",
-  "name"?, "invitation"?, "setup_key"? }` → state.
+- `POST connect` with `{ "mode"?, "server_url"?, "method", "email",
+  "password", "name"?, "invitation"?, "setup_key"? }` → state.
+  `mode` is `hosted` (the official instance: `server_url` is ignored, the
+  address comes from the app) or `self_hosted` (the default: the address
+  in `server_url`). There is no mode without a server.
   `method` is `password` (sign in), `invitation` (accept the invitation —
   `invitation` is the token or the whole link — then sign in) or
   `setup_key` (create the first administrator of a fresh server, then sign
-  in). The address is checked first (`GET /api/v1/status`). Without a
+  in). The address is checked first (`GET /api/v1/status`, which
+  must answer within twice the connection timeout: 20 s). Without a
   scheme `https://` is assumed; for an address on the local machine or
   network plain `http://` is tried next. Plain HTTP to any other host is
   refused unless `allow_insecure` is set. Error codes: `error-server-url-invalid`,

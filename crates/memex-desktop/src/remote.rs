@@ -171,6 +171,8 @@ fn unreachable(e: &reqwest::Error) -> Failure {
 pub(crate) struct Onboarding<'a> {
     pub http: &'a reqwest::Client,
     pub base: String,
+    /// How long the address has to say whether it is a Memex server.
+    pub patience: std::time::Duration,
 }
 
 impl Onboarding<'_> {
@@ -186,6 +188,9 @@ impl Onboarding<'_> {
         let res = self
             .http
             .get(format!("{}/api/v1/status", self.base))
+            // A server that accepts the connection and then says nothing
+            // must not keep the connection screen waiting.
+            .timeout(self.patience)
             .send()
             .await
             .map_err(|e| unreachable(&e))?;

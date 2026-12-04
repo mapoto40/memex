@@ -293,7 +293,12 @@ fn Device() -> impl IntoView {
             <h2>{tr("ui-settings-device")}</h2>
             <dl class="kv">
                 <dt>{tr("ui-device-server")}</dt>
-                <dd class="mono" data-field="server">{move || desktop().server_url.unwrap_or_default()}</dd>
+                <dd>
+                    <span class="mono" data-field="server">{move || desktop().server_url.unwrap_or_default()}</span>
+                    {move || desktop().mode.map(|mode| view! {
+                        " " <span class="pill neutral" data-field="mode" data-mode=mode.as_str()>{tr(mode.label_key())}</span>
+                    })}
+                </dd>
                 <dt>{tr("ui-account")}</dt>
                 <dd>{move || crate::components::sync::device_summary(&desktop()).1}</dd>
                 <Show when=move || state.has_visible_folder()>
@@ -338,6 +343,7 @@ fn Device() -> impl IntoView {
         <div class="panel">
             <h2>{tr("ui-device-disconnect")}</h2>
             <p class="muted">{tr("ui-device-disconnect-hint")}</p>
+            <p class="muted" data-note="change-server">{tr("ui-device-change-server-hint")}</p>
             <div class="row">
                 <button class="btn danger" type="button" data-action="disconnect" on:click=move |_| {
                     remove_data.set(false);

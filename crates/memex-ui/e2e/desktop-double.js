@@ -22,6 +22,10 @@ function start(upstream, opts = {}) {
     user: null,
     localFolder: opts.localFolder || '/home/demo/Memex',
     version: '0.1.0-double',
+    // The instance offered as "Hosted by OpenMemex": the upstream server.
+    hostedUrl: opts.hostedUrl || upstream,
+    hostedDown: false,
+    mode: null,
     offline: false,
     sync: { status: 'idle', last_sync: null, error: null, brains: [] },
   };
@@ -44,6 +48,8 @@ function start(upstream, opts = {}) {
     desktop: true,
     connected: state.connected,
     server_url: state.connected ? upstream : null,
+    mode: state.connected ? state.mode : null,
+    hosted_url: state.hostedUrl,
     user: state.user,
     local_folder: state.localFolder,
     version: state.version,
@@ -102,8 +108,12 @@ function start(upstream, opts = {}) {
   }
 
   async function connect(body, res) {
+    const hosted = body.mode === 'hosted';
+    if (body.mode && !hosted && body.mode !== 'self_hosted') return fail(res, 400, 'error-invalid', 'unknown mode');
+    // The official instance is named by the app; it may not answer.
+    if (hosted && state.hostedDown) return fail(res, 503, 'error-server-unreachable', 'The server cannot be reached.');
     let wanted;
-    try { wanted = new URL(body.server_url); } catch (_) { return fail(res, 400, 'error-invalid', 'server_url is not a URL'); }
+    try { wanted = new URL(hosted ? state.hostedUrl : body.server_url); } catch (_) { return fail(res, 400, 'error-invalid', 'server_url is not a URL'); }
     // Only the upstream server exists in this little world.
     if (wanted.host === 'not-memex.test') return fail(res, 502, 'error-server-not-memex', 'This address does not answer like a Memex server.');
     if (wanted.host !== target.host) return fail(res, 502, 'error-network', `Cannot reach ${wanted.host}.`);
@@ -129,6 +139,7 @@ function start(upstream, opts = {}) {
     state.cookie = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
     state.user = { name: account.name, email: account.email };
     state.password = body.password;
+    state.mode = wanted.origin === new URL(state.hostedUrl).origin ? 'hosted' : 'self_hosted';
     state.connected = true;
     // The first sync starts right away and takes a moment.
     state.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
@@ -217,6 +228,7 @@ function start(upstream, opts = {}) {
         if (patch.status) state.sync.status = patch.status;
         if ('error' in patch) state.sync.error = patch.error;
         if (typeof patch.last_admin === 'boolean') state.lastAdmin = patch.last_admin;
+        if (typeof patch.hosted_down === 'boolean') state.hostedDown = patch.hosted_down;
         for (const b of patch.brains || []) {
           const known = state.sync.brains.find((k) => k.slug === b.slug);
           if (known) Object.assign(known, b);
