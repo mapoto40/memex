@@ -311,9 +311,16 @@ The server sends JSON text frames:
 
 - `{"type": "changed", "brain_id", "change": {…}}` — only for paths the listener can read;
 - `{"type": "scope_changed", "brain_id", "user_id"}` — rights or folders changed: refetch the tree;
-- `{"type": "brains_changed"}` — refetch the brain list;
+- `{"type": "brains_changed"}` — refetch the brain list; sent to the people whose list may
+  have changed (those who can see the brain, the people sharing a brain with an account that
+  changed), not to everyone;
 - `{"type": "public_url", "url"}` — the instance's public URL changed (quick tunnel);
-- `{"type": "resync"}` — events were dropped: refetch everything.
+- `{"type": "resync"}` — events were dropped for this connection, which was too slow to
+  follow: refetch everything.
+
+A change of rights or the end of the session applies to the next event: a connection never
+receives an event its session could not read at that moment, and is closed once the session
+has ended (at the next event that concerns its user, or within 25 seconds).
 
 ## Sync
 

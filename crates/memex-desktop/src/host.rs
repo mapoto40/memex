@@ -166,7 +166,7 @@ impl ReplicaHost for Host {
             Some(local) if local.id == brain.id => {
                 if local.name != brain.name {
                     store.rename_brain(&local.id, &brain.name)?;
-                    self.svc.emit(Event::BrainsChanged);
+                    self.svc.emit(Event::brains_changed());
                 }
             }
             other => {
@@ -196,7 +196,7 @@ impl ReplicaHost for Host {
                         level: brain.level,
                     })?;
                 }
-                self.svc.emit(Event::BrainsChanged);
+                self.svc.emit(Event::brains_changed());
             }
         }
         let brains_dir = self.svc.brains_dir();

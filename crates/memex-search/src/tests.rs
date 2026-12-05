@@ -487,11 +487,92 @@ fn second_writer_on_same_dir_fails_without_wiping() {
     let dir = TempDir::new().unwrap();
     let first = SearchIndex::open(dir.path()).unwrap();
     first.upsert("a.md", "contenu").unwrap();
-    assert!(SearchIndex::open(dir.path()).is_err());
+    // Opening takes no lock: only a write needs the writer, and there is
+    // one per directory. The second index reads, and its writes fail.
+    let second = SearchIndex::open(dir.path()).unwrap();
+    assert_eq!(paths(&second, "contenu"), ["a.md"]);
+    assert!(second.upsert("x.md", "contenu").is_err());
+    assert!(second.clear().is_err());
+    assert!(!second.has_writer());
     // The live index is untouched.
     assert_eq!(first.len(), 1);
     first.upsert("b.md", "contenu").unwrap();
     assert_eq!(paths(&first, "contenu").len(), 2);
+}
+
+/// Number of threads of this process.
+#[cfg(target_os = "linux")]
+fn threads() -> usize {
+    std::fs::read_dir("/proc/self/task").unwrap().count()
+}
+
+#[test]
+fn the_writer_is_made_by_the_first_write_and_given_back_when_idle() {
+    let dir = TempDir::new().unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    // Opening and searching need no writer.
+    assert!(!index.has_writer());
+    assert!(paths(&index, "contenu").is_empty());
+    assert!(index.is_empty());
+    assert!(!index.has_writer());
+
+    index.upsert("a.md", "contenu").unwrap();
+    assert!(index.has_writer());
+    // Not idle for long enough: kept.
+    assert!(!index.release_idle_writer(Duration::from_secs(3600)));
+    assert!(index.has_writer());
+
+    assert!(index.release_idle_writer(Duration::ZERO));
+    assert!(!index.has_writer());
+    assert!(!index.release_idle_writer(Duration::ZERO));
+    // Searches go on, and the lock of the directory is free again.
+    assert_eq!(paths(&index, "contenu"), ["a.md"]);
+    let other = SearchIndex::open(dir.path()).unwrap();
+    other.upsert("b.md", "contenu").unwrap();
+    assert!(other.release_idle_writer(Duration::ZERO));
+
+    // The next write makes a new writer and loses nothing.
+    index.upsert("c.md", "contenu").unwrap();
+    assert!(index.has_writer());
+    assert_eq!(sorted(paths(&index, "contenu")), ["a.md", "b.md", "c.md"]);
+    index.remove("a.md").unwrap();
+    drop(index);
+    let reopened = SearchIndex::open(dir.path()).unwrap();
+    assert_eq!(sorted(paths(&reopened, "contenu")), ["b.md", "c.md"]);
+}
+
+/// The threads of a writer end with it. Other tests of this binary start
+/// and stop threads of their own, so the count is taken on many indexes
+/// at once and compared with a wide margin.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_released_writer_gives_its_threads_back() {
+    const INDEXES: usize = 40;
+    let dirs: Vec<TempDir> = (0..INDEXES).map(|_| TempDir::new().unwrap()).collect();
+    let indexes: Vec<SearchIndex> = dirs.iter().map(|d| SearchIndex::open(d.path()).unwrap()).collect();
+    let idle = threads();
+    for index in &indexes {
+        index.upsert("a.md", "contenu").unwrap();
+    }
+    let writing = threads();
+    assert!(writing >= idle + INDEXES, "{idle} threads before writing, {writing} with {INDEXES} writers");
+    for index in &indexes {
+        assert!(index.release_idle_writer(Duration::ZERO));
+    }
+    // Threads are joined by the drop, but the kernel may list one a
+    // moment longer.
+    let mut after = threads();
+    for _ in 0..100 {
+        if after + INDEXES <= writing {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        after = threads();
+    }
+    assert!(after + INDEXES <= writing, "{writing} threads with writers, {after} after releasing them");
+    for index in &indexes {
+        assert_eq!(paths(index, "contenu"), ["a.md"]);
+    }
 }
 
 #[test]

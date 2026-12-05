@@ -571,7 +571,7 @@ fn visible(core: &Core, space: &Space, event: Event) -> Option<Event> {
             };
             concerned.then_some(event)
         }
-        Event::BrainsChanged => Some(event),
+        Event::BrainsChanged { .. } => Some(event),
         // The local instance has no public address.
         Event::PublicUrl { .. } => None,
     }

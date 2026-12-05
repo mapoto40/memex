@@ -135,8 +135,46 @@ fn run(cli: Cli, ui: ui::Ui, language_known: bool) -> Result<()> {
     }
 }
 
+/// What is logged: `MEMEX_LOG` when set, `info` otherwise.
+///
+/// The MCP library logs three lines at `info` for every request it serves
+/// (one tool call of an AI client is one request), which says nothing a
+/// person reads and grows the log with the traffic. It is held to
+/// warnings unless the filter names it: `MEMEX_LOG=info,rmcp=info` brings
+/// the lines back.
+fn log_filter(configured: Option<&str>) -> String {
+    let spec = configured.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("info");
+    if spec.contains("rmcp") {
+        spec.to_string()
+    } else {
+        format!("{spec},rmcp=warn")
+    }
+}
+
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_env("MEMEX_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let configured = std::env::var("MEMEX_LOG").ok();
+    let filter = EnvFilter::try_new(log_filter(configured.as_deref()))
+        .unwrap_or_else(|_| EnvFilter::new(log_filter(None)));
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_filter;
+    use tracing_subscriber::EnvFilter;
+
+    #[test]
+    fn the_mcp_library_is_quiet_unless_asked() {
+        assert_eq!(log_filter(None), "info,rmcp=warn");
+        assert_eq!(log_filter(Some("")), "info,rmcp=warn");
+        assert_eq!(log_filter(Some("debug")), "debug,rmcp=warn");
+        assert_eq!(log_filter(Some("warn,memex_sync=debug")), "warn,memex_sync=debug,rmcp=warn");
+        // Naming the library is asking.
+        assert_eq!(log_filter(Some("info,rmcp=info")), "info,rmcp=info");
+        assert_eq!(log_filter(Some("rmcp=trace")), "rmcp=trace");
+        for spec in [None, Some("debug"), Some("info,rmcp=debug")] {
+            assert!(EnvFilter::try_new(log_filter(spec)).is_ok());
+        }
+    }
 }

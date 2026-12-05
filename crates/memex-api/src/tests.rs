@@ -11,6 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 mod encryption;
+mod events;
 mod hosted;
 mod semantic;
 

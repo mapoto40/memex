@@ -227,6 +227,7 @@ impl Store {
             .execute("UPDATE brains SET enc_state = ?2 WHERE id = ?1", params![brain_id, state])
             .map_err(db_err)?;
         self.encrypted.write().unwrap_or_else(|p| p.into_inner()).remove(brain_id);
+        self.rights_changed();
         Ok(())
     }
 
@@ -298,7 +299,9 @@ impl Store {
                 params![brain_id, ENC_CONVERTING, fingerprint, ENC_ENCRYPTED],
             )?;
             Ok(())
-        })
+        })?;
+        self.rights_changed();
+        Ok(())
     }
 
     /// Gives up a conversion that did not reach the switch: the brain is
@@ -314,7 +317,9 @@ impl Store {
                 c.execute("DELETE FROM brain_key_requests WHERE brain_id = ?1", params![brain_id])?;
             }
             Ok(())
-        })
+        })?;
+        self.rights_changed();
+        Ok(())
     }
 
     /// The switch of a conversion, all or nothing: every name and hash the
@@ -422,6 +427,7 @@ impl Store {
             Ok(())
         });
         self.encrypted.write().unwrap_or_else(|p| p.into_inner()).remove(brain_id);
+        self.rights_changed();
         result
     }
 

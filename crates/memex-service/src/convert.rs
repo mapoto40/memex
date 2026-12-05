@@ -134,7 +134,7 @@ impl Service {
         drop(guard);
         self.unlock(p, &brain)?;
         self.audit(p, "brain.encrypted", &brain.slug, "");
-        self.emit(Event::BrainsChanged);
+        self.emit(self.brains_changed_around(&brain.id));
         self.emit(Event::ScopeChanged { brain_id: brain.id.clone(), user_id: None });
         Ok(brain)
     }

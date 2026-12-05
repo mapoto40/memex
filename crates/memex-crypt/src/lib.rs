@@ -30,7 +30,9 @@ pub use account::{AccountPublic, AccountSecret, SEAL_OVERHEAD};
 pub use brain::{BrainKey, BrainKeys};
 pub use cipher::{BrainCipher, MAX_NAME_BYTES};
 pub use handle::{KeyHandle, RecoveryKey};
-pub use password::{derive_password_keys, KdfParams, PasswordKeys, WrappingKey};
+pub use password::{
+    argon2_hash, derive_password_keys, KdfGate, KdfParams, KdfPermit, PasswordKeys, WrappingKey,
+};
 pub use secretbox::{SecretBox, BOX_OVERHEAD};
 
 /// Result type of this crate.

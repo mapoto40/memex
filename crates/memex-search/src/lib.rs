@@ -8,6 +8,7 @@ pub mod links;
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use memex_core::{Error, Result};
 use memex_crypt::directory::EncryptedDirectory;
@@ -133,10 +134,23 @@ enum OpenError {
 ///
 /// `SearchIndex` is `Send + Sync`: share it behind an `Arc`. Writes are
 /// serialized by an internal mutex; searches never block on writes.
+///
+/// Opening an index only prepares it for searches. Its writer, which owns
+/// threads, a memory budget and the lock of the directory, is made by the
+/// first write and can be given back with
+/// [`SearchIndex::release_idle_writer`]: an index that is only searched
+/// never has one.
 pub struct SearchIndex {
+    index: Index,
     reader: IndexReader,
-    writer: Mutex<IndexWriter>,
+    writer: Mutex<WriterSlot>,
     fields: Fields,
+}
+
+struct WriterSlot {
+    writer: Option<IndexWriter>,
+    /// When the writer last committed.
+    used: Instant,
 }
 
 impl SearchIndex {
@@ -230,12 +244,27 @@ impl SearchIndex {
         index.tokenizers().register(TOKENIZER, analyzer());
         let reader =
             index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into().map_err(rebuild)?;
-        let writer: IndexWriter =
-            index.writer_with_num_threads(1, WRITER_HEAP_BYTES).map_err(|err| match err {
-                TantivyError::LockFailure(..) => OpenError::Fatal(internal(err)),
-                other => rebuild(other),
-            })?;
-        Ok(SearchIndex { reader, writer: Mutex::new(writer), fields })
+        let writer = Mutex::new(WriterSlot { writer: None, used: Instant::now() });
+        Ok(SearchIndex { index, reader, writer, fields })
+    }
+
+    /// True while the index holds a writer.
+    pub fn has_writer(&self) -> bool {
+        self.writer.lock().unwrap_or_else(|p| p.into_inner()).writer.is_some()
+    }
+
+    /// Gives back the writer when nothing was written for `idle`: its
+    /// threads end, its memory and the lock of the directory are released.
+    /// The next write makes a new one. Returns whether a writer was
+    /// released; does nothing while a write is in progress.
+    pub fn release_idle_writer(&self, idle: Duration) -> bool {
+        let released = match self.writer.try_lock() {
+            Ok(mut slot) if slot.used.elapsed() >= idle => slot.writer.take(),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().writer.take(),
+            _ => None,
+        };
+        // Dropped here, outside the lock: it joins its threads.
+        released.is_some()
     }
 
     /// Number of indexed documents.
@@ -369,8 +398,16 @@ impl SearchIndex {
     /// Runs `ops` on the writer, commits and reloads the reader. On failure
     /// the pending operations are rolled back.
     fn write(&self, ops: impl FnOnce(&IndexWriter) -> tantivy::Result<()>) -> Result<()> {
-        let mut writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
-        let outcome = ops(&writer).and_then(|()| writer.commit().map(|_| ()));
+        let mut slot = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        slot.used = Instant::now();
+        let writer = match &mut slot.writer {
+            Some(writer) => writer,
+            // Fails when another writer holds the lock of the directory.
+            empty => {
+                empty.insert(self.index.writer_with_num_threads(1, WRITER_HEAP_BYTES).map_err(internal)?)
+            }
+        };
+        let outcome = ops(writer).and_then(|()| writer.commit().map(|_| ()));
         if let Err(err) = outcome {
             // Best effort: the original error is the one worth reporting.
             let _ = writer.rollback();

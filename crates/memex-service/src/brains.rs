@@ -146,7 +146,7 @@ impl Service {
             self.index(&brain)?;
             memex_search::mark_rebuilt(&self.index_dir(&brain))?;
             self.audit(p, "brain.created", &brain.slug, "encrypted");
-            self.emit(Event::BrainsChanged);
+            self.emit(self.brains_changed_around(&brain.id));
             return Ok(brain);
         }
         self.store.create_brain(&brain)?;
@@ -164,7 +164,7 @@ impl Service {
         }
         self.vault(&brain)?;
         self.audit(p, "brain.created", &brain.slug, "");
-        self.emit(Event::BrainsChanged);
+        self.emit(self.brains_changed_around(&brain.id));
         Ok(brain)
     }
 
@@ -204,7 +204,7 @@ impl Service {
         brain.name = clean_name(name)?;
         self.store.rename_brain(&brain.id, &brain.name)?;
         self.audit(p, "brain.renamed", &brain.slug, &brain.name);
-        self.emit(Event::BrainsChanged);
+        self.emit(self.brains_changed_around(&brain.id));
         Ok(brain)
     }
 
@@ -232,9 +232,11 @@ impl Service {
             }
             brain
         };
+        // Those who could see it, asked while its grants still exist.
+        let event = self.brains_changed_around(&brain.id);
         self.trash(&brain)?;
         self.audit(p, "brain.deleted", &brain.slug, "");
-        self.emit(Event::BrainsChanged);
+        self.emit(event);
         Ok(())
     }
 
@@ -327,13 +329,22 @@ impl Service {
 
     fn trash_brains_of(&self, actor: &Principal, user_id: &str) -> Result<Vec<String>> {
         let mut slugs = Vec::new();
+        let mut told: Option<Vec<String>> = Some(Vec::new());
         for (brain, _) in self.store.brains_created_by(user_id)? {
+            // Those who could see it, asked while its grants still exist.
+            told = match (told, self.brain_audience(&brain.id)) {
+                (Some(mut users), Ok(more)) => {
+                    users.extend(more);
+                    Some(users)
+                }
+                _ => None,
+            };
             self.trash(&brain)?;
             self.audit(actor, "brain.deleted", &brain.slug, WITH_ACCOUNT);
             slugs.push(brain.slug);
         }
         if !slugs.is_empty() {
-            self.emit(Event::BrainsChanged);
+            self.emit(Event::BrainsChanged { users: told });
         }
         Ok(slugs)
     }

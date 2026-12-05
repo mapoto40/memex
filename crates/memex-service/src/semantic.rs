@@ -1256,7 +1256,7 @@ fn forward_events(mut events: broadcast::Receiver<Event>, semantic: Arc<Semantic
                 lock(&semantic.recent).insert((brain_id, change.path), Instant::now());
                 semantic.send(Signal::Changed);
             }
-            Ok(Event::BrainsChanged) => semantic.send(Signal::Wake),
+            Ok(Event::BrainsChanged { .. }) => semantic.send(Signal::Wake),
             Ok(_) => {}
             // Events were dropped: which notes changed is unknown, but a
             // pass compares everything anyway.

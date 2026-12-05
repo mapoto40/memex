@@ -24,13 +24,17 @@ pub use oauth::*;
 pub use users::*;
 
 use memex_core::{Error, Result};
+use rusqlite::hooks::Action;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// See [`Store::epochs`].
+    epochs: Arc<EpochCounters>,
     /// Brain id → whether what is stored for it is encrypted.
     encrypted: RwLock<HashMap<String, bool>>,
     /// The ciphers of the encrypted brains that are open.
@@ -63,6 +67,85 @@ fn restrict_permissions(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
+}
+
+/// Counters telling a long-lived listener whether what it remembers about
+/// a session and its rights may be out of date (see [`Store::epochs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Epochs {
+    /// Moves when a session is opened, closed or changed.
+    pub sessions: u64,
+    /// Moves when anything that decides who may see what changes: users,
+    /// brains, grants, keys, settings.
+    pub rights: u64,
+}
+
+#[derive(Default)]
+struct EpochCounters {
+    sessions: AtomicU64,
+    rights: AtomicU64,
+}
+
+/// What a write to a table can change for someone already signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableClass {
+    /// Nothing: content, logs, and everything about OAuth clients. What an
+    /// AI client may do is read from these tables at each of its requests;
+    /// the listeners that remember anything are first-party sessions,
+    /// which no consent restricts. (Each consent also records when it was
+    /// last used: counting that would move the counter with the traffic.)
+    Neutral,
+    Sessions,
+    Rights,
+}
+
+/// Tables whose rows decide nothing about a first-party session or its
+/// rights. Every table must be named here or in [`RIGHTS_TABLES`] (a test
+/// checks the schema against both lists); one that is not counts as rights.
+const NEUTRAL_TABLES: &[&str] = &[
+    "files",
+    "changes",
+    "links",
+    "sealed_links",
+    "embeddings",
+    "audit_log",
+    "devices",
+    "oauth_clients",
+    "oauth_authorizations",
+    "oauth_authorization_scopes",
+    "oauth_codes",
+    "oauth_tokens",
+    "notify_channels",
+    "notify_prefs",
+    "user_contacts",
+];
+
+#[cfg(test)]
+const RIGHTS_TABLES: &[&str] = &[
+    "users",
+    "brains",
+    "grants",
+    "invitations",
+    "password_resets",
+    "email_verifications",
+    "pending_shares",
+    "settings",
+    "brain_keys",
+    "brain_key_requests",
+];
+
+fn table_class(table: &str, action: Action) -> TableClass {
+    match table {
+        "sessions" => TableClass::Sessions,
+        // Every save updates the sequence number and the size of its brain.
+        // The columns of a brain that matter to rights are `enc_state` and
+        // its existence: the former is reported by the methods that change
+        // it (see [`Store::rights_changed`]), the latter is an insert or a
+        // delete.
+        "brains" if action == Action::SQLITE_UPDATE => TableClass::Neutral,
+        t if NEUTRAL_TABLES.contains(&t) => TableClass::Neutral,
+        _ => TableClass::Rights,
+    }
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -101,10 +184,58 @@ impl Store {
              PRAGMA case_sensitive_like = ON;",
         )
         .map_err(db_err)?;
-        let store =
-            Store { conn: Mutex::new(conn), encrypted: RwLock::default(), ciphers: RwLock::default() };
+        let epochs = Arc::new(EpochCounters::default());
+        let counters = epochs.clone();
+        // SQLite calls this for every row inserted, updated or deleted
+        // through this connection, the only one that writes. It does not
+        // for `WITHOUT ROWID` tables (the schema has none: a test checks)
+        // nor for a `DELETE` without `WHERE` (only `embeddings` gets one).
+        // Rows removed by a foreign-key cascade follow a delete in `users`
+        // or `brains`, which is reported.
+        conn.update_hook(Some(move |action: Action, _db: &str, table: &str, _row: i64| {
+            match table_class(table, action) {
+                TableClass::Neutral => {}
+                TableClass::Sessions => {
+                    counters.sessions.fetch_add(1, Ordering::SeqCst);
+                }
+                TableClass::Rights => {
+                    counters.rights.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }));
+        let store = Store {
+            conn: Mutex::new(conn),
+            epochs,
+            encrypted: RwLock::default(),
+            ciphers: RwLock::default(),
+        };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Where the counters of sessions and rights stand.
+    ///
+    /// A listener that outlives a request (the event stream) may remember
+    /// what it found about its session and its rights for as long as these
+    /// counters do not move: every write that could change either moves
+    /// one, before the write is visible to any reader. Read the counters
+    /// *before* reading what is to be remembered, never after: a change
+    /// that lands in between is then seen as one more reason to look again.
+    ///
+    /// The counters move more often than strictly needed (a write that is
+    /// rolled back, a setting that has nothing to do with rights); they
+    /// never fail to move.
+    pub fn epochs(&self) -> Epochs {
+        Epochs {
+            sessions: self.epochs.sessions.load(Ordering::SeqCst),
+            rights: self.epochs.rights.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Records a change of rights that no row tells: one that SQLite does
+    /// not report as such, or state held in memory.
+    pub fn rights_changed(&self) {
+        self.epochs.rights.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -256,6 +387,113 @@ mod tests {
         s.set_setting("x", "1").unwrap();
         s.set_setting("x", "2").unwrap();
         assert_eq!(s.get_setting("x").unwrap().as_deref(), Some("2"));
+    }
+
+    /// Every table is classified on purpose, and none escapes the hook.
+    #[test]
+    fn every_table_is_classified_for_epochs() {
+        let s = Store::memory().unwrap();
+        let conn = s.conn();
+        let mut st = conn
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+            .unwrap();
+        let tables: Vec<(String, String)> =
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+        assert!(tables.len() > 20);
+        for (name, sql) in tables {
+            assert!(
+                !sql.to_uppercase().contains("WITHOUT ROWID"),
+                "{name}: the update hook would not see it"
+            );
+            let known = name == "sessions"
+                || NEUTRAL_TABLES.contains(&name.as_str())
+                || RIGHTS_TABLES.contains(&name.as_str());
+            assert!(known, "{name}: say whether its rows can change a session or its rights");
+            assert!(
+                !(NEUTRAL_TABLES.contains(&name.as_str()) && RIGHTS_TABLES.contains(&name.as_str())),
+                "{name} is in both lists"
+            );
+        }
+    }
+
+    #[test]
+    fn epochs_move_with_sessions_and_rights_only() {
+        use memex_core::{Brain, Grant, Level, Role, User};
+        let s = Store::memory().unwrap();
+        let user = |id: &str| User {
+            id: id.into(),
+            email: format!("{id}@example.test"),
+            name: id.into(),
+            role: Role::Member,
+            locale: "en".into(),
+            disabled: false,
+            created_at: 0,
+        };
+        let moved = |before: Epochs| {
+            let now = s.epochs();
+            (now.sessions != before.sessions, now.rights != before.rights)
+        };
+
+        let e = s.epochs();
+        s.create_user(&user("u1"), "hash").unwrap();
+        s.create_user(&user("u2"), "hash").unwrap();
+        assert_eq!(moved(e), (false, true));
+
+        let e = s.epochs();
+        s.create_session("t1", "u1", memex_core::now() + 60, "").unwrap();
+        s.create_session("t2", "u2", memex_core::now() + 60, "").unwrap();
+        assert_eq!(moved(e), (true, false));
+        let e = s.epochs();
+        s.delete_session("t1").unwrap();
+        assert_eq!(moved(e), (true, false));
+        let e = s.epochs();
+        s.delete_user_sessions("u2").unwrap();
+        assert_eq!(moved(e), (true, false));
+
+        let e = s.epochs();
+        let brain = Brain {
+            id: "b1".into(),
+            slug: "b".into(),
+            name: "B".into(),
+            created_by: "u1".into(),
+            created_at: 0,
+            seq: 0,
+        };
+        s.create_brain(&brain).unwrap();
+        assert_eq!(moved(e), (false, true));
+        let grant = |level| Grant { brain_id: "b1".into(), path: String::new(), user_id: "u1".into(), level };
+        let e = s.epochs();
+        s.set_grant(&grant(Level::Read)).unwrap();
+        assert_eq!(moved(e), (false, true));
+        let e = s.epochs();
+        s.set_grant(&grant(Level::Editor)).unwrap();
+        assert_eq!(moved(e), (false, true), "an existing grant changed level");
+        let e = s.epochs();
+        s.set_enc_state("b1", "converting").unwrap();
+        assert_eq!(moved(e), (false, true));
+        let e = s.epochs();
+        s.set_setting("registration", "open").unwrap();
+        assert_eq!(moved(e), (false, true));
+        let e = s.epochs();
+        let mut disabled = user("u1");
+        disabled.disabled = true;
+        s.update_user(&disabled).unwrap();
+        assert_eq!(moved(e), (false, true));
+
+        // What every save writes moves nothing.
+        let e = s.epochs();
+        s.audit(&AuditEntry { actor: "a".into(), action: "x".into(), ..Default::default() }).unwrap();
+        s.conn().execute("UPDATE brains SET seq = seq + 1, bytes = bytes + 10 WHERE id = 'b1'", []).unwrap();
+        assert_eq!(moved(e), (false, false));
+
+        // Deleting a user closes their sessions by cascade: the delete tells.
+        s.create_session("t3", "u2", memex_core::now() + 60, "").unwrap();
+        let e = s.epochs();
+        s.delete_user("u2").unwrap();
+        assert!(moved(e).1);
+        let e = s.epochs();
+        s.delete_brain("b1").unwrap();
+        assert!(moved(e).1);
     }
 
     #[test]

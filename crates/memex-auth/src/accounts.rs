@@ -181,6 +181,11 @@ pub fn session_user(store: &Store, session_token: &str) -> Result<Option<User>> 
     store.get_session_user(&hash_token(session_token))
 }
 
+/// When a session ends by itself (seconds since the epoch), if it exists.
+pub fn session_expires_at(store: &Store, session_token: &str) -> Result<Option<i64>> {
+    store.session_expires_at(&hash_token(session_token))
+}
+
 /// The principal of a first-party (web or app) session.
 pub fn first_party(user: &User, via: Via) -> Principal {
     Principal {

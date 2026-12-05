@@ -308,7 +308,7 @@ async fn resend_verification(
 async fn verify_email(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<Value>> {
     let user = state.run(move |svc| accounts::confirm_email(&svc.store, &token)).await?;
     // Folders shared with this address while it had no account are now theirs.
-    state.svc.emit(memex_service::Event::BrainsChanged);
+    state.tell_people_around(&user.id).await;
     Ok(Json(json!({ "email": user.email })))
 }
 
@@ -464,16 +464,19 @@ async fn delete_me(
     Json(b): Json<DeleteAccountBody>,
 ) -> ApiResult<Response> {
     let caller = caller.first_party()?;
-    state
+    let around = state
         .run(move |svc| {
             accounts::check_own_account_deletion(&svc.store, &caller.user, &b.password)?;
+            // Asked while the account still holds its grants.
+            let around = svc.people_around(&caller.user.id)?;
             // The brains they created leave with them, to the trash.
             svc.trash_brains_created_by(&caller.principal)?;
-            accounts::remove_own_account(&svc.store, &caller.user)
+            accounts::remove_own_account(&svc.store, &caller.user)?;
+            Ok(around)
         })
         .await?;
     // Other people's lists of members and rights changed.
-    state.svc.emit(memex_service::Event::BrainsChanged);
+    state.svc.emit(memex_service::Event::brains_changed_for(around));
     Ok(([(SET_COOKIE, session_cookie("", is_secure(&state, &headers)))], StatusCode::NO_CONTENT)
         .into_response())
 }
@@ -687,7 +690,7 @@ async fn accept_invitation(
             Ok((user, session))
         })
         .await?;
-    state.svc.emit(memex_service::Event::BrainsChanged);
+    state.tell_people_around(&user.id).await;
     Ok(signed_in(&state, &headers, &user, &session, false))
 }
 
@@ -965,7 +968,7 @@ async fn update_user(
             )
         })
         .await?;
-    state.svc.emit(memex_service::Event::BrainsChanged);
+    state.tell_people_around(&user.id).await;
     Ok(Json(json!({ "user": user })))
 }
 
@@ -975,19 +978,22 @@ async fn delete_user(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let caller = caller.admin()?;
-    state
+    let around = state
         .run(move |svc| {
             accounts::check_admin_deletion(&svc.store, &id)?;
+            // Asked while the account still holds its grants.
+            let around = svc.people_around(&id)?;
             // Where administrators do not open other people's brains,
             // those of a deleted account would be left with nobody to
             // answer for them: they go to the trash with it.
             if svc.registration_open() {
                 svc.trash_brains_of_deleted_account(&caller.principal, &id)?;
             }
-            accounts::admin_delete_user(&svc.store, &caller.user, &id)
+            accounts::admin_delete_user(&svc.store, &caller.user, &id)?;
+            Ok(around)
         })
         .await?;
-    state.svc.emit(memex_service::Event::BrainsChanged);
+    state.svc.emit(memex_service::Event::brains_changed_for(around));
     Ok(StatusCode::NO_CONTENT)
 }
 

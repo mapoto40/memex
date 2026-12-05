@@ -222,7 +222,23 @@ fn spawn_housekeeping(svc: Arc<Service>) {
         loop {
             tick.tick().await;
             let svc = idle.clone();
-            let _ = tokio::task::spawn_blocking(move || svc.close_idle_brains()).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                svc.close_idle_brains();
+                release_freed_memory();
+            })
+            .await;
+        }
+    });
+    // Search indexes nobody uses give their memory and threads back; the
+    // look is cheap, and frequent so that a writer does not outlive the
+    // burst of saves it served by much.
+    let indexes = svc.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(memex_service::INDEX_WRITER_IDLE_SECS));
+        loop {
+            tick.tick().await;
+            let svc = indexes.clone();
+            let _ = tokio::task::spawn_blocking(move || svc.close_idle_indexes()).await;
         }
     });
     tokio::spawn(async move {
@@ -255,5 +271,18 @@ async fn shutdown() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = term.recv() => {},
+    }
+}
+
+/// Hands the memory freed since the last call back to the system. The GNU
+/// allocator keeps what short-lived threads (index writers, mostly) freed
+/// in per-thread pools that nothing else may ever use again; other
+/// allocators return it by themselves.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim` only asks the allocator to release free pages;
+    // it is safe to call at any time from any thread.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }

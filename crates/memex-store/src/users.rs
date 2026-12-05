@@ -368,6 +368,16 @@ impl Store {
             .map_err(db_err)
     }
 
+    /// When a session ends by itself, if it exists.
+    pub fn session_expires_at(&self, token_hash: &str) -> Result<Option<i64>> {
+        self.conn()
+            .query_row("SELECT expires_at FROM sessions WHERE token_hash = ?1", params![token_hash], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(db_err)
+    }
+
     pub fn delete_session(&self, token_hash: &str) -> Result<()> {
         self.conn()
             .execute("DELETE FROM sessions WHERE token_hash = ?1", params![token_hash])
@@ -572,6 +582,29 @@ impl Store {
         let mut st =
             conn.prepare("SELECT DISTINCT user_id FROM grants WHERE brain_id = ?1").map_err(db_err)?;
         let rows = st.query_map(params![brain_id], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    /// Ids of the administrators.
+    pub fn admin_user_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut st = conn.prepare("SELECT id FROM users WHERE role = 'admin'").map_err(db_err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+
+    /// Ids of the users holding a grant on a brain `user_id` holds one on
+    /// (themselves included, as soon as they hold any).
+    pub fn users_sharing_a_brain_with(&self, user_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare(
+                "SELECT DISTINCT other.user_id FROM grants mine
+                 JOIN grants other ON other.brain_id = mine.brain_id
+                 WHERE mine.user_id = ?1",
+            )
+            .map_err(db_err)?;
+        let rows = st.query_map(params![user_id], |r| r.get(0)).map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
 

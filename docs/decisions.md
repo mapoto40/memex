@@ -92,9 +92,33 @@ Add an entry when a change settles a question a future reader would ask.
 - **Sensitive account changes need the password.** Changing the account
   e-mail requires the current password, and a password reset revokes the
   account's AI connections.
-- **The event stream authenticates every event.** Credentials presented at
-  the handshake are checked again for each event, and the stream closes when
-  the session ends.
+- **The event stream judges every event against current rights.** An event
+  is handed only to the sockets of the users it may concern (those holding
+  a grant on the brain, the administrators where the role opens every
+  brain), and each socket then decides whether its session may see it. What
+  a socket found about its session and its rights is remembered only while
+  nothing that could change either has been written: the database counts
+  every write to sessions, users, grants, brains, keys and settings, and a
+  socket whose count is behind checks its credentials and rights again
+  *before* sending. A logout, a password change, a disabled or deleted
+  account, a role change, a revoked grant or a deleted brain therefore
+  applies to the very next event, as it did when every event was checked
+  against the database; so does the expiry time of the session. Every 25
+  seconds the credentials are checked whatever the counts say, and the
+  stream closes when the session has ended. Nothing is remembered about
+  encrypted brains: their events are checked with the session's keys each
+  time. A socket too slow to follow is told to `resync`, alone.
+- **Password hashing is bounded.** At most one Argon2id run per core is in
+  progress at a time; the others wait their turn. A burst of sign-ins then
+  costs a fixed amount of memory (19 MiB per core, kept and reused, wiped
+  after each use) instead of 19 MiB per request in flight, and finishes no
+  later, the cores being the limit either way.
+- **Search indexes are opened on demand and closed when idle.** A search
+  opens the index of its brain for reading; only a write gives it a writer
+  (threads, a memory budget, the lock of its directory). The writer is
+  given back after ten seconds without a write, the index is closed after five
+  minutes without use, and at most 512 stay open, the least recently used
+  going first. An index in use is never closed, so a brain never has two.
 - **Rate-limit keys come from the right-most `X-Forwarded-For` entry**
   (behind a trusted proxy) or from the socket address. Headers a client can
   set freely would let it choose its own bucket. Per-account login limits

@@ -420,6 +420,173 @@ fn events_are_emitted() {
     );
 }
 
+fn search_paths(e: &Env, brain: &Brain, query: &str) -> Vec<String> {
+    let mut paths: Vec<String> =
+        e.svc.search(&e.admin, &brain.id, query, 50).unwrap().into_iter().map(|h| h.path).collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn an_idle_index_is_closed_and_opens_again_whole() {
+    use std::time::Duration;
+    let e = env();
+    let limits = |idle: Duration, writer_idle: Duration| IndexLimits { idle, writer_idle, max_open: 100 };
+    let hour = Duration::from_secs(3600);
+    e.svc.forget(&e.brain.id);
+    assert_eq!(e.svc.open_index_count(), (0, 0));
+
+    // A search opens the index without a writer; a write makes one.
+    assert!(search_paths(&e, &e.brain, "zebre").is_empty());
+    assert_eq!(e.svc.open_index_count(), (1, 0));
+    put(&e, &e.admin, "a.md", "zebre un");
+    assert_eq!(e.svc.open_index_count(), (1, 1));
+
+    // Within the delays nothing is closed.
+    assert_eq!(e.svc.close_idle_indexes(), 0);
+    assert_eq!(e.svc.open_index_count(), (1, 1));
+    // The writer goes first; the index still answers.
+    e.svc.set_index_limits(limits(hour, Duration::ZERO));
+    assert_eq!(e.svc.close_idle_indexes(), 0);
+    assert_eq!(e.svc.open_index_count(), (1, 0));
+    assert_eq!(search_paths(&e, &e.brain, "zebre"), ["a.md"]);
+    put(&e, &e.admin, "b.md", "zebre deux");
+    assert_eq!(e.svc.open_index_count(), (1, 1));
+
+    // An index someone holds is not closed under them.
+    e.svc.set_index_limits(limits(Duration::ZERO, Duration::ZERO));
+    let held = e.svc.index(&e.brain).unwrap();
+    assert_eq!(e.svc.close_idle_indexes(), 0);
+    assert_eq!(e.svc.open_index_count().0, 1);
+    put(&e, &e.admin, "c.md", "zebre trois");
+    drop(held);
+
+    // Idle and free: closed, writer included. What was written stays.
+    assert_eq!(e.svc.close_idle_indexes(), 1);
+    assert_eq!(e.svc.open_index_count(), (0, 0));
+    assert_eq!(search_paths(&e, &e.brain, "zebre"), ["a.md", "b.md", "c.md"]);
+    assert_eq!(e.svc.open_index_count(), (1, 0));
+    // And the lock of its directory was released: writes go on.
+    assert_eq!(e.svc.close_idle_indexes(), 1);
+    put(&e, &e.admin, "d.md", "zebre quatre");
+    e.svc.delete(&e.admin, &e.brain.id, "a.md", None).unwrap();
+    assert_eq!(search_paths(&e, &e.brain, "zebre"), ["b.md", "c.md", "d.md"]);
+}
+
+#[test]
+fn no_more_indexes_stay_open_than_the_limit() {
+    use std::time::Duration;
+    let e = env();
+    let hour = Duration::from_secs(3600);
+    e.svc.set_index_limits(IndexLimits { idle: hour, writer_idle: hour, max_open: 3 });
+    let brains: Vec<Brain> =
+        (0..6).map(|n| e.svc.create_brain(&e.admin, &format!("Brain {n}")).unwrap()).collect();
+    for (n, brain) in brains.iter().enumerate() {
+        let text = format!("zebre numero{n}");
+        e.svc.write(&e.admin, &brain.id, "a.md", text.into_bytes(), WriteMode::Overwrite).unwrap();
+        assert!(e.svc.open_index_count().0 <= 3);
+    }
+    assert_eq!(e.svc.open_index_count().0, 3);
+    // The most recently used are the ones still open.
+    let open: Vec<bool> = brains.iter().map(|b| e.svc.indexes.table().open.contains_key(&b.id)).collect();
+    assert_eq!(open, [false, false, false, true, true, true]);
+    // Using one keeps it; the least recently used goes instead.
+    assert_eq!(search_paths(&e, &brains[3], "zebre"), ["a.md"]);
+    assert_eq!(search_paths(&e, &brains[0], "numero0"), ["a.md"]);
+    let open: Vec<bool> = brains.iter().map(|b| e.svc.indexes.table().open.contains_key(&b.id)).collect();
+    assert_eq!(open, [true, false, false, true, false, true]);
+    // An index in use does not count as closable: the limit yields.
+    let held: Vec<_> = brains.iter().map(|b| e.svc.index(b).unwrap()).collect();
+    assert_eq!(e.svc.open_index_count().0, 6);
+    drop(held);
+    // Every brain answers, closed or not, with what was written to it.
+    for (n, brain) in brains.iter().enumerate() {
+        assert_eq!(search_paths(&e, brain, &format!("numero{n}")), ["a.md"]);
+        e.svc.write(&e.admin, &brain.id, "b.md", b"zebre encore".to_vec(), WriteMode::Overwrite).unwrap();
+        assert_eq!(search_paths(&e, brain, "zebre"), ["a.md", "b.md"]);
+    }
+    // Back under the limit at the next upkeep.
+    assert_eq!(e.svc.close_idle_indexes(), 3);
+    assert_eq!(e.svc.open_index_count().0, 3);
+}
+
+/// The audience of a brain is who the event stream asks: leaving out
+/// someone who has a right on it would lose their events.
+#[test]
+fn the_audience_of_a_brain_holds_everyone_with_a_right_on_it() {
+    let e = env();
+    let second_admin = user(&e.svc, "second", Role::Admin);
+    let reader = user(&e.svc, "reader", Role::Member);
+    let folder = user(&e.svc, "folder", Role::Guest);
+    let stranger = user(&e.svc, "stranger", Role::Member);
+    e.svc.set_grant(&e.admin, &e.brain.id, "", &reader.user_id, Level::Read).unwrap();
+    e.svc.set_grant(&e.admin, &e.brain.id, "Clients", &folder.user_id, Level::Editor).unwrap();
+    let everyone = [&e.admin, &second_admin, &reader, &folder, &stranger];
+    let check = |expected: &[&Principal]| {
+        let audience = e.svc.brain_audience(&e.brain.id).unwrap();
+        for p in everyone {
+            let has_right = e.svc.access(p, &e.brain).unwrap().any();
+            assert!(
+                !has_right || audience.contains(&p.user_id),
+                "{} has a right and is not asked",
+                p.user_name
+            );
+            assert_eq!(audience.contains(&p.user_id), expected.iter().any(|x| x.user_id == p.user_id));
+        }
+    };
+    // Invitation-only instance: the role opens every brain.
+    check(&[&e.admin, &second_admin, &reader, &folder]);
+    // Open registration: grants only.
+    e.svc.store.set_setting("registration", "open").unwrap();
+    check(&[&e.admin, &reader, &folder]);
+    e.svc.store.set_setting("registration", "closed").unwrap();
+    e.svc.remove_grant(&e.admin, &e.brain.id, "", &reader.user_id).unwrap();
+    check(&[&e.admin, &second_admin, &folder]);
+
+    // Around an account: itself, those it shares a brain with, the admins.
+    let mut around = e.svc.people_around(&folder.user_id).unwrap();
+    around.sort();
+    let mut expected = vec![e.admin.user_id.clone(), second_admin.user_id.clone(), folder.user_id.clone()];
+    expected.sort();
+    assert_eq!(around, expected);
+    assert!(e.svc.people_around(&stranger.user_id).unwrap().contains(&stranger.user_id));
+}
+
+/// Events about the list of brains name the people it changed for.
+#[test]
+fn brain_list_events_name_their_audience() {
+    let e = env();
+    e.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    let member = user(&e.svc, "member", Role::Member);
+    let other = user(&e.svc, "other", Role::Member);
+    let mut rx = e.svc.subscribe();
+    let told = |rx: &mut broadcast::Receiver<Event>| match rx.try_recv().unwrap() {
+        Event::BrainsChanged { users: Some(mut users) } => {
+            users.sort();
+            users
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    let brain = e.svc.create_brain(&member, "Carnet").unwrap();
+    assert_eq!(told(&mut rx), sorted(vec![e.admin.user_id.clone(), member.user_id.clone()]));
+    e.svc.set_grant(&member, &brain.id, "", &other.user_id, Level::Read).unwrap();
+    let _ = rx.try_recv().unwrap();
+    // Deleted: asked before its grants went, or nobody would be told.
+    e.svc.delete_brain(&member, &brain.id).unwrap();
+    assert_eq!(
+        told(&mut rx),
+        sorted(vec![e.admin.user_id.clone(), member.user_id.clone(), other.user_id.clone()])
+    );
+    assert_eq!(
+        serde_json::to_string(&Event::brains_changed_for(vec!["x".into()])).unwrap(),
+        r#"{"type":"brains_changed"}"#
+    );
+}
+
 #[test]
 fn reconcile_picks_up_external_edits() {
     let e = env();

@@ -283,6 +283,34 @@ fn an_idle_brain_is_closed_and_opens_again() {
     assert_eq!(svc.search(&e.owner, &brain.id, BODY, 10).unwrap().len(), 1);
 }
 
+/// Closing idle search indexes is about memory: it neither closes an
+/// encrypted brain nor counts as using it.
+#[test]
+fn closing_its_idle_index_leaves_an_encrypted_brain_open() {
+    let e = env();
+    let brain = seeded(&e, true);
+    let svc = &e.svc;
+    assert_eq!(svc.search(&e.owner, &brain.id, BODY, 10).unwrap().len(), 1);
+    svc.set_index_limits(crate::IndexLimits {
+        idle: Duration::ZERO,
+        writer_idle: Duration::ZERO,
+        max_open: 100,
+    });
+    assert_eq!(svc.close_idle_indexes(), 1);
+    assert_eq!(svc.open_index_count(), (0, 0));
+    assert!(svc.is_open(&brain.id), "the keys have their own delay");
+    assert_eq!(svc.close_idle_brains(), 0);
+    // The index opens again with the key still in memory.
+    assert_eq!(svc.search(&e.owner, &brain.id, BODY, 10).unwrap().len(), 1);
+    put(svc, &e.owner, &brain, "more.md", "zqmoremarker");
+    assert_eq!(svc.search(&e.owner, &brain.id, "zqmoremarker", 10).unwrap().len(), 1);
+    // The keys still leave after their own delay, and the index with them.
+    svc.set_encrypted_idle(Duration::ZERO);
+    assert_eq!(svc.close_idle_brains(), 1);
+    assert!(!svc.is_open(&brain.id));
+    assert_eq!(svc.open_index_count(), (0, 0));
+}
+
 #[test]
 fn a_wrong_key_changes_nothing() {
     let e = env();

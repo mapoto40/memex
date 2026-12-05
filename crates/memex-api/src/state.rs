@@ -60,6 +60,8 @@ pub struct Inner {
     /// Folders shared by e-mail address, per account that shares.
     pub share_limiter: RateLimiter,
     pub channels: crate::notifier::ChannelCache,
+    /// The sockets of the event stream.
+    pub(crate) events: crate::hub::EventHub,
 }
 
 #[derive(Clone)]
@@ -87,6 +89,7 @@ impl AppState {
             verify_limiter: RateLimiter::new(3, Duration::from_secs(3600)),
             share_limiter: RateLimiter::new(30, Duration::from_secs(3600)),
             channels: Default::default(),
+            events: Default::default(),
         }))
     }
 
@@ -101,6 +104,18 @@ impl AppState {
         *self.public_url.write().unwrap_or_else(|p| p.into_inner()) = url.clone();
         let _ = self.svc.store.set_setting("public_url", &url);
         self.svc.emit(memex_service::Event::PublicUrl { url });
+    }
+
+    /// Tells the people whose list of brains or of members depends on the
+    /// account of `user_id` to read it again.
+    pub async fn tell_people_around(&self, user_id: &str) {
+        let id = user_id.to_string();
+        let event = match self.run(move |svc| svc.people_around(&id)).await {
+            Ok(users) => memex_service::Event::brains_changed_for(users),
+            // Too many people told is harmless; someone not told is not.
+            Err(_) => memex_service::Event::brains_changed(),
+        };
+        self.svc.emit(event);
     }
 
     /// Base URL to use in links and OAuth metadata for this request: the

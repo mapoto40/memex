@@ -13,6 +13,7 @@ mod events;
 mod files;
 mod grants;
 mod graph;
+mod indexes;
 mod maintenance;
 mod quota;
 pub mod retrieve;
@@ -24,6 +25,7 @@ pub use events::Event;
 pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
 pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};
 pub use graph::{Graph, GraphEdge, GraphNode, LinkInfo};
+pub use indexes::{IndexLimits, INDEX_IDLE_SECS, INDEX_WRITER_IDLE_SECS, MAX_OPEN_INDEXES};
 pub use maintenance::{ReconcileReport, SyncedChange};
 pub use quota::{OwnedBrain, Usage};
 pub use retrieve::{Neighbor, Passage, Retrieval, RetrieveOptions};
@@ -56,7 +58,7 @@ pub struct Service {
     data_dir: PathBuf,
     brains_dir: std::sync::RwLock<PathBuf>,
     vaults: Mutex<HashMap<String, Arc<Vault>>>,
-    indexes: Mutex<HashMap<String, Arc<SearchIndex>>>,
+    indexes: indexes::OpenIndexes,
     events: broadcast::Sender<Event>,
     semantic: Arc<semantic::Semantic>,
     /// Resolved links of recently searched brains (see [`retrieve`]).
@@ -99,7 +101,7 @@ impl Service {
             data_dir: data_dir.to_path_buf(),
             brains_dir: std::sync::RwLock::new(brains_dir),
             vaults: Mutex::new(HashMap::new()),
-            indexes: Mutex::new(HashMap::new()),
+            indexes: indexes::OpenIndexes::default(),
             events,
             semantic,
             links: retrieve::LinkCache::default(),
@@ -176,8 +178,9 @@ impl Service {
         self.forget(&brain.id);
         let _ = std::fs::remove_dir_all(self.index_dir(&brain));
         let _ = std::fs::remove_dir_all(self.history_dir(&brain));
+        let event = self.brains_changed_around(&brain.id);
         self.store.delete_brain(&brain.id)?;
-        self.emit(Event::BrainsChanged);
+        self.emit(event);
         Ok(())
     }
 
@@ -206,22 +209,21 @@ impl Service {
         Ok(v)
     }
 
+    /// The search index of a brain, opened if it is not. Opening prepares
+    /// it for searches only; it is closed again once idle (see
+    /// [`Service::close_idle_indexes`]).
     pub(crate) fn index(&self, brain: &Brain) -> Result<Arc<SearchIndex>> {
-        let mut indexes = self.indexes.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(i) = indexes.get(&brain.id) {
-            return Ok(i.clone());
-        }
-        let i = Arc::new(match self.store.cipher(&brain.id)? {
-            None => SearchIndex::open(&self.index_dir(brain))?,
-            Some(cipher) => SearchIndex::open_encrypted(&self.index_dir(brain), cipher.index_key())?,
-        });
-        indexes.insert(brain.id.clone(), i.clone());
-        Ok(i)
+        self.indexes.get_or_open(&brain.id, || {
+            Ok(match self.store.cipher(&brain.id)? {
+                None => SearchIndex::open(&self.index_dir(brain))?,
+                Some(cipher) => SearchIndex::open_encrypted(&self.index_dir(brain), cipher.index_key())?,
+            })
+        })
     }
 
     pub(crate) fn forget(&self, brain_id: &str) {
         self.vaults.lock().unwrap_or_else(|p| p.into_inner()).remove(brain_id);
-        self.indexes.lock().unwrap_or_else(|p| p.into_inner()).remove(brain_id);
+        self.indexes.forget(brain_id);
         self.links.forget(brain_id);
     }
 
@@ -236,11 +238,55 @@ impl Service {
         p.is_admin() && !self.admins_scoped.load(Ordering::Relaxed) && !self.registration_open()
     }
 
+    /// Ids of the users who may see something of a brain: those holding a
+    /// grant on it and, where the role opens every brain, the
+    /// administrators. Never smaller than the set of users for whom
+    /// [`Service::access`] finds a right; it may be larger (a grant that
+    /// denies, an encrypted brain an administrator cannot open), so it
+    /// says who is worth asking, not who may read.
+    pub fn brain_audience(&self, brain_id: &str) -> Result<Vec<String>> {
+        let mut users = self.store.brain_user_ids(brain_id)?;
+        self.add_all_seeing_admins(&mut users)?;
+        Ok(users)
+    }
+
+    /// Ids of the users whose list of brains or of members may change with
+    /// the account of `user_id`: the user, everyone sharing a brain with
+    /// them, and the administrators.
+    pub fn people_around(&self, user_id: &str) -> Result<Vec<String>> {
+        let mut users = self.store.users_sharing_a_brain_with(user_id)?;
+        users.push(user_id.to_string());
+        users.extend(self.store.admin_user_ids()?);
+        users.sort();
+        users.dedup();
+        Ok(users)
+    }
+
+    fn add_all_seeing_admins(&self, users: &mut Vec<String>) -> Result<()> {
+        if !self.admins_scoped.load(Ordering::Relaxed) && !self.registration_open() {
+            users.extend(self.store.admin_user_ids()?);
+        }
+        users.sort();
+        users.dedup();
+        Ok(())
+    }
+
+    /// The event telling the people who may see `brain_id` that their list
+    /// of brains changed. Call it while the brain and its grants exist.
+    pub(crate) fn brains_changed_around(&self, brain_id: &str) -> Event {
+        match self.brain_audience(brain_id) {
+            Ok(users) => Event::brains_changed_for(users),
+            // Too many people told is harmless; someone not told is not.
+            Err(_) => Event::brains_changed(),
+        }
+    }
+
     /// Makes the administrator role give no right on brains, whatever the
     /// `registration` setting. The desktop app sets it: its local account
     /// holds exactly the levels the server computed, folder by folder.
     pub fn scope_admins(&self) {
         self.admins_scoped.store(true, Ordering::Relaxed);
+        self.store.rights_changed();
     }
 
     /// The rights of `p` on `brain`.

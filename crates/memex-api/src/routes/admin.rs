@@ -137,7 +137,7 @@ async fn patch_settings(
         .await?;
     if registration_sent {
         // What administrators see may just have changed: lists are read again.
-        state.svc.emit(memex_service::Event::BrainsChanged);
+        state.svc.emit(memex_service::Event::brains_changed());
     }
     Ok(Json(settings_json(&state, &headers)))
 }

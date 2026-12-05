@@ -8,6 +8,7 @@ pub mod admin;
 pub mod error;
 pub mod extract;
 pub mod hooks;
+mod hub;
 pub mod notifier;
 mod routes;
 pub mod state;
