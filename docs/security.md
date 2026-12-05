@@ -24,7 +24,10 @@ repository rather than a public issue.
   current password; a session alone, or an AI client acting for them, is
   not enough. Everything that gives access goes with it (sessions, AI
   connections and tokens, grants, devices, pending invitations they
-  created), and the brains they created are moved to the trash. Notes
+  created), and the brains they created are moved to the trash, which
+  is emptied after `trash_retention_days` when the operator set one
+  ([hosting](hosting.md); by default it is kept, and backups made before
+  the deletion still hold the data until they expire). Notes
   they wrote in other brains stay and the history keeps their name. The
   last active administrator cannot delete their account. The deletion is
   written to the audit log.

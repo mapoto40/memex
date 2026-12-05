@@ -54,6 +54,7 @@ pub enum Key {
     MaxAccounts,
     MaxBrainsPerMember,
     MaxStorageMbPerMember,
+    TrashRetentionDays,
     TermsUrl,
     PrivacyUrl,
 }
@@ -77,7 +78,7 @@ pub enum Input {
 const BOOLEANS: &[&str] = &["true", "false"];
 
 impl Key {
-    pub const ALL: [Key; 12] = [
+    pub const ALL: [Key; 13] = [
         Key::PublicUrl,
         Key::UpdateMode,
         Key::InstanceName,
@@ -86,6 +87,7 @@ impl Key {
         Key::MaxAccounts,
         Key::MaxBrainsPerMember,
         Key::MaxStorageMbPerMember,
+        Key::TrashRetentionDays,
         Key::TermsUrl,
         Key::PrivacyUrl,
         Key::TrustedProxy,
@@ -105,6 +107,7 @@ impl Key {
             Key::MaxAccounts => "max_accounts",
             Key::MaxBrainsPerMember => "max_brains_per_member",
             Key::MaxStorageMbPerMember => "max_storage_mb_per_member",
+            Key::TrashRetentionDays => "trash_retention_days",
             Key::TermsUrl => "terms_url",
             Key::PrivacyUrl => "privacy_url",
         }
@@ -127,6 +130,7 @@ impl Key {
             Key::MaxAccounts => "cli-config-max-accounts",
             Key::MaxBrainsPerMember => "cli-config-max-brains",
             Key::MaxStorageMbPerMember => "cli-config-max-storage",
+            Key::TrashRetentionDays => "cli-config-trash-retention",
             Key::TermsUrl => "cli-config-terms-url",
             Key::PrivacyUrl => "cli-config-privacy-url",
         }
@@ -145,6 +149,7 @@ impl Key {
             Key::MaxAccounts => "cli-config-max-accounts-help",
             Key::MaxBrainsPerMember => "cli-config-max-brains-help",
             Key::MaxStorageMbPerMember => "cli-config-max-storage-help",
+            Key::TrashRetentionDays => "cli-config-trash-retention-help",
             Key::TermsUrl => "cli-config-terms-url-help",
             Key::PrivacyUrl => "cli-config-privacy-url-help",
         }
@@ -223,10 +228,12 @@ pub fn normalize(key: Key, raw: &str, ui: Ui) -> Result<String, String> {
                 Err(ui.ta("cli-config-error-choice", &[("choices", &modes.join(", "))]))
             }
         }
-        Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember => {
+        Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember | Key::TrashRetentionDays => {
+            let max =
+                if key == Key::TrashRetentionDays { admin::TRASH_RETENTION_MAX } else { admin::LIMIT_MAX };
             let number = if raw.is_empty() { Some(0) } else { raw.parse::<i64>().ok() };
             number
-                .filter(|n| (0..=admin::LIMIT_MAX).contains(n))
+                .filter(|n| (0..=max).contains(n))
                 .map(|n| n.to_string())
                 .ok_or_else(|| ui.t("cli-config-error-number"))
         }
@@ -253,7 +260,7 @@ pub fn read(key: Key, config: &Config, store: Option<&Store>) -> String {
             let open = setting("registration").as_deref() == Some("open");
             if open { "open" } else { "closed" }.to_string()
         }
-        Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember => {
+        Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember | Key::TrashRetentionDays => {
             setting(key.name()).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0).max(0).to_string()
         }
         Key::TermsUrl | Key::PrivacyUrl => setting(key.name()).unwrap_or_default(),
@@ -369,6 +376,9 @@ pub fn set(ctx: &Context, key: Key, raw: &str) -> Result<String> {
                     Key::InstanceName => admin::set_instance_name(&store, &value)?,
                     Key::AllowMemberBrains => admin::set_allow_member_brains(&store, value == "true")?,
                     Key::Registration => admin::set_registration(&store, &value)?,
+                    Key::TrashRetentionDays => {
+                        admin::set_trash_retention(&store, value.parse().unwrap_or(0))?
+                    }
                     _ => {
                         if let Some(name) = key.limit() {
                             admin::set_limit(&store, name, value.parse().unwrap_or(0))?;
@@ -681,6 +691,12 @@ mod tests {
         assert_eq!(set(&ctx, Key::MaxBrainsPerMember, "3").unwrap(), "3");
         assert_eq!(set(&ctx, Key::MaxStorageMbPerMember, "500").unwrap(), "500");
         assert_eq!(set(&ctx, Key::MaxAccounts, "200").unwrap(), "200");
+        // The trash is kept for ever unless a retention is set.
+        assert_eq!(read(Key::TrashRetentionDays, &config, None), "0");
+        assert_eq!(Key::from_name("trash_retention_days"), Some(Key::TrashRetentionDays));
+        assert!(normalize(Key::TrashRetentionDays, "-1", UI).is_err());
+        assert!(normalize(Key::TrashRetentionDays, "40000", UI).is_err());
+        assert_eq!(set(&ctx, Key::TrashRetentionDays, "90").unwrap(), "90");
         assert_eq!(
             set(&ctx, Key::TermsUrl, "https://example.com/terms").unwrap(),
             "https://example.com/terms"
@@ -690,6 +706,7 @@ mod tests {
         let store = ctx.store(&config).unwrap();
         assert_eq!(store.get_setting("max_brains_per_member").unwrap().as_deref(), Some("3"));
         assert_eq!(store.get_setting("max_storage_mb_per_member").unwrap().as_deref(), Some("500"));
+        assert_eq!(store.get_setting("trash_retention_days").unwrap().as_deref(), Some("90"));
     }
 
     #[test]

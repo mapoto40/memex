@@ -1,9 +1,26 @@
 use crate::{require_first_party, Event, Service};
 use memex_core::{new_id, now, slugify, Brain, Error, Grant, Level, Principal, Restriction, Result, Role};
+use memex_store::AuditEntry;
 use serde::Serialize;
 
 /// Detail of the audit entry of a brain that left with its creator's account.
 pub const WITH_ACCOUNT: &str = "account deleted";
+
+/// Instance setting: how many days a deleted brain stays in `trash/`
+/// before it is destroyed. 0 keeps it for ever.
+pub const TRASH_RETENTION_DAYS: &str = "trash_retention_days";
+
+/// When a folder of `trash/` was put there: the time in its name
+/// (`<slug>-<seconds>`), or the folder's own date for anything else.
+fn trashed_at(entry: &std::fs::DirEntry) -> Option<i64> {
+    let name = entry.file_name();
+    let stamp = name.to_str().and_then(|n| n.rsplit_once('-')).and_then(|(_, s)| s.parse::<i64>().ok());
+    stamp.filter(|s| *s > 0).or_else(|| {
+        let modified = entry.metadata().ok()?.modified().ok()?;
+        let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(since.as_secs()).ok()
+    })
+}
 
 /// A brain as seen by one principal.
 #[derive(Debug, Clone, Serialize)]
@@ -173,6 +190,46 @@ impl Service {
         }
         let _ = std::fs::remove_dir_all(self.index_dir(brain));
         self.store.delete_brain(&brain.id)
+    }
+
+    /// Destroys what has been in `trash/` for longer than the retention set
+    /// by [`TRASH_RETENTION_DAYS`], as of `now`: the files of each deleted
+    /// brain and its history. Its index and database rows went when it was
+    /// deleted. Returns the number of brains destroyed; does nothing while
+    /// the retention is 0.
+    pub fn purge_trash(&self, now: i64) -> Result<usize> {
+        let days = self.setting_int(TRASH_RETENTION_DAYS);
+        if days == 0 {
+            return Ok(0);
+        }
+        let limit = now.saturating_sub(days.saturating_mul(86_400));
+        let Ok(entries) = std::fs::read_dir(self.data_dir().join("trash")) else { return Ok(0) };
+        let mut purged = 0;
+        for entry in entries.flatten() {
+            if !trashed_at(&entry).is_some_and(|at| at <= limit) {
+                continue;
+            }
+            let path = entry.path();
+            let removed = if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            match removed {
+                Ok(()) => purged += 1,
+                Err(e) => tracing::warn!("cannot empty the trash: {e}"),
+            }
+        }
+        if purged > 0 {
+            // Names of brains can say what they held: only the count is kept.
+            let _ = self.store.audit(&AuditEntry {
+                actor: "memex".into(),
+                action: "trash.purged".into(),
+                detail: format!("{purged} brain(s), retention {days} day(s)"),
+                ..Default::default()
+            });
+        }
+        Ok(purged)
     }
 
     /// Moves every brain the caller created to the trash: the step that

@@ -836,6 +836,59 @@ fn slugs_reveal_nothing_between_strangers() {
     assert_eq!(e.svc.create_brain(&e.admin, "Plans").unwrap().slug, "plans");
 }
 
+/// The trash is emptied only when a retention is set, and only of what has
+/// been there longer; the history of the brain goes with its files.
+#[test]
+fn the_trash_is_emptied_after_the_retention() {
+    let e = env();
+    put(&e, &e.admin, "secret-project.md", "gone for good");
+    let other = e.svc.create_brain(&e.admin, "Other").unwrap();
+    e.svc.write(&e.admin, &other.id, "kept.md", b"kept".to_vec(), WriteMode::Overwrite).unwrap();
+    let deleted_at = memex_core::now();
+    e.svc.delete_brain(&e.admin, &e.brain.id).unwrap();
+    let trash = e.svc.data_dir().join("trash");
+    let trashed = || std::fs::read_dir(&trash).unwrap().count();
+    let day = 86_400;
+
+    // No retention: nothing is ever destroyed, however old.
+    assert_eq!(e.svc.purge_trash(deleted_at + 10_000 * day).unwrap(), 0);
+    assert_eq!(trashed(), 1);
+
+    e.svc.store.set_setting(crate::TRASH_RETENTION_DAYS, "90").unwrap();
+    assert_eq!(e.svc.purge_trash(deleted_at + 89 * day).unwrap(), 0);
+    assert_eq!(trashed(), 1);
+    // A folder that does not carry its date is aged by the file system's.
+    std::fs::create_dir_all(trash.join("unnamed")).unwrap();
+    let later = std::time::UNIX_EPOCH + std::time::Duration::from_secs((deleted_at + 100 * day) as u64);
+    std::fs::File::open(trash.join("unnamed")).unwrap().set_modified(later).unwrap();
+    assert_eq!(e.svc.purge_trash(deleted_at + 90 * day + 5).unwrap(), 1);
+    assert_eq!(trashed(), 1);
+    assert!(trash.join("unnamed").exists());
+    assert_eq!(e.svc.purge_trash(deleted_at + 200 * day).unwrap(), 1);
+    assert_eq!(trashed(), 0);
+
+    // Files, history, index and rows of the deleted brain are gone; the
+    // brain that was not deleted is untouched.
+    assert!(!e.svc.history_dir(&e.brain).exists());
+    assert!(!e.svc.index_dir(&e.brain).exists());
+    assert!(e.svc.store.get_brain(&e.brain.id).unwrap().is_none());
+    assert!(e.svc.store.list_files(&e.brain.id).unwrap().is_empty());
+    assert_eq!(e.svc.read(&e.admin, &other.id, "kept.md").unwrap().bytes, b"kept");
+
+    // The audit log says that it happened, not what was destroyed.
+    let audit = e.svc.store.list_audit(None, 50).unwrap();
+    let purges: Vec<_> = audit.iter().filter(|a| a.action == "trash.purged").collect();
+    assert_eq!(purges.len(), 2);
+    for entry in purges {
+        assert_eq!(entry.target, "");
+        assert!(entry.detail.starts_with("1 brain(s)"), "{}", entry.detail);
+        assert!(!entry.detail.contains(&e.brain.slug));
+    }
+    // Nothing left: no further trace.
+    assert_eq!(e.svc.purge_trash(deleted_at + 300 * day).unwrap(), 0);
+    assert_eq!(e.svc.store.list_audit(None, 50).unwrap().len(), audit.len());
+}
+
 /// Deleting an account takes the brains it created to the trash, where an
 /// administrator can still find them, and leaves the others alone.
 #[test]

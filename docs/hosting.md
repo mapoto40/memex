@@ -218,12 +218,45 @@ On their account page, a person can:
 An account deleted by an administrator while sign-ups are open leaves the
 same way: its brains go to the trash.
 
-The trash is `trash/` in the data directory. It is never emptied by Memex:
-do it on a schedule that matches what you promise your users, for example
+The trash is `trash/` in the data directory: one folder per deleted brain
+(`<address>-<time of deletion>`) holding its files and its version history.
+The search index, the vectors of semantic search and the database rows of
+the brain (rights, shares, file index) are destroyed when the brain is
+deleted; they never reach the trash.
+
+By default the trash is **kept for ever**. Set a retention to have Memex
+empty it:
 
 ```sh
-find /var/lib/memex/trash -mindepth 1 -maxdepth 1 -mtime +30 -exec rm -rf {} +
+sudo memex config set trash_retention_days 90   # a public instance promising three months
 ```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `trash_retention_days` | `0` | Days a deleted brain stays in the trash before it is destroyed. `0`: never. |
+
+The running server checks once an hour (and a few seconds after it
+starts). A brain that has been in the trash longer than the retention is
+removed from the disk, files and history together; the audit log records
+`trash.purged` with the number of brains destroyed and the retention, not
+their names. The setting applies at the next check, to what is already in
+the trash too, and cannot be undone: what a purge destroyed can only come
+back from a backup made before it.
+
+What the retention does **not** cover:
+
+- **A file deleted inside a brain that still exists.** There is no trash
+  for single files: the file leaves the brain, the search index and the
+  vectors at once, but every version it had stays in the brain's history
+  (a git repository on the server), where people who can read that folder
+  can still open and restore it. It is destroyed when the brain itself is
+  deleted and purged, not before. Do not promise your users that a deleted
+  note is erased after the retention; promise it for deleted brains and
+  deleted accounts.
+- **Backups.** A backup made before the purge still contains the brain
+  (see *Backups*).
+- **Copies on devices.** The apps keep the brains of an account as files
+  on the devices that synced them.
 
 ## What the operator can read
 
@@ -243,11 +276,16 @@ model.
 
 ## Backups
 
-`memex backup` ([backups](backup.md)) covers everything, the trash
-included. With other people's data:
+`memex backup` ([backups](backup.md)) covers the database, the brains and
+their history. The trash is not copied into a backup. With other people's
+data:
 
-- a deleted account or brain stays in earlier backups until they expire:
-  set a retention and say what it is;
+- a backup made **before** a brain or an account was deleted contains it,
+  as a live brain, until that backup expires; `trash_retention_days` does
+  not reach into backup files. Set a retention for backups too and say
+  what it is: what you can promise is the longer of the two delays;
+- restoring such a backup brings the deleted brain and account back to
+  life. Delete them again after a restore;
 - backups contain every note in clear text: encrypt them and restrict who
   can read them.
 

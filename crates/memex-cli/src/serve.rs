@@ -211,8 +211,9 @@ fn announce_setup(svc: &Service, public_url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Hourly cleanup of expired sessions, codes and tokens, and of accounts
-/// whose address was never confirmed.
+/// Hourly cleanup of expired sessions, codes and tokens, of accounts whose
+/// address was never confirmed, and of the trash once it is older than the
+/// retention the instance sets.
 fn spawn_housekeeping(svc: Arc<Service>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -225,6 +226,11 @@ fn spawn_housekeeping(svc: Arc<Service>) {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("removed {n} account(s) whose address was never confirmed"),
                     Err(e) => tracing::warn!("cannot remove unconfirmed accounts: {e}"),
+                }
+                match svc.purge_trash(memex_core::now()) {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("destroyed {n} deleted brain(s) older than the trash retention"),
+                    Err(e) => tracing::warn!("cannot empty the trash: {e}"),
                 }
             })
             .await;

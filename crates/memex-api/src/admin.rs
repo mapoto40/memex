@@ -91,6 +91,21 @@ pub fn set_limit(store: &Store, key: &str, value: i64) -> Result<()> {
     store.set_setting(key, &value.to_string())
 }
 
+/// Longest retention of the trash that can be set, in days.
+pub const TRASH_RETENTION_MAX: i64 = 36_500;
+
+/// Stores after how many days a deleted brain is destroyed; 0 keeps the
+/// trash for ever.
+pub fn set_trash_retention(store: &Store, days: i64) -> Result<()> {
+    if !(0..=TRASH_RETENTION_MAX).contains(&days) {
+        return Err(Error::invalid(
+            "error-invalid",
+            format!("trash_retention_days must be between 0 and {TRASH_RETENTION_MAX}"),
+        ));
+    }
+    store.set_setting(memex_service::TRASH_RETENTION_DAYS, &days.to_string())
+}
+
 /// Stores one of [`LINK_SETTINGS`]: an `http(s)` address, or nothing.
 pub fn set_link(store: &Store, key: &str, url: &str) -> Result<()> {
     if !LINK_SETTINGS.contains(&key) {

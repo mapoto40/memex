@@ -154,6 +154,7 @@ sudo memex config set update_mode notify
 | `max_accounts` | database | Largest number of accounts; `0` for no limit. |
 | `max_brains_per_member` | database | Brains a member may own; `0` for no limit. |
 | `max_storage_mb_per_member` | database | Storage of the brains a member created, in MiB; `0` for no limit. |
+| `trash_retention_days` | database | Days a deleted brain stays in `trash/` before it is destroyed; `0` (default) keeps it for ever. See [hosting](hosting.md). |
 | `terms_url`, `privacy_url` | database | Links shown on the sign-up page, with a box to tick. |
 
 The last five are for instances opened to people you do not know:

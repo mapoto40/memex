@@ -16,7 +16,7 @@ mod quota;
 pub mod retrieve;
 pub mod semantic;
 
-pub use brains::{BrainInfo, WITH_ACCOUNT};
+pub use brains::{BrainInfo, TRASH_RETENTION_DAYS, WITH_ACCOUNT};
 pub use events::Event;
 pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
 pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};

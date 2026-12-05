@@ -27,6 +27,14 @@ taken first, then the files are copied; a note written during those seconds
 may be in the files but not in the database snapshot, and is then picked up
 as an "external change" when the backup is restored. Nothing is lost.
 
+The trash (`trash/`, the brains that were deleted) is not included. A
+brain deleted after a backup was made is still in that backup, as a live
+brain with its history: emptying the trash, by hand or through
+`trash_retention_days` ([hosting](hosting.md)), does not remove it from
+backups already made. Data that must be gone for good is gone when the
+last backup holding it has expired; restoring an older backup brings it
+back.
+
 Copy backups to another machine: a backup that stays on the same disk does
 not protect against losing that disk. A nightly job can be as simple as:
 
