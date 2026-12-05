@@ -10,9 +10,11 @@
 //!    programs and browsers on the machine can reach the port but not pass
 //!    this;
 //! 3. the origin check for anything that changes state or opens a stream;
-//! 4. routing: `desktop` endpoints here, account and administration
-//!    requests to the remote server, everything else to the local instance
-//!    as the single local user. In Local mode there is no remote server:
+//! 4. routing: `desktop` endpoints here; everything else belongs to one
+//!    space, the one the request names (`X-Memex-Space`) or else the one
+//!    the window shows. Account and administration requests go to the
+//!    server of that space, with its token; the rest to its local
+//!    instance, as its single local user. The Local space has no server:
 //!    brains and the profile are handled here, and what only a server can
 //!    do is refused.
 //!
@@ -21,6 +23,7 @@
 //! window decides about them goes through `desktop/ai`.
 
 use crate::remote::Failure;
+use crate::space::Space;
 use crate::{ConnectRequest, Core, SyncStatus};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -46,6 +49,10 @@ use tower::ServiceExt;
 
 /// Cookie carrying the per-launch secret.
 const SECRET_COOKIE: &str = "memex_desktop";
+/// Names the space a request is for. The page sends it with everything it
+/// asks, so that a request made before the window changed space still
+/// reaches the space it was written for.
+const SPACE_HEADER: &str = "x-memex-space";
 /// Largest body relayed to the remote server (JSON forms and settings).
 const RELAY_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -220,20 +227,36 @@ async fn route(core: Arc<Core>, req: Request) -> Response {
         if protocol {
             return refused(StatusCode::NOT_FOUND, "error-not-found", "endpoint not found");
         }
-        return local(core, req, None).await;
+        return local(core.clone(), core.current(), req, None).await;
     };
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    match target(req.method(), &segments, core.is_local()) {
-        Target::Desktop if segments.get(1) == Some(&"ai") => {
-            crate::ai::private(core, req, &segments[2..]).await.unwrap_or_else(IntoResponse::into_response)
+    if segments.first() == Some(&"desktop") {
+        if segments.get(1) == Some(&"ai") {
+            return crate::ai::private(core, req, &segments[2..])
+                .await
+                .unwrap_or_else(IntoResponse::into_response);
         }
-        Target::Desktop => desktop(core, req, segments.get(1).copied().unwrap_or_default()).await,
-        Target::Events => events(core, req).await,
-        Target::Remote => relay(core, req, &segments).await,
-        Target::LocalProfile => local_profile(core, req).await,
+        return desktop(core, req, &segments[1..]).await;
+    }
+    let space = match req.headers().get(SPACE_HEADER).and_then(|v| v.to_str().ok()) {
+        // A space that left since the page was loaded: nothing may land
+        // in another one instead.
+        Some(id) => match core.space(id) {
+            Some(space) => Some(space),
+            None => return refused(StatusCode::CONFLICT, "error-space-gone", "this space no longer exists"),
+        },
+        None => core.current(),
+    };
+    let local_mode = space.as_ref().is_some_and(|s| s.is_running_local());
+    match target(req.method(), &segments, local_mode) {
+        Target::Desktop => refused(StatusCode::NOT_FOUND, "error-not-found", "endpoint not found"),
+        Target::Events => events(core, space, req).await,
+        Target::Remote => relay(core, space, req, &segments).await,
+        Target::LocalProfile => local_profile(core, space, req).await,
         Target::LocalDelete => {
             let brain = segments.get(1).copied().unwrap_or_default();
-            match core.delete_local_brain(brain).await {
+            let Some(space) = space else { return no_space() };
+            match core.delete_local_brain(&space, brain).await {
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
                 Err(e) => e.into_response(),
             }
@@ -241,7 +264,7 @@ async fn route(core: Arc<Core>, req: Request) -> Response {
         Target::NeedsServer => refused(
             StatusCode::CONFLICT,
             "error-local-mode",
-            "this needs a server: in Local mode the notes exist on this device only",
+            "this needs a server: in the Local space the notes exist on this device only",
         ),
         Target::Absent => refused(StatusCode::NOT_FOUND, "error-not-found", "endpoint not found"),
         Target::Local => {
@@ -249,23 +272,40 @@ async fn route(core: Arc<Core>, req: Request) -> Response {
                 ["brains", brain, _, ..] if !is_safe(req.method()) => Some(brain.to_string()),
                 _ => None,
             };
-            local(core, req, written).await
+            local(core, space, req, written).await
         }
     }
 }
 
-/// Hands a request to the local instance as the local user. `written` names
+fn no_space() -> Response {
+    refused(StatusCode::CONFLICT, "error-not-connected", "the app is not connected to a server")
+}
+
+/// Hands a request to the local instance of a space as its local user;
+/// without a space, to the instance that holds nothing. `written` names
 /// the brain (id or slug) the request changes, if any.
-async fn local(core: Arc<Core>, mut req: Request, written: Option<String>) -> Response {
+async fn local(
+    core: Arc<Core>,
+    space: Option<Arc<Space>>,
+    mut req: Request,
+    written: Option<String>,
+) -> Response {
     let _shared = core.layout.read().await;
-    let active = core.active();
     let headers = req.headers_mut();
     // Whatever the page sent, the caller is the local user and nobody else.
     for name in [AUTHORIZATION, COOKIE, ORIGIN] {
         headers.remove(name);
     }
     headers.remove("x-memex-client");
-    let session = core.session();
+    headers.remove(SPACE_HEADER);
+    let Some(space) = space else {
+        return match core.idle.clone().oneshot(req).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+    };
+    let active = space.active();
+    let session = space.session();
     if let Some(session) = &session {
         if let Ok(value) = HeaderValue::from_str(&format!("Bearer {APP_TOKEN_PREFIX}{session}")) {
             headers.insert(AUTHORIZATION, value);
@@ -273,7 +313,7 @@ async fn local(core: Arc<Core>, mut req: Request, written: Option<String>) -> Re
     }
     let brain = match written {
         Some(name) => {
-            let svc = core.svc.clone();
+            let svc = space.svc.clone();
             tokio::task::spawn_blocking(move || svc.store.get_brain(&name).ok().flatten())
                 .await
                 .ok()
@@ -283,17 +323,17 @@ async fn local(core: Arc<Core>, mut req: Request, written: Option<String>) -> Re
     };
     // A write and a sync pass never touch the same file at the same time.
     let guard = match &brain {
-        Some(brain) => Some(core.host.lock_of(&brain.id).lock_owned().await),
+        Some(brain) => Some(space.host.lock_of(&brain.id).lock_owned().await),
         None => None,
     };
-    let response = match core.inner.clone().oneshot(req).await {
+    let response = match space.inner.clone().oneshot(req).await {
         Ok(response) => response,
         Err(never) => match never {},
     };
     drop(guard);
     if session.is_some() && response.status() == StatusCode::UNAUTHORIZED {
         // The local session ran out; the page's next request goes through.
-        core.renew_local_session().await;
+        core.renew_local_session(&space).await;
     }
     if let (Some(brain), Some(active), true) = (&brain, &active, response.status().is_success()) {
         // Push the edit now rather than when the watcher notices it.
@@ -316,11 +356,13 @@ struct ProfileBody {
     locale: Option<String>,
 }
 
-/// `PATCH /me` in Local mode: the name and the language are all there is.
-async fn local_profile(core: Arc<Core>, req: Request) -> Response {
+/// `PATCH /me` in the Local space: the name and the language are all
+/// there is.
+async fn local_profile(core: Arc<Core>, space: Option<Arc<Space>>, req: Request) -> Response {
+    let Some(space) = space else { return no_space() };
     let changed = async {
         let body: ProfileBody = read_json(req).await?;
-        core.update_local_profile(body.name.as_deref(), body.locale.as_deref()).await
+        core.update_local_profile(&space, body.name.as_deref(), body.locale.as_deref()).await
     };
     match changed.await {
         Ok(user) => Json(json!({ "user": user })).into_response(),
@@ -330,14 +372,17 @@ async fn local_profile(core: Arc<Core>, req: Request) -> Response {
 
 #[derive(Deserialize)]
 struct DisconnectBody {
-    /// Also delete the local replicas. Never assumed.
+    /// The space to sign out; the current one when absent.
+    space: Option<String>,
+    /// Also take the space off this device. Never assumed.
     #[serde(default)]
     remove_local_data: bool,
 }
 
 #[derive(Deserialize)]
 struct OpenFolderBody {
-    /// Id or slug of a brain; the folder of all replicas when absent.
+    /// Id or slug of a brain of the current space; the folder of the
+    /// space when absent.
     brain: Option<String>,
 }
 
@@ -346,42 +391,64 @@ struct SettingsBody {
     local_folder: Option<String>,
 }
 
-async fn desktop(core: Arc<Core>, req: Request, action: &str) -> Response {
+#[derive(Deserialize)]
+struct SpaceBody {
+    space: String,
+}
+
+async fn desktop(core: Arc<Core>, req: Request, rest: &[&str]) -> Response {
     let result: Result<Response, Failure> = async {
-        match (req.method().clone(), action) {
-            (Method::GET, "state") => Ok(Json(core.compute_state()).into_response()),
-            (Method::POST, "connect") => {
+        match (req.method().clone(), rest) {
+            (Method::GET, ["state"]) => Ok(Json(core.compute_state()).into_response()),
+            (Method::POST, ["connect"]) => {
                 let body: ConnectRequest = read_json(req).await?;
                 Ok(Json(core.connect(body).await?).into_response())
             }
-            (Method::POST, "disconnect") => {
+            (Method::POST, ["disconnect"]) => {
                 let body: DisconnectBody = read_json(req).await?;
-                Ok(Json(core.disconnect(body.remove_local_data).await?).into_response())
+                let state = core.disconnect(body.space.as_deref(), body.remove_local_data).await?;
+                Ok(Json(state).into_response())
             }
-            (Method::POST, "sync") => {
-                if let Some(active) = core.active() {
-                    // A long first sync keeps going; the answer does not wait for it.
-                    let _ = tokio::time::timeout(Duration::from_secs(60), active.manager.sync_now()).await;
-                }
+            (Method::POST, ["spaces", "current"]) => {
+                let body: SpaceBody = read_json(req).await?;
+                Ok(Json(core.set_current(&body.space).await?).into_response())
+            }
+            (Method::POST, ["spaces", "remove"]) => {
+                let body: SpaceBody = read_json(req).await?;
+                Ok(Json(core.remove_space(&body.space).await?).into_response())
+            }
+            (Method::POST, ["moves"]) => {
+                let body: crate::transfer::MoveRequest = read_json(req).await?;
+                Ok(Json(core.start_transfer(body).await?).into_response())
+            }
+            (Method::POST, ["moves", id, "dismiss"]) => {
+                Ok(Json(core.dismiss_transfer(id).await?).into_response())
+            }
+            (Method::POST, ["sync"]) => {
+                // A long first sync keeps going; the answer does not wait for it.
+                let _ = tokio::time::timeout(Duration::from_secs(60), core.sync_all()).await;
                 Ok(Json(core.compute_state()).into_response())
             }
-            (Method::POST, "open-folder") => {
+            (Method::POST, ["open-folder"]) => {
                 let body: OpenFolderBody = read_json(req).await?;
-                let folder = match body.brain {
-                    None => core.svc.brains_dir(),
-                    Some(name) => {
-                        let svc = core.svc.clone();
+                let space = core.current();
+                let folder = match (body.brain, space) {
+                    (Some(name), Some(space)) => {
+                        let svc = space.svc.clone();
                         let brain = tokio::task::spawn_blocking(move || svc.store.get_brain(&name))
                             .await
                             .map_err(Failure::internal)??
                             .ok_or_else(|| Failure::from(memex_core::Error::not_found("brain")))?;
-                        core.svc.brains_dir().join(&brain.slug)
+                        space.svc.brains_dir().join(&brain.slug)
                     }
+                    (Some(_), None) => return Err(Failure::from(memex_core::Error::not_found("brain"))),
+                    (None, Some(space)) => space.svc.brains_dir(),
+                    (None, None) => core.notes_dir(),
                 };
                 // Revealing the folder is the shell's job: it has the window.
                 Ok(Json(json!({ "path": folder.display().to_string() })).into_response())
             }
-            (Method::POST, "settings") => {
+            (Method::POST, ["settings"]) => {
                 let body: SettingsBody = read_json(req).await?;
                 match body.local_folder {
                     Some(folder) => Ok(Json(core.move_local_folder(&folder).await?).into_response()),
@@ -395,10 +462,11 @@ async fn desktop(core: Arc<Core>, req: Request, action: &str) -> Response {
     result.unwrap_or_else(IntoResponse::into_response)
 }
 
-/// Relays a request to the remote server with the user's app token.
-async fn relay(core: Arc<Core>, req: Request, segments: &[&str]) -> Response {
-    let Some(active) = core.active() else {
-        return refused(StatusCode::CONFLICT, "error-not-connected", "the app is not connected to a server");
+/// Relays a request to the server of a space, with the token of that
+/// space: the address and the token come from the same session.
+async fn relay(core: Arc<Core>, space: Option<Arc<Space>>, req: Request, segments: &[&str]) -> Response {
+    let Some((space, active)) = space.and_then(|s| s.active().map(|active| (s, active))) else {
+        return no_space();
     };
     let method = req.method().clone();
     let path_and_query = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
@@ -449,20 +517,20 @@ async fn relay(core: Arc<Core>, req: Request, segments: &[&str]) -> Response {
 
     if status.is_success() && !is_safe(&method) {
         if let Some(session) = renewed {
-            if let Err(e) = core.adopt_token(format!("{APP_TOKEN_PREFIX}{session}")).await {
+            if let Err(e) = core.adopt_token(&space, format!("{APP_TOKEN_PREFIX}{session}")).await {
                 tracing::error!("cannot store the renewed session: {e}");
             }
         }
         // What was just changed on the server (a new brain, a grant, the
         // profile) should be true locally when the page asks again.
         if method == Method::DELETE && segments == ["me"] {
-            // The account no longer exists: the app is signed out. The
+            // The account no longer exists: the space is signed out. The
             // replicas stay; removing them is a separate, explicit choice.
-            if let Err(e) = core.disconnect(false).await {
+            if let Err(e) = core.disconnect(Some(&space.id), false).await {
                 tracing::error!("cannot disconnect after the account was deleted: {}", e.message);
             }
         } else if matches!(segments.first(), Some(&"brains") | Some(&"me")) {
-            if let Some(active) = core.active() {
+            if let Some(active) = space.active() {
                 let _ = tokio::time::timeout(Duration::from_secs(10), active.manager.sync_now()).await;
             }
         }
@@ -470,28 +538,28 @@ async fn relay(core: Arc<Core>, req: Request, segments: &[&str]) -> Response {
     (status, headers, Body::from(bytes)).into_response()
 }
 
-async fn events(core: Arc<Core>, req: Request) -> Response {
+async fn events(core: Arc<Core>, space: Option<Arc<Space>>, req: Request) -> Response {
     let (mut parts, _) = req.into_parts();
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-        Ok(upgrade) => upgrade.on_upgrade(move |socket| stream(core, socket)),
+        Ok(upgrade) => upgrade.on_upgrade(move |socket| stream(core, space, socket)),
         Err(rejection) => rejection.into_response(),
     }
 }
 
-/// The local user, as the local instance sees it.
-fn local_principal(core: &Core) -> Option<Principal> {
-    core.session()?;
-    core.settings().user.map(|user| accounts::first_party(&user, Via::Web))
+/// The local user of a space, as its local instance sees it.
+fn local_principal(core: &Core, space: &Space) -> Option<Principal> {
+    space.session()?;
+    core.space_settings(&space.id)?.user.map(|user| accounts::first_party(&user, Via::Web))
 }
 
 /// The event as the interface may see it, if at all. Same rules as the
 /// server's event stream.
-fn visible(core: &Core, event: Event) -> Option<Event> {
-    let p = local_principal(core)?;
+fn visible(core: &Core, space: &Space, event: Event) -> Option<Event> {
+    let p = local_principal(core, space)?;
     match event {
         Event::Changed { brain_id, change } => {
-            let brain = core.svc.store.get_brain(&brain_id).ok().flatten()?;
-            let access = core.svc.access(&p, &brain).ok()?;
+            let brain = space.svc.store.get_brain(&brain_id).ok().flatten()?;
+            let access = space.svc.access(&p, &brain).ok()?;
             access
                 .can_read(&change.path)
                 .then(|| Event::Changed { brain_id, change: memex_service::redact_change(&access, change) })
@@ -499,7 +567,7 @@ fn visible(core: &Core, event: Event) -> Option<Event> {
         Event::ScopeChanged { ref brain_id, ref user_id } => {
             let concerned = match user_id {
                 Some(u) => *u == p.user_id,
-                None => core.svc.open_brain(&p, brain_id).is_ok(),
+                None => space.svc.open_brain(&p, brain_id).is_ok(),
             };
             concerned.then_some(event)
         }
@@ -513,63 +581,90 @@ fn ai_message(core: &Core) -> String {
     json!({ "type": "ai", "ai": core.ai_state() }).to_string()
 }
 
-fn sync_message(core: &Core) -> String {
-    json!({ "type": "sync_state", "sync": core.compute_state().sync }).to_string()
+/// The sync state of the space of a stream.
+fn sync_message(space: Option<&Arc<Space>>) -> String {
+    let sync = space.and_then(|s| s.active()).map(|a| a.manager.state()).unwrap_or_default();
+    json!({ "type": "sync_state", "sync": sync }).to_string()
 }
 
-/// The local event stream: what the local instance emits, plus the sync
-/// state whenever it changes.
-async fn stream(core: Arc<Core>, mut socket: WebSocket) {
-    let mut events = core.svc.subscribe();
+/// What the switcher shows, and the brains being copied between spaces.
+fn spaces_message(core: &Core) -> String {
+    let state = core.compute_state();
+    json!({ "type": "spaces", "space": state.space, "spaces": state.spaces, "moves": state.moves })
+        .to_string()
+}
+
+/// The event stream of a space: what its local instance emits, plus its
+/// sync state and the state of the spaces whenever they change.
+async fn stream(core: Arc<Core>, space: Option<Arc<Space>>, mut socket: WebSocket) {
+    // Without a space there is still the state to follow.
+    let (_keep, mut events) = match &space {
+        Some(space) => (None, space.svc.subscribe()),
+        None => {
+            let (sender, receiver) = tokio::sync::broadcast::channel::<Event>(1);
+            (Some(sender), receiver)
+        }
+    };
     let mut state = core.state.subscribe();
     let mut ai = core.ai.subscribe();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
-    let mut last = sync_message(&core);
+    let mut last = sync_message(space.as_ref());
+    let mut last_spaces = spaces_message(&core);
     if socket.send(Message::Text(last.clone().into())).await.is_err() {
         return;
     }
+    let mut queued: Option<String> = None;
     loop {
-        let payload = tokio::select! {
-            event = events.recv() => match event {
-                Ok(event) => {
-                    let c = core.clone();
-                    match tokio::task::spawn_blocking(move || visible(&c, event)).await {
-                        Ok(Some(event)) => serde_json::to_string(&event).unwrap_or_default(),
-                        _ => continue,
+        let payload = match queued.take() {
+            Some(message) => message,
+            None => tokio::select! {
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        let (c, s) = (core.clone(), space.clone());
+                        let shown = tokio::task::spawn_blocking(move || visible(&c, s.as_deref()?, event));
+                        match shown.await {
+                            Ok(Some(event)) => serde_json::to_string(&event).unwrap_or_default(),
+                            _ => continue,
+                        }
                     }
+                    // Too slow to keep up: tell the page to refetch everything.
+                    Err(RecvError::Lagged(_)) => r#"{"type":"resync"}"#.to_string(),
+                    Err(RecvError::Closed) => break,
+                },
+                changed = state.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let spaces = spaces_message(&core);
+                    if spaces != last_spaces {
+                        last_spaces = spaces.clone();
+                        queued = Some(spaces);
+                    }
+                    let message = sync_message(space.as_ref());
+                    if message == last {
+                        continue;
+                    }
+                    last = message.clone();
+                    message
                 }
-                // Too slow to keep up: tell the page to refetch everything.
-                Err(RecvError::Lagged(_)) => r#"{"type":"resync"}"#.to_string(),
-                Err(RecvError::Closed) => break,
-            },
-            changed = state.changed() => {
-                if changed.is_err() {
-                    break;
+                // A request of an AI client waits, was answered, or AI access
+                // changed.
+                changed = ai.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    ai_message(&core)
                 }
-                let message = sync_message(&core);
-                if message == last {
+                _ = ping.tick() => {
+                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
                     continue;
                 }
-                last = message.clone();
-                message
-            }
-            // A request of an AI client waits, was answered, or AI access
-            // changed.
-            changed = ai.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                ai_message(&core)
-            }
-            _ = ping.tick() => {
-                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    break;
-                }
-                continue;
-            }
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                Some(Ok(_)) => continue,
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => continue,
+                },
             },
         };
         if socket.send(Message::Text(payload.into())).await.is_err() {

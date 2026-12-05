@@ -1,5 +1,5 @@
-//! Local mode: no server and no account, and what happens to the brains
-//! of this device when the user connects to a server later.
+//! The Local space: no server and no account, and how its brains go to a
+//! server space when the user asks.
 
 use crate::common::*;
 use reqwest::{Method, StatusCode};
@@ -197,8 +197,14 @@ async fn local_mode_follows_edits_made_outside_the_app() {
     let (status, state) = device.post("/desktop/settings", json!({"local_folder": moved})).await;
     assert_eq!(status, StatusCode::OK, "{state}");
     assert_eq!(state["mode"], "local");
-    assert_eq!(std::fs::read_to_string(moved.join("notes/kept.md")).unwrap(), "kept, then edited outside");
-    std::fs::write(moved.join("notes/after-move.md"), "after the move").unwrap();
+    // The space moves whole, under the name of its folder.
+    assert_eq!(state["notes_folder"], moved.display().to_string());
+    assert_eq!(state["local_folder"], moved.join("Local").display().to_string());
+    assert_eq!(
+        std::fs::read_to_string(moved.join("Local/notes/kept.md")).unwrap(),
+        "kept, then edited outside"
+    );
+    std::fs::write(moved.join("Local/notes/after-move.md"), "after the move").unwrap();
     eventually("the moved folder is watched", || async {
         device.api_get("notes", "after-move.md").await.is_some()
     })
@@ -206,40 +212,52 @@ async fn local_mode_follows_edits_made_outside_the_app() {
     device.stop().await;
 }
 
-/// Replicas left by an account are not this device's own notes: starting
-/// Local keeps them aside, as connecting another account would.
+/// Local is a space of its own: it can be added while an account is
+/// connected, and neither takes anything from the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn starting_local_after_an_account_keeps_its_replicas_aside() {
+async fn local_is_added_next_to_an_account_without_touching_its_replicas() {
     let remote = Remote::start().await;
     let brain = remote.brain("Agency").await;
     remote.put(&brain, "note.md", "from the server").await;
     let mut device = Device::connected(&remote.url, ADMIN).await;
     converged(&remote, &brain, "agency", &[&device]).await;
-    // Connected: Local is not a switch to flip under a running sync.
-    let (status, body) = device.post("/desktop/connect", json!({"mode": "local"})).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "error-already-connected");
+    let account = device.state().await["spaces"][0].clone();
+    let replica = device.space_folder(&account);
 
-    assert_eq!(device.post("/desktop/disconnect", json!({})).await.0, StatusCode::OK);
     let (status, state) = device.post("/desktop/connect", json!({"mode": "local"})).await;
     assert_eq!(status, StatusCode::OK, "{state}");
-    assert_eq!(state["user"]["name"], "Local");
+    assert_eq!((&state["mode"], &state["user"]["name"]), (&json!("local"), &json!("Local")));
+    assert_eq!(state["spaces"].as_array().unwrap().len(), 2, "{state}");
+    // Local starts with no brain and never takes over the copy of
+    // somebody else's.
     let (_, brains) = device.get("/brains").await;
     assert_eq!(brains["brains"], json!([]));
-    let kept = quarantined(&device);
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    let aside = device.folder().join(".memex-orphaned").join(&kept[0]).join("note.md");
-    assert_eq!(std::fs::read_to_string(aside).unwrap(), "from the server");
+    assert_ne!(device.folder(), replica);
+    // The replicas of the account are where they were, still its own.
+    assert_eq!(std::fs::read_to_string(replica.join("agency/note.md")).unwrap(), "from the server");
+    assert!(quarantined(&device).is_empty());
+    assert!(!replica.join(".memex-orphaned").exists());
+    assert_eq!(state["spaces"][0]["connected"], true);
+    // Asking for Local again shows the same space: there is one at most.
+    let (status, again) = device.post("/desktop/connect", json!({"mode": "local", "name": "Other"})).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["spaces"].as_array().unwrap().len(), 2);
+    assert_eq!(again["user"]["name"], "Local");
+
+    // The account keeps syncing while the window shows Local.
+    remote.put(&brain, "later.md", "while Local is shown").await;
+    eventually("the account still syncs", || async { replica.join("agency/later.md").exists() }).await;
     // The server lost nothing either.
     assert_eq!(remote.get(&brain, "note.md").await.as_deref(), Some("from the server"));
     device.stop().await;
 }
 
-/// Connecting from Local hands the brains of the device to the account:
-/// new brains it owns, with every file, and the folders stay in place
-/// under the name the server gave. Nothing goes to the quarantine.
+/// Connecting to a server from Local adds a space and moves nothing. A
+/// local brain goes to the server when asked: a new brain the account
+/// owns, with every file, checked on the server before the brain leaves
+/// the Local space, and then its folder is kept aside, not deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn connecting_from_local_hands_the_brains_to_the_account() {
+async fn a_local_brain_is_copied_or_moved_to_a_server_when_asked() {
     let remote = Remote::start().await;
     // The account already has a brain with the name of a local one.
     let taken = remote.brain("Notes").await;
@@ -249,69 +267,124 @@ async fn connecting_from_local_hands_the_brains_to_the_account() {
     new_brain(&device, "Notes").await;
     new_brain(&device, "Journal").await;
     assert_eq!(device.api_put("notes", "local.md", "written offline").await, StatusCode::OK);
+    assert_eq!(device.api_put("notes", "local.md", "written offline, twice").await, StatusCode::OK);
     assert_eq!(device.api_put("notes", "deep/er.md", "nested").await, StatusCode::OK);
     assert_eq!(device.api_put("journal", "day.md", "today").await, StatusCode::OK);
-    // Not yet seen by the app when the connection is made.
-    device.write("journal", "just-saved.md", "saved a moment ago");
+    device.write("notes", ".obsidian/workspace.json", "{}");
+    let local = device.space("Local").await;
+    let local_folder = device.space_folder(&local);
 
     let (status, state) = device.connect(&remote.url, ADMIN).await;
     assert_eq!(status, StatusCode::OK, "{state}");
     assert_eq!((&state["mode"], &state["connected"]), (&json!("self_hosted"), &json!(true)));
+    let server = state["spaces"][1].clone();
+    assert_eq!(state["space"], server["id"]);
+    converged(&remote, &taken, "notes", &[&device]).await;
+    // Nothing was handed over: the server has the brain it had, the
+    // local brains are where they were, and Local is still there.
+    assert_eq!(remote.svc.store.list_brains().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(local_folder.join("notes/local.md")).unwrap(),
+        "written offline, twice"
+    );
+    assert_eq!(state["spaces"][0]["mode"], "local");
+    assert!(device.read("notes", "local.md").is_none());
+
+    // Not yet seen by the app when the move is asked.
+    std::fs::write(local_folder.join("journal/just-saved.md"), "saved a moment ago").unwrap();
+    // Move one, copy the other.
+    let (status, body) = device
+        .post(
+            "/desktop/moves",
+            json!({"brain": "notes", "from": local["id"], "to": server["id"], "mode": "move"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = device
+        .post("/desktop/moves", json!({"brain": "journal", "from": local["id"], "to": server["id"]}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (notes, journal) = (moved(&device, "Notes").await, moved(&device, "Journal").await);
+    assert_eq!((&notes["stage"], &notes["error"]), (&json!("done"), &json!(null)), "{notes}");
+    assert_eq!((&journal["stage"], &journal["remove_source"]), (&json!("done"), &json!(false)), "{journal}");
 
     // On the server: the brain that was there, and one new brain per
-    // local brain, owned by the account.
-    let (_, listed) = {
-        let res = remote.admin.get(remote.api("/brains")).send().await.unwrap();
-        (res.status(), res.json::<Value>().await.unwrap())
-    };
+    // brain sent, owned by the account.
+    let listed: Value = remote.admin.get(remote.api("/brains")).send().await.unwrap().json().await.unwrap();
     let brains = listed["brains"].as_array().unwrap();
     assert_eq!(brains.len(), 3, "{listed}");
     let by_name = |name: &str, not: &str| {
         brains.iter().find(|b| b["name"] == name && b["id"] != not).cloned().unwrap_or(Value::Null)
     };
-    let (notes, journal) = (by_name("Notes", &taken), by_name("Journal", ""));
-    let (notes_id, notes_slug) = (notes["id"].as_str().unwrap(), notes["slug"].as_str().unwrap());
-    let (journal_id, journal_slug) = (journal["id"].as_str().unwrap(), journal["slug"].as_str().unwrap());
+    let (new_notes, new_journal) = (by_name("Notes", &taken), by_name("Journal", ""));
+    let (notes_id, notes_slug) = (new_notes["id"].as_str().unwrap(), new_notes["slug"].as_str().unwrap());
+    let (journal_id, journal_slug) =
+        (new_journal["id"].as_str().unwrap(), new_journal["slug"].as_str().unwrap());
     assert_ne!(notes_slug, "notes", "the name was taken on the server");
-
+    assert_eq!(notes["to_slug"], notes_slug);
     converged(&remote, notes_id, notes_slug, &[&device]).await;
     converged(&remote, journal_id, journal_slug, &[&device]).await;
-    converged(&remote, &taken, "notes", &[&device]).await;
-    assert_eq!(remote.get(notes_id, "local.md").await.as_deref(), Some("written offline"));
+    assert_eq!(remote.get(notes_id, "local.md").await.as_deref(), Some("written offline, twice"));
     assert_eq!(remote.get(notes_id, "deep/er.md").await.as_deref(), Some("nested"));
     assert_eq!(remote.get(journal_id, "day.md").await.as_deref(), Some("today"));
     assert_eq!(remote.get(journal_id, "just-saved.md").await.as_deref(), Some("saved a moment ago"));
+    // Each file reached the server once; the history made in Local did
+    // not come along, and what never syncs stayed behind.
+    assert_eq!(remote.log(notes_id).len(), 2, "{:?}", remote.log(notes_id));
+    assert_eq!(remote.get(notes_id, ".obsidian/workspace.json").await, None);
     // The two brains called Notes did not mix.
     assert_eq!(remote.get(&taken, "local.md").await, None);
     assert_eq!(device.read("notes", "server.md").as_deref(), Some("already on the server"));
-    assert_eq!(device.read(notes_slug, "local.md").as_deref(), Some("written offline"));
     assert!(device.read("notes", "local.md").is_none());
-    // Nothing was set aside, and no folder is left half-way.
-    assert!(quarantined(&device).is_empty(), "{:?}", quarantined(&device));
-    let leftovers: Vec<String> = std::fs::read_dir(device.folder())
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with('.'))
-        .collect();
-    assert!(leftovers.is_empty(), "{leftovers:?}");
 
-    // From here on it is an ordinary connected app, restart included.
+    // The moved brain left Local, its folder kept aside, whole; the
+    // copied one is in both spaces.
+    device.switch_to(&local).await;
+    let (_, brains) = device.get("/brains").await;
+    let slugs: Vec<&str> =
+        brains["brains"].as_array().unwrap().iter().filter_map(|b| b["slug"].as_str()).collect();
+    assert_eq!(slugs, ["journal"]);
+    assert!(!local_folder.join("notes").exists());
+    let kept = quarantined(&device);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let aside = local_folder.join(".memex-orphaned").join(&kept[0]);
+    assert_eq!(std::fs::read_to_string(aside.join("local.md")).unwrap(), "written offline, twice");
+    assert_eq!(std::fs::read_to_string(aside.join(".obsidian/workspace.json")).unwrap(), "{}");
+    assert_eq!(device.api_get("journal", "day.md").await.as_deref(), Some("today"));
+    // No folder is left half-way in either space.
+    for folder in [&local_folder, &device.space_folder(&server)] {
+        let leftovers: Vec<String> = crate::common::disk_tree(folder)
+            .into_keys()
+            .filter(|path| path.contains(".memex-tmp-") || path.contains(".memex-adopt-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    // A finished move is listed until it is dismissed, restart included.
     device.stop().await;
     device.boot().await;
-    assert_eq!(device.state().await["mode"], "self_hosted");
-    assert_eq!(device.api_get(notes_slug, "local.md").await.as_deref(), Some("written offline"));
+    let state = device.state().await;
+    assert_eq!(state["moves"].as_array().unwrap().len(), 2, "{state}");
+    for done in state["moves"].as_array().unwrap() {
+        let (status, _) =
+            device.post(&format!("/desktop/moves/{}/dismiss", done["id"].as_str().unwrap()), json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(device.state().await["moves"], json!([]));
+    assert_eq!(state["mode"], "local");
+    device.switch_to(&server).await;
+    assert_eq!(device.api_get(notes_slug, "local.md").await.as_deref(), Some("written offline, twice"));
     remote.put(notes_id, "from-server.md", "and back").await;
     converged(&remote, notes_id, notes_slug, &[&device]).await;
     assert_eq!(device.read(notes_slug, "from-server.md").as_deref(), Some("and back"));
+    assert_eq!(remote.svc.store.list_brains().unwrap().len(), 3);
     device.stop().await;
 }
 
-/// An account that cannot hold the brains is refused before anything
-/// moves: the device stays in Local mode with every file, the session is
-/// closed, and no brain is left on the server.
+/// An account that cannot hold a brain is refused before anything is
+/// created or copied: both spaces stay as they were.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_refused_adoption_changes_nothing() {
+async fn a_refused_move_changes_nothing() {
     let remote = Remote::start().await;
     remote.user("member@example.test", "member", json!([])).await;
     let mut device = local_device().await;
@@ -319,31 +392,17 @@ async fn a_refused_adoption_changes_nothing() {
     new_brain(&device, "Two").await;
     assert_eq!(device.api_put("one", "a.md", "first").await, StatusCode::OK);
     assert_eq!(device.api_put("two", "b.md", &"x".repeat(4096)).await, StatusCode::OK);
+    let local = device.space("Local").await;
+    let local_folder = device.space_folder(&local);
     let server_brains = || remote.svc.store.list_brains().unwrap().len();
     let unchanged = |device: &Device| {
-        assert_eq!(device.read("one", "a.md").as_deref(), Some("first"));
-        assert_eq!(device.read("two", "b.md").map(|s| s.len()), Some(4096));
-        assert!(quarantined(device).is_empty());
+        assert_eq!(std::fs::read_to_string(local_folder.join("one/a.md")).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(local_folder.join("two/b.md")).unwrap().len(), 4096);
+        assert!(!local_folder.join(".memex-orphaned").exists());
+        assert!(device.settings()["transfers"].as_array().unwrap().is_empty());
     };
 
-    // Members may not create brains on this server.
-    let (status, body) = device.connect(&remote.url, "member@example.test").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "error-adopt-not-allowed");
-    // One brain too many.
-    remote.svc.store.set_setting("allow_member_brains", "true").unwrap();
-    remote.svc.store.set_setting("max_brains_per_member", "1").unwrap();
-    let (status, body) = device.connect(&remote.url, "member@example.test").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "error-adopt-quota-brains");
-    // Enough brains, not enough room.
-    remote.svc.store.set_setting("max_brains_per_member", "0").unwrap();
-    remote.svc.store.set_setting("max_storage_mb_per_member", "1").unwrap();
-    assert_eq!(device.api_put("two", "big.bin", &"y".repeat(1024 * 1024)).await, StatusCode::OK);
-    let (status, body) = device.connect(&remote.url, "member@example.test").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "error-adopt-quota-storage");
-    // A wrong password is the server's own refusal.
+    // A wrong password is the server's own refusal, and adds no space.
     let (status, body) = device
         .post(
             "/desktop/connect",
@@ -351,12 +410,63 @@ async fn a_refused_adoption_changes_nothing() {
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(device.state().await["spaces"].as_array().unwrap().len(), 1);
+
+    // Connecting is one thing, and always possible; moving is another.
+    let (status, state) = device.connect(&remote.url, "member@example.test").await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    let server = state["spaces"][1].clone();
+    let (from, to) = (local["id"].clone(), server["id"].clone());
+    let send = |device: &Device, brain: &str, mode: &str| {
+        let body = json!({"brain": brain, "from": from, "to": to, "mode": mode});
+        let request = device.http.post(device.api("/desktop/moves")).json(&body);
+        async move {
+            let res = request.send().await.unwrap();
+            let status = res.status();
+            (status, res.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    // Members may not create brains on this server.
+    let (status, body) = send(&device, "one", "move").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "error-adopt-not-allowed");
+    // One brain too many.
+    remote.svc.store.set_setting("allow_member_brains", "true").unwrap();
+    remote.svc.store.set_setting("max_brains_per_member", "1").unwrap();
+    let own = client();
+    let login = json!({"email": "member@example.test", "password": PW});
+    assert_eq!(
+        own.post(remote.api("/auth/login")).json(&login).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let res = own.post(remote.api("/brains")).json(&json!({"name": "Mine"})).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let (status, body) = send(&device, "one", "copy").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "error-adopt-quota-brains");
+    // Enough brains, not enough room.
+    remote.svc.store.set_setting("max_brains_per_member", "0").unwrap();
+    remote.svc.store.set_setting("max_storage_mb_per_member", "1").unwrap();
+    device.switch_to(&local).await;
+    assert_eq!(device.api_put("two", "big.bin", &"y".repeat(1024 * 1024)).await, StatusCode::OK);
+    let (status, body) = send(&device, "two", "move").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "error-adopt-quota-storage");
+    // What cannot be meant.
+    let (status, _) = send(&device, "no-such-brain", "copy").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = send(&device, "one", "teleport").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let same = json!({"brain": "one", "from": local["id"], "to": local["id"]});
+    assert_eq!(device.post("/desktop/moves", same).await.0, StatusCode::BAD_REQUEST);
+    let nowhere = json!({"brain": "one", "from": local["id"], "to": "no-such-space"});
+    assert_eq!(device.post("/desktop/moves", nowhere).await.0, StatusCode::NOT_FOUND);
 
     let state = device.state().await;
-    assert_eq!((&state["mode"], &state["connected"]), (&json!("local"), &json!(false)));
+    assert_eq!((&state["mode"], &state["moves"]), (&json!("local"), &json!([])));
     unchanged(&device);
-    assert_eq!(server_brains(), 0);
-    // Still fully usable, and still Local after a restart.
+    assert_eq!(server_brains(), 1);
+    // Still fully usable, and still there after a restart.
     assert_eq!(device.api_put("one", "later.md", "still here").await, StatusCode::OK);
     device.stop().await;
     device.boot().await;
@@ -365,27 +475,48 @@ async fn a_refused_adoption_changes_nothing() {
 
     // With room, the same account takes them.
     remote.svc.store.set_setting("max_storage_mb_per_member", "0").unwrap();
-    let (status, body) = device.connect(&remote.url, "member@example.test").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    eventually("the brains reach the server", || async { server_brains() == 2 }).await;
+    for brain in ["one", "two"] {
+        let (status, body) = send(&device, brain, "move").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for name in ["One", "Two"] {
+        let ended = moved(&device, name).await;
+        assert_eq!(ended["stage"], "done", "{ended}");
+    }
+    assert_eq!(server_brains(), 3);
     device.stop().await;
 }
 
-/// The app can stop between the moment the connection is recorded and the
-/// moment the folders have changed hands: the next start finishes the
-/// work, whatever was done, and does it only once.
+/// A version of the app without spaces handed every local brain to the
+/// account when it connected, and could stop between the moment the
+/// connection was recorded and the moment the folders had changed hands.
+/// An install updated at that point finishes the work at its next start,
+/// whatever was done, and does it only once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_interrupted_adoption_is_finished_at_the_next_start() {
+async fn a_hand_over_cut_short_before_the_update_is_finished_at_the_next_start() {
     let remote = Remote::start().await;
-    let mut device = local_device().await;
+    // Local mode, as that version left it on disk.
+    let mut device = Device::unbooted();
+    let identity = json!({
+        "id": "0190a0a0a0a07000800000000000a0a0", "email": "", "name": "Ada", "role": "member",
+        "locale": "en", "disabled": false, "created_at": 1
+    });
+    let before = json!({
+        "server_url": null, "user": identity, "connected": false, "local": true,
+        "local_folder": null, "device_id": "device-1"
+    });
+    device.write_legacy_settings(&before, None);
+    device.boot().await;
+    assert_eq!(device.state().await["mode"], "local");
+    assert_eq!(device.folder(), device.notes());
     let local = new_brain(&device, "Notes").await;
     new_brain(&device, "Notes 2").await;
     assert_eq!(device.api_put("notes", "a.md", "from notes").await, StatusCode::OK);
     assert_eq!(device.api_put("notes-2", "b.md", "from notes 2").await, StatusCode::OK);
     device.stop().await;
 
-    // What the app would have written before touching any folder, with
-    // names that cross: the first brain takes the name of the second.
+    // What it would have written before touching any folder, with names
+    // that cross: the first brain takes the name of the second.
     let first = remote.brain("Notes 2").await;
     let second = remote.brain("Notes 3").await;
     let login = client()
@@ -398,26 +529,23 @@ async fn an_interrupted_adoption_is_finished_at_the_next_start() {
         .await
         .unwrap();
     let app_data = device.dir.path().join("app-data");
-    let settings_path = app_data.join("desktop.json");
-    let mut settings: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
     let second_local = {
         let data = memex_service::Service::open_with(memex_service::ServiceOptions {
             data_dir: app_data.join("data"),
-            brains_dir: Some(device.folder()),
+            brains_dir: Some(device.notes()),
         })
         .unwrap();
         data.store.get_brain("notes-2").unwrap().unwrap().id
     };
-    settings["local"] = json!(false);
-    settings["connected"] = json!(true);
-    settings["server_url"] = json!(remote.url);
-    settings["user"] = login["user"].clone();
-    settings["adopting"] = json!([
-        {"local_id": local["id"], "local_slug": "notes", "remote_id": first, "remote_slug": "notes-2", "name": "Notes 2"},
-        {"local_id": second_local, "local_slug": "notes-2", "remote_id": second, "remote_slug": "notes-3", "name": "Notes 3"},
-    ]);
-    std::fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
-    std::fs::write(app_data.join("credentials"), login["token"].as_str().unwrap()).unwrap();
+    let cut_short = json!({
+        "server_url": remote.url, "user": login["user"], "connected": true, "local": false,
+        "local_folder": null, "device_id": "device-1",
+        "adopting": [
+            {"local_id": local["id"], "local_slug": "notes", "remote_id": first, "remote_slug": "notes-2", "name": "Notes 2"},
+            {"local_id": second_local, "local_slug": "notes-2", "remote_id": second, "remote_slug": "notes-3", "name": "Notes 3"},
+        ]
+    });
+    device.write_legacy_settings(&cut_short, login["token"].as_str());
 
     for _ in 0..2 {
         device.boot().await;
@@ -426,10 +554,13 @@ async fn an_interrupted_adoption_is_finished_at_the_next_start() {
         assert_eq!(remote.get(&first, "a.md").await.as_deref(), Some("from notes"));
         assert_eq!(remote.get(&second, "b.md").await.as_deref(), Some("from notes 2"));
         assert_eq!(remote.get(&first, "b.md").await, None);
-        assert!(!device.folder().join("notes").exists());
+        // In place: the brains are still directly in the notes folder.
+        assert_eq!(device.folder(), device.notes());
+        assert!(!device.notes().join("notes").exists());
         assert!(quarantined(&device).is_empty(), "{:?}", quarantined(&device));
-        let saved: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
-        assert_eq!(saved["adopting"], json!([]));
+        let saved = device.settings();
+        assert_eq!(saved["spaces"].as_array().unwrap().len(), 1, "{saved}");
+        assert_eq!(saved["spaces"][0]["adopting"], json!([]));
         device.stop().await;
     }
 }

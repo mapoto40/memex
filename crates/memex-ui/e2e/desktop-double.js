@@ -14,6 +14,12 @@
 //        client appears in the app, as if its browser had been sent to the
 //        device's endpoint. The double has no such endpoint and runs no
 //        tunnel: it only plays what the app window is told.
+//   Spaces: the double keeps a list of them, each with the session it got
+//        on the upstream server (two accounts of that one server make two
+//        spaces; the Local space is played by the stand-in account). A
+//        request goes to the space named by `X-Memex-Space`, else to the
+//        current one. Copying a brain to another space is played through
+//        the API of the server: the real core does it on the disk.
 //   POST /__double/local-account   {email, password} of the account on the
 //        real server that plays the local instance of Local mode. The UI
 //        never sees it: in Local mode the double presents an identity
@@ -24,24 +30,62 @@ const net = require('net');
 
 function start(upstream, opts = {}) {
   const target = new URL(upstream);
+  const noSync = () => ({ status: 'idle', last_sync: null, error: null, brains: [] });
   const state = {
-    connected: false,
-    cookie: '',
-    user: null,
+    // Each: { id, name, mode, folder, cookie, user, password, connected, sync }.
+    spaces: [],
+    current: null,
+    moves: [],
     localFolder: opts.localFolder || '/home/demo/Memex',
     version: '0.1.0-double',
     // The instance offered as "Hosted by OpenMemex": the upstream server.
     hostedUrl: opts.hostedUrl || upstream,
     hostedDown: false,
-    mode: null,
-    // Local mode: no server; `standIn` is the session that plays the local instance.
-    local: false,
+    // `standIn` is the session that plays the Local space.
     standIn: '',
     offline: false,
-    sync: { status: 'idle', last_sync: null, error: null, brains: [] },
-    // Local mode: AI access, as the app window is told about it.
+    // The Local space: AI access, as the app window is told about it.
     ai: { enabled: false, tunnel: 'off', hostname: null, hasToken: false, requests: [] },
   };
+  const here = () => state.spaces.find((s) => s.id === state.current) || null;
+  const localSpace = () => state.spaces.find((s) => s.mode === 'local') || null;
+  const signedIn = (s) => !!s && s.mode !== 'local' && s.connected;
+  // What the tests and the rest of the double read about the current space.
+  Object.defineProperties(state, {
+    connected: { get: () => signedIn(here()) },
+    local: { get: () => !!here() && here().mode === 'local' },
+    cookie: { get: () => (here() ? here().cookie : '') },
+    user: { get: () => (here() ? here().user : null) },
+    password: { get: () => (here() ? here().password : '') },
+    mode: { get: () => (here() ? here().mode : null) },
+    sync: { get: () => (here() ? here().sync : noSync()), set: (v) => { if (here()) here().sync = v; } },
+  });
+  let serial = 0;
+  const addSpace = (space) => {
+    serial += 1;
+    const taken = (folder) => state.spaces.some((s) => s.folder.toLowerCase() === folder.toLowerCase());
+    let folder = space.folder;
+    for (let n = 2; taken(folder); n += 1) folder = `${space.folder} ${n}`;
+    const added = { connected: false, password: '', sync: noSync(), ...space, id: `space-${serial}`, folder };
+    state.spaces.push(added);
+    state.current = added.id;
+    return added;
+  };
+  const dropSpace = (space) => {
+    state.spaces = state.spaces.filter((s) => s !== space);
+    state.moves = state.moves.filter((m) => m.from_space !== space.id && m.to_space !== space.id);
+    if (space.mode === 'local') state.ai = { enabled: false, tunnel: 'off', hostname: null, hasToken: false, requests: [] };
+    if (state.current === space.id) state.current = state.spaces.length ? state.spaces[0].id : null;
+  };
+  const spaceView = (s) => ({
+    id: s.id, name: s.name, mode: s.mode,
+    server_url: s.mode === 'local' ? null : upstream,
+    user: s.user, connected: signedIn(s),
+    folder: `${state.localFolder}/${s.folder}`,
+    status: signedIn(s) ? s.sync.status : 'idle',
+    pending: s.sync.brains.reduce((n, b) => n + (b.pending || 0), 0),
+    error: s.sync.error,
+  });
   const log = [];
   const sockets = new Set();
 
@@ -57,18 +101,24 @@ function start(upstream, opts = {}) {
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => resolve(Buffer.concat(chunks)));
   });
+  // The fields about a connection describe the current space, and are
+  // empty while it is signed out.
   const view = () => ({
     desktop: true,
     connected: state.connected,
     server_url: state.connected ? upstream : null,
-    mode: state.connected ? state.mode : (state.local ? 'local' : null),
+    mode: state.connected || state.local ? state.mode : null,
     hosted_url: state.hostedUrl,
-    user: state.user,
-    local_folder: state.localFolder,
+    user: state.connected || state.local ? state.user : null,
+    local_folder: here() ? `${state.localFolder}/${here().folder}` : state.localFolder,
+    notes_folder: state.localFolder,
     version: state.version,
     // A field the UI does not know: it must be ignored.
     language: 'fr',
-    sync: state.sync,
+    sync: state.connected ? state.sync : noSync(),
+    space: state.current,
+    spaces: state.spaces.map(spaceView),
+    moves: state.moves,
   });
   // Unmasked text frame, server to client.
   const frame = (text) => {
@@ -77,17 +127,22 @@ function start(upstream, opts = {}) {
       : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 255]);
     return Buffer.concat([head, payload]);
   };
-  const announce = () => {
-    const message = frame(JSON.stringify({ type: 'sync_state', sync: state.sync }));
+  const tell = (event) => {
+    const message = frame(JSON.stringify(event));
     for (const s of sockets) { try { s.write(message); } catch (_) {} }
+  };
+  const announceSpaces = () => tell({ type: 'spaces', space: state.current, spaces: state.spaces.map(spaceView), moves: state.moves });
+  const announce = () => {
+    tell({ type: 'sync_state', sync: state.sync });
+    announceSpaces();
   };
   const AI_PORT = 47821;
   const aiView = () => {
-    const on = state.local && state.ai.enabled;
+    const on = !!localSpace() && state.ai.enabled;
     const tunnel = on ? state.ai.tunnel : 'off';
     const host = tunnel === 'named' ? state.ai.hostname : 'double-tunnel.trycloudflare.com';
     return {
-      available: state.local,
+      available: !!localSpace(),
       enabled: state.ai.enabled,
       listening: on,
       port: state.ai.enabled ? AI_PORT : null,
@@ -101,15 +156,12 @@ function start(upstream, opts = {}) {
       requests: on ? state.ai.requests.filter((r) => r.expires_at > now()) : [],
     };
   };
-  const announceAi = () => {
-    const message = frame(JSON.stringify({ type: 'ai', ai: aiView() }));
-    for (const s of sockets) { try { s.write(message); } catch (_) {} }
-  };
+  const announceAi = () => tell({ type: 'ai', ai: aiView() });
   // The app's side of AI access in Local mode.
   async function ai(req, res, rest, body) {
     if (req.method === 'GET' && rest === '') return json(res, 200, aiView());
     if (req.method === 'POST' && rest === '') {
-      if (!state.local) return fail(res, 409, 'error-ai-unavailable', 'AI access is for Local mode on a computer');
+      if (!localSpace()) return fail(res, 409, 'error-ai-unavailable', 'AI access is for Local mode on a computer');
       state.ai.enabled = !!body.enabled;
       if (!state.ai.enabled) Object.assign(state.ai, { tunnel: 'off', requests: [] });
       return json(res, 200, aiView());
@@ -132,8 +184,9 @@ function start(upstream, opts = {}) {
       // The consent of the real core comes from the local instance; here
       // it is put together from the brains of the stand-in account.
       const brains = [];
-      for (const b of (await (await upstreamFetch('/api/v1/brains')).json()).brains) {
-        const tree = await (await upstreamFetch(`/api/v1/brains/${b.id}/tree`)).json();
+      const as = localSpace();
+      for (const b of (await (await upstreamFetch('/api/v1/brains', {}, as)).json()).brains) {
+        const tree = await (await upstreamFetch(`/api/v1/brains/${b.id}/tree`, {}, as)).json();
         const folders = (tree.entries || []).filter((e) => e.is_dir && !e.path.includes('/'))
           .map((e) => ({ path: e.path, level: 'editor', partial: false }));
         brains.push({ id: b.id, name: b.name, slug: b.slug, root_level: 'editor', folders });
@@ -141,7 +194,7 @@ function start(upstream, opts = {}) {
       return json(res, 200, {
         client: { id: 'mcp_double', name: request.client_name, kind: 'dcr', redirect_host: request.redirect_host },
         scope: 'brain:read brain:write', can_write: true, can_create_brains: true,
-        user: { name: state.user.name, email: '' }, brains, request,
+        user: { name: as.user.name, email: '' }, brains, request,
       });
     }
     if (request && req.method === 'POST') {
@@ -153,15 +206,15 @@ function start(upstream, opts = {}) {
     return fail(res, 404, 'error-not-found', 'endpoint');
   }
 
-  const upstreamFetch = (path, init = {}) => fetch(upstream + path, {
+  const upstreamFetch = (path, init = {}, space = here()) => fetch(upstream + path, {
     ...init,
-    headers: { ...(init.headers || {}), cookie: state.cookie, origin: upstream },
+    headers: { ...(init.headers || {}), cookie: space ? space.cookie : '', origin: upstream },
   });
-  const refreshBrains = async (status) => {
-    const res = await upstreamFetch('/api/v1/brains');
+  const refreshBrains = async (status, space = here()) => {
+    const res = await upstreamFetch('/api/v1/brains', {}, space);
     const brains = res.ok ? (await res.json()).brains : [];
-    state.sync.brains = brains.map((b) => {
-      const known = state.sync.brains.find((k) => k.id === b.id) || {};
+    space.sync.brains = brains.map((b) => {
+      const known = space.sync.brains.find((k) => k.id === b.id) || {};
       return {
         id: b.id, slug: b.slug, name: b.name, level: b.level,
         status: status || known.status || 'idle',
@@ -172,10 +225,11 @@ function start(upstream, opts = {}) {
       };
     });
   };
-  const finishSync = () => {
-    state.sync.status = state.offline ? 'offline' : 'idle';
-    state.sync.last_sync = now();
-    for (const b of state.sync.brains) { b.status = 'idle'; b.pending = 0; b.last_sync = now(); }
+  const finishSync = (space = here()) => {
+    if (!space || !state.spaces.includes(space)) return;
+    space.sync.status = state.offline ? 'offline' : 'idle';
+    space.sync.last_sync = now();
+    for (const b of space.sync.brains) { b.status = 'idle'; b.pending = 0; b.last_sync = now(); }
     announce();
   };
 
@@ -194,21 +248,23 @@ function start(upstream, opts = {}) {
 
   async function connect(body, res) {
     if (body.mode === 'local') {
-      if (state.connected) return fail(res, 409, 'error-already-connected', 'already connected');
       if (!state.standIn) return fail(res, 500, 'error-internal', 'the double has no account to play Local mode with');
-      if (!state.local) {
-        state.local = true;
-        state.cookie = state.standIn;
-        state.user = { name: (body.name || '').trim() || 'Local', email: '' };
-      }
+      // One Local space is all a device has: asking again shows it.
+      if (localSpace()) state.current = localSpace().id;
+      else addSpace({ name: 'Local', mode: 'local', folder: 'Local', cookie: state.standIn, user: { name: (body.name || '').trim() || 'Local', email: '' } });
+      announceSpaces();
       return json(res, 200, view());
     }
-    const hosted = body.mode === 'hosted';
+    // Signing in again to a space: only on its server, only as its account.
+    const again = body.space ? state.spaces.find((s) => s.id === body.space) : null;
+    if (body.space && !again) return fail(res, 409, 'error-space-gone', 'this space no longer exists');
+    if (again && signedIn(again)) return fail(res, 409, 'error-already-connected', 'this space is already signed in');
+    const hosted = again ? again.mode === 'hosted' : body.mode === 'hosted';
     if (body.mode && !hosted && body.mode !== 'self_hosted') return fail(res, 400, 'error-invalid', 'unknown mode');
     // The official instance is named by the app; it may not answer.
     if (hosted && state.hostedDown) return fail(res, 503, 'error-server-unreachable', 'The server cannot be reached.');
     let wanted;
-    try { wanted = new URL(hosted ? state.hostedUrl : body.server_url); } catch (_) { return fail(res, 400, 'error-invalid', 'server_url is not a URL'); }
+    try { wanted = new URL(hosted ? state.hostedUrl : (again ? upstream : body.server_url)); } catch (_) { return fail(res, 400, 'error-invalid', 'server_url is not a URL'); }
     // Only the upstream server exists in this little world.
     if (wanted.host === 'not-memex.test') return fail(res, 502, 'error-server-not-memex', 'This address does not answer like a Memex server.');
     if (wanted.host !== target.host) return fail(res, 502, 'error-network', `Cannot reach ${wanted.host}.`);
@@ -231,20 +287,34 @@ function start(upstream, opts = {}) {
       return res.end(await login.text());
     }
     const account = (await login.json()).user;
-    state.cookie = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
-    state.user = { name: account.name, email: account.email };
-    state.password = body.password;
-    state.mode = wanted.origin === new URL(state.hostedUrl).origin ? 'hosted' : 'self_hosted';
-    // From Local mode the real core hands the local brains to the account;
-    // here they already live on the server that plays both parts.
-    state.local = false;
-    state.ai = { enabled: false, tunnel: 'off', hostname: null, hasToken: false, requests: [] };
-    state.connected = true;
+    const cookie = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
+    const logout = () => fetch(upstream + '/api/v1/auth/logout', { method: 'POST', headers: { cookie, origin: upstream } }).catch(() => {});
+    const same = (s) => s.mode !== 'local' && s.user && s.user.email === account.email;
+    if (again && !same(again)) {
+      await logout();
+      return fail(res, 409, 'error-space-account', 'this space belongs to another account');
+    }
+    // An account has one space on a server: any other account gets its own.
+    const known = again || state.spaces.find(same);
+    if (known && known !== again && signedIn(known)) {
+      await logout();
+      return fail(res, 409, 'error-already-connected', 'this account is already connected on this device');
+    }
+    // The official instance is itself, however its address was given.
+    const official = wanted.origin === new URL(state.hostedUrl).origin;
+    const mode = official ? 'hosted' : 'self_hosted';
+    const space = known || addSpace({
+      name: official ? 'OpenMemex' : wanted.host, mode, folder: wanted.host.replace(/[^A-Za-z0-9._-]+/g, '-'),
+      user: { name: account.name, email: account.email },
+    });
+    Object.assign(space, { cookie, password: body.password, connected: true, user: { name: account.name, email: account.email } });
+    state.current = space.id;
     // The first sync starts right away and takes a moment.
-    state.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
-    await refreshBrains('syncing');
-    for (const b of state.sync.brains) b.pending = 12;
-    setTimeout(finishSync, opts.firstSyncMs || 1500);
+    space.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
+    await refreshBrains('syncing', space);
+    for (const b of space.sync.brains) b.pending = 12;
+    setTimeout(() => finishSync(space), opts.firstSyncMs || 1500);
+    announceSpaces();
     json(res, 200, view());
   }
 
@@ -261,31 +331,137 @@ function start(upstream, opts = {}) {
     log.push({ call: path, body });
     switch (path) {
       case 'connect': return connect(body, res);
-      case 'disconnect':
-        if (state.local) return fail(res, 409, 'error-local-mode', 'There is no server to disconnect from in Local mode.');
-        Object.assign(state, { connected: false, cookie: '', user: null, sync: { status: 'idle', last_sync: null, error: null, brains: [] } });
+      case 'disconnect': {
+        // Signs a space out: it stays, with its notes. With
+        // `remove_local_data` it leaves the device (its notes are moved
+        // aside by the real core, never deleted).
+        const space = body.space ? state.spaces.find((s) => s.id === body.space) : here();
+        if (!space) return json(res, 200, view());
+        if (space.mode === 'local') return fail(res, 409, 'error-local-mode', 'There is no server to disconnect from in Local mode.');
+        if (body.remove_local_data) return removeSpace(space, res);
+        signOut(space);
+        return json(res, 200, view());
+      }
+      case 'spaces/current': {
+        const space = state.spaces.find((s) => s.id === body.space);
+        if (!space) return fail(res, 409, 'error-space-gone', 'this space no longer exists');
+        state.current = space.id;
         for (const s of sockets) s.destroy();
         return json(res, 200, view());
-      case 'sync':
-        if (state.local) return json(res, 200, view());
-        if (!state.connected) return fail(res, 409, 'error-invalid', 'not connected');
-        if (!state.offline) {
-          state.sync.status = 'syncing';
-          await refreshBrains();
-          announce();
-          setTimeout(finishSync, 400);
+      }
+      case 'spaces/remove': {
+        const space = state.spaces.find((s) => s.id === body.space);
+        if (!space) return fail(res, 409, 'error-space-gone', 'this space no longer exists');
+        return removeSpace(space, res);
+      }
+      case 'moves': return startMove(body, res);
+      case 'sync': {
+        // Every space that is signed in syncs, each on its own.
+        const syncing = state.offline ? [] : state.spaces.filter(signedIn);
+        for (const space of syncing) {
+          space.sync.status = 'syncing';
+          await refreshBrains(undefined, space);
+          setTimeout(() => finishSync(space), 400);
         }
+        if (syncing.length) announce();
         return json(res, 200, view());
-      case 'open-folder':
+      }
+      case 'open-folder': {
         // The local instance answers with the folder; revealing it is the shell's job.
-        return json(res, 200, { path: body.brain ? `${state.localFolder}/${body.brain}` : state.localFolder });
+        const root = here() ? `${state.localFolder}/${here().folder}` : state.localFolder;
+        return json(res, 200, { path: body.brain ? `${root}/${body.brain}` : root });
+      }
       case 'settings':
         if (typeof body.local_folder === 'string') {
           if (!body.local_folder.startsWith('/')) return fail(res, 400, 'error-path-invalid', 'This path is not valid.');
           state.localFolder = body.local_folder;
         }
         return json(res, 200, view());
-      default: return fail(res, 404, 'error-not-found', 'endpoint');
+      default: {
+        const dismissed = /^moves\/([^/]+)\/dismiss$/.exec(path);
+        if (dismissed) {
+          const move = state.moves.find((m) => m.id === dismissed[1]);
+          if (move && (move.stage === 'copying' || move.stage === 'uploading')) return fail(res, 409, 'error-move-unfinished', 'this copy is still running');
+          state.moves = state.moves.filter((m) => m !== move);
+          announceSpaces();
+          return json(res, 200, view());
+        }
+        return fail(res, 404, 'error-not-found', 'endpoint');
+      }
+    }
+  }
+
+  function signOut(space) {
+    Object.assign(space, { connected: false, cookie: '', sync: noSync() });
+    if (space.id === state.current) for (const s of sockets) s.destroy();
+    announceSpaces();
+  }
+  function removeSpace(space, res) {
+    const shown = space.id === state.current;
+    dropSpace(space);
+    if (shown) for (const s of sockets) s.destroy();
+    announceSpaces();
+    return json(res, 200, view());
+  }
+
+  // Copies a brain to another space: a new brain there, every file, then
+  // the check. The source only goes when asked, and only from the Local
+  // space.
+  async function startMove(body, res) {
+    const from = body.from ? state.spaces.find((s) => s.id === body.from) : here();
+    const to = state.spaces.find((s) => s.id === body.to);
+    if (!from || !to || from === to) return fail(res, 409, 'error-space-gone', 'this space no longer exists');
+    const usable = (s) => s.mode === 'local' || signedIn(s);
+    if (!usable(from) || !usable(to)) return fail(res, 409, 'error-not-connected', 'sign in to the space first');
+    const take = body.mode === 'move';
+    if (take && from.mode !== 'local') return fail(res, 409, 'error-move-source-server', 'a brain that lives on a server can be copied, not moved');
+    const brains = (await (await upstreamFetch('/api/v1/brains', {}, from)).json()).brains || [];
+    const brain = brains.find((b) => b.id === body.brain || b.slug === body.brain);
+    if (!brain) return fail(res, 404, 'error-not-found', 'brain not found');
+    if (brain.level !== 'owner') return fail(res, 403, 'error-move-not-owner', 'only the owner of a brain can copy it to another space');
+    if (brain.encrypted) return fail(res, 409, 'error-move-encrypted', 'an encrypted brain cannot be copied to another space');
+    if (state.moves.some((m) => m.from_brain === brain.id && m.to_space === to.id && m.stage !== 'done' && m.stage !== 'failed')) {
+      return fail(res, 409, 'error-move-unfinished', 'this brain is already being copied to this space');
+    }
+    // The target says no before anything is done.
+    const created = await upstreamFetch('/api/v1/brains', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: brain.name }),
+    }, to);
+    if (!created.ok) {
+      const refusal = await created.json().catch(() => ({}));
+      const code = (refusal.error || {}).code === 'error-quota-brains' ? 'error-adopt-quota-brains' : 'error-adopt-not-allowed';
+      return fail(res, 409, code, 'the space cannot take this brain');
+    }
+    const copy = (await created.json()).brain;
+    serial += 1;
+    const move = {
+      id: `move-${serial}`, name: brain.name, from_space: from.id, to_space: to.id, to_slug: copy.slug,
+      remove_source: take, stage: 'copying', error: null, from_brain: brain.id,
+    };
+    state.moves.push(move);
+    announceSpaces();
+    json(res, 200, view());
+    const step = (stage, error = null) => { Object.assign(move, { stage, error }); announceSpaces(); };
+    try {
+      const tree = await (await upstreamFetch(`/api/v1/brains/${brain.id}/tree`, {}, from)).json();
+      const files = (tree.entries || []).filter((e) => !e.is_dir);
+      const at = (id, file) => `/api/v1/brains/${id}/files/${file.path.split('/').map(encodeURIComponent).join('/')}`;
+      for (const file of files) {
+        const bytes = Buffer.from(await (await upstreamFetch(at(brain.id, file), {}, from)).arrayBuffer());
+        const put = await upstreamFetch(at(copy.id, file), { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: bytes }, to);
+        if (!put.ok) throw new Error('error-move-verify');
+      }
+      await new Promise((done) => setTimeout(done, opts.moveMs || 600));
+      step('uploading');
+      await new Promise((done) => setTimeout(done, opts.moveMs || 600));
+      const there = await (await upstreamFetch(`/api/v1/brains/${copy.id}/tree`, {}, to)).json();
+      const got = new Map((there.entries || []).filter((e) => !e.is_dir).map((e) => [e.path, e.hash]));
+      if (files.some((f) => got.get(f.path) !== f.hash)) throw new Error('error-move-verify');
+      if (take) await upstreamFetch(`/api/v1/brains/${brain.id}`, { method: 'DELETE' }, from);
+      if (signedIn(to)) await refreshBrains(undefined, to);
+      step('done');
+    } catch (e) {
+      step('failed', /^error-/.test(e.message) ? e.message : 'error-internal');
     }
   }
 
@@ -301,22 +477,23 @@ function start(upstream, opts = {}) {
     || (path === '/api/v1/me' && method === 'DELETE');
 
   // Local mode: the identity of the device, not the account that plays it.
-  async function localMe(req, res) {
+  async function localMe(req, res, space) {
     if (req.method === 'PATCH') {
       const body = JSON.parse((await readBody(req)).toString() || '{}');
-      if (typeof body.name === 'string' && body.name.trim()) state.user.name = body.name.trim();
+      if (typeof body.name === 'string' && body.name.trim()) space.user.name = body.name.trim();
     }
-    const up = await upstreamFetch('/api/v1/me');
+    const up = await upstreamFetch('/api/v1/me', {}, space);
     const me = await up.json();
-    me.user = { ...me.user, name: state.user.name, email: '', role: 'member' };
+    me.user = { ...me.user, name: space.user.name, email: '', role: 'member' };
     me.can_create_brain = true;
     return json(res, 200, req.method === 'PATCH' ? { user: me.user } : me);
   }
 
-  async function proxy(req, res) {
+  async function proxy(req, res, space) {
     const body = await readBody(req);
-    const headers = { ...req.headers, host: target.host, origin: upstream, cookie: state.cookie };
+    const headers = { ...req.headers, host: target.host, origin: upstream, cookie: space ? space.cookie : '' };
     delete headers.connection;
+    delete headers['x-memex-space'];
     const out = http.request({ host: target.hostname, port: target.port, path: req.url, method: req.method, headers }, (up) => {
       const h = { ...up.headers };
       delete h['set-cookie'];
@@ -327,7 +504,7 @@ function start(upstream, opts = {}) {
         up.on('end', () => {
           let status = {};
           try { status = JSON.parse(Buffer.concat(chunks).toString()); } catch (_) {}
-          json(res, 200, { ...status, desktop: true, connected: state.connected, local: state.local, setup_required: false });
+          json(res, 200, { ...status, desktop: true, connected: signedIn(space), local: !!space && space.mode === 'local', setup_required: false });
         });
         return;
       }
@@ -367,7 +544,7 @@ function start(upstream, opts = {}) {
           redirect_host: asked.remote ? 'assistant.example' : '127.0.0.1', remote: !!asked.remote,
           created_at: now(), expires_at: now() + 300,
         };
-        if (!state.local || !state.ai.enabled) return fail(res, 409, 'error-ai-off', 'AI access is off');
+        if (!localSpace() || !state.ai.enabled) return fail(res, 409, 'error-ai-off', 'AI access is off');
         state.ai.requests.push(request);
         announceAi();
         return json(res, 200, request);
@@ -380,28 +557,34 @@ function start(upstream, opts = {}) {
         state.standIn = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
         return json(res, 200, {});
       }
-      if (state.local && path.startsWith('/api/v1/')) {
+      if (path.startsWith('/api/v1/desktop/')) return await desktop(req, res, path.slice('/api/v1/desktop/'.length));
+      // The space a request is for: the one it names, else the current
+      // one. A space that left never has its requests land in another.
+      const named = req.headers['x-memex-space'];
+      const space = named ? state.spaces.find((s) => s.id === named) : here();
+      if (named && !space) return fail(res, 409, 'error-space-gone', 'this space no longer exists');
+      const local = !!space && space.mode === 'local';
+      if (local && path.startsWith('/api/v1/')) {
         if (serverOnly(path, req.method)) return fail(res, 409, 'error-local-mode', 'This needs a server: in Local mode the notes exist on this device only.');
-        if (path === '/api/v1/me' && (req.method === 'GET' || req.method === 'PATCH')) return await localMe(req, res);
+        if (path === '/api/v1/me' && (req.method === 'GET' || req.method === 'PATCH')) return await localMe(req, res, space);
       }
       if (path === '/api/v1/me' && req.method === 'DELETE') {
         // Account deletion is only played here: the account on the test server is kept.
         const body = JSON.parse((await readBody(req)).toString() || '{}');
         log.push({ call: 'delete-account', body: { password: body.password ? '(given)' : '' } });
-        if (!state.connected) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
-        if (body.password !== state.password) return fail(res, 403, 'error-credentials', 'Wrong e-mail or password.');
+        if (!signedIn(space)) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
+        if (body.password !== space.password) return fail(res, 403, 'error-credentials', 'Wrong e-mail or password.');
         if (state.lastAdmin) return fail(res, 409, 'error-last-admin', 'The last administrator cannot be removed or demoted.');
-        Object.assign(state, { connected: false, cookie: '', user: null, sync: { status: 'idle', last_sync: null, error: null, brains: [] } });
-        for (const s of sockets) s.destroy();
+        // The account is gone: its space is signed out, and stays.
+        signOut(space);
         res.writeHead(204);
         return res.end();
       }
-      if (path.startsWith('/api/v1/desktop/')) return await desktop(req, res, path.slice('/api/v1/desktop/'.length));
       if (path.startsWith('/api/v1/') && path !== '/api/v1/status') {
-        if (!state.connected && !state.local) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
-        if (state.offline && needsServer(path)) return fail(res, 503, 'error-network', 'The server cannot be reached.');
+        if (!signedIn(space) && !local) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
+        if (state.offline && !local && needsServer(path)) return fail(res, 503, 'error-network', 'The server cannot be reached.');
       }
-      return await proxy(req, res);
+      return await proxy(req, res, space);
     } catch (e) {
       fail(res, 500, 'error-internal', String(e));
     }
@@ -410,8 +593,9 @@ function start(upstream, opts = {}) {
   // The event stream: piped to the server, and kept so sync states can be injected.
   server.on('upgrade', (req, socket, head) => {
     if (!state.connected && !state.local) return socket.destroy();
+    const cookie = state.cookie;
     const up = net.connect(Number(target.port), target.hostname, () => {
-      const headers = { ...req.headers, host: target.host, origin: upstream, cookie: state.cookie };
+      const headers = { ...req.headers, host: target.host, origin: upstream, cookie };
       const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), '', ''];
       up.write(lines.join('\r\n'));
       if (head && head.length) up.write(head);

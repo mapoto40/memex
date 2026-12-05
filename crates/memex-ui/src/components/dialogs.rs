@@ -34,6 +34,12 @@ pub fn ModalHost() -> impl IntoView {
             Modal::NewBrain => view! { <NewBrain /> }.into_any(),
             Modal::EncryptBrain { slug, name } => view! { <EncryptBrain slug=slug name=name /> }.into_any(),
             Modal::RecoveryKey => view! { <RecoveryKeyDialog /> }.into_any(),
+            Modal::RemoveSpace { space } => {
+                view! { <crate::components::spaces::RemoveSpace space=space /> }.into_any()
+            }
+            Modal::MoveBrain { slug, name } => {
+                view! { <crate::components::spaces::MoveBrain slug=slug name=name /> }.into_any()
+            }
         })
     }
 }

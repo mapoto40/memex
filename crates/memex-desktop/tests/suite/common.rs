@@ -62,6 +62,8 @@ pub struct Remote {
     pub key: String,
     /// Signed-in administrator, once [`Remote::admin`] has run.
     pub admin: Client,
+    /// Every bearer token a request to this server ever carried.
+    pub tokens: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl Remote {
@@ -77,7 +79,20 @@ impl Remote {
         let state = AppState::new(svc.clone(), ApiOptions::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = memex_api::app(state.clone());
+        let tokens: Arc<Mutex<std::collections::BTreeSet<String>>> = Arc::default();
+        let seen = tokens.clone();
+        let router = memex_api::app(state.clone()).layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let seen = seen.clone();
+                async move {
+                    let bearer = req.headers().get("authorization").and_then(|v| v.to_str().ok());
+                    if let Some(token) = bearer.and_then(|v| v.strip_prefix("Bearer ")) {
+                        seen.lock().unwrap().insert(token.to_string());
+                    }
+                    next.run(req).await
+                }
+            },
+        ));
         let scheme = if tls.is_some() { "https" } else { "http" };
         match tls {
             None => {
@@ -109,7 +124,7 @@ impl Remote {
         }
         let url = format!("{scheme}://{addr}");
         state.set_public_url(&url);
-        Remote { _dir: dir, url, addr, svc, key, admin: client() }
+        Remote { _dir: dir, url, addr, svc, key, admin: client(), tokens }
     }
 
     /// A server reached over TLS with a certificate signed by nobody but
@@ -363,16 +378,33 @@ impl Device {
     }
 
     pub async fn start_trusting(roots: Vec<Vec<u8>>) -> Device {
-        let mut device = Device {
+        let mut device = Device { roots, ..Device::unbooted() };
+        device.boot().await;
+        device
+    }
+
+    /// A device whose core has not started yet: a test can first put on
+    /// disk what an earlier version of the app left there.
+    pub fn unbooted() -> Device {
+        Device {
             dir: scratch(),
-            roots,
+            roots: Vec::new(),
             desktop: None,
             hosted: HOSTED.into(),
             http: client(),
             tools: tempfile::tempdir().unwrap(),
-        };
-        device.boot().await;
-        device
+        }
+    }
+
+    /// Writes `desktop.json` as a version of the app without spaces did,
+    /// and the token it kept next to it.
+    pub fn write_legacy_settings(&self, settings: &Value, token: Option<&str>) {
+        let app_data = self.dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        std::fs::write(app_data.join("desktop.json"), serde_json::to_vec(settings).unwrap()).unwrap();
+        if let Some(token) = token {
+            std::fs::write(app_data.join("credentials"), token).unwrap();
+        }
     }
 
     /// A device whose "Hosted by OpenMemex" is the server at `hosted`.
@@ -428,9 +460,70 @@ impl Device {
         format!("{}/api/v1{path}", self.origin())
     }
 
-    /// The folder holding the replicas.
-    pub fn folder(&self) -> PathBuf {
+    /// The notes folder: the folders of the spaces are in it.
+    pub fn notes(&self) -> PathBuf {
         self.dir.path().join("Memex")
+    }
+
+    /// `desktop.json`, as it is on disk.
+    pub fn settings(&self) -> Value {
+        let text = std::fs::read_to_string(self.dir.path().join("app-data/desktop.json")).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// The settings of the current space.
+    fn current_space(&self) -> Value {
+        let settings = self.settings();
+        let spaces = settings["spaces"].as_array().cloned().unwrap_or_default();
+        spaces
+            .iter()
+            .find(|s| s["id"] == settings["current"])
+            .or(spaces.first())
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// The folder holding the brains of the current space.
+    pub fn folder(&self) -> PathBuf {
+        self.space_folder(&self.current_space())
+    }
+
+    /// The folder holding the brains of a space, given its settings or
+    /// its entry in the state.
+    pub fn space_folder(&self, space: &Value) -> PathBuf {
+        match space["folder"].as_str() {
+            Some(folder) if Path::new(folder).is_absolute() => PathBuf::from(folder),
+            Some(folder) => self.notes().join(folder),
+            None => self.notes(),
+        }
+    }
+
+    /// Where the app keeps the internals of the current space: its token
+    /// (`credentials`), its local instance (`data`), its sync state
+    /// (`sync`).
+    pub fn internals(&self) -> PathBuf {
+        let space = self.current_space();
+        let app = self.dir.path().join("app-data");
+        match (space["folder"].as_str(), space["id"].as_str()) {
+            (Some(folder), Some(id)) if !folder.is_empty() => app.join("spaces").join(id),
+            _ => app,
+        }
+    }
+
+    /// The entry of a space in the state, by name.
+    pub async fn space(&self, name: &str) -> Value {
+        let state = self.state().await;
+        state["spaces"]
+            .as_array()
+            .and_then(|list| list.iter().find(|s| s["name"] == name))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// Makes a space the one requests without a space go to.
+    pub async fn switch_to(&self, space: &Value) {
+        let (status, body) = self.post("/desktop/spaces/current", json!({"space": space["id"]})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
     }
 
     pub fn file(&self, slug: &str, path: &str) -> PathBuf {
@@ -574,7 +667,7 @@ pub async fn converged(
     // What each engine believes about the files that differ.
     let server = remote.tree(brain);
     for (n, device) in devices.iter().enumerate() {
-        let state_file = device.dir.path().join(format!("app-data/sync/{brain}.json"));
+        let state_file = device.internals().join(format!("sync/{brain}.json"));
         let state: Value =
             std::fs::read(&state_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let local = device.tree(slug);
@@ -588,6 +681,21 @@ pub async fn converged(
         last.push_str(&format!("\nserver log: {} changes", remote.log(brain).len()));
     }
     panic!("server and devices did not converge\n{last}");
+}
+
+/// The state of the move of the brain called `name`, once it is no
+/// longer under way.
+pub async fn moved(device: &Device, name: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let state = device.state().await;
+        let found = state["moves"].as_array().and_then(|moves| moves.iter().find(|m| m["name"] == name));
+        match found {
+            Some(found) if found["stage"] == "done" || found["stage"] == "failed" => return found.clone(),
+            _ if Instant::now() > deadline => panic!("timed out waiting for the move of {name}: {state}"),
+            _ => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
 }
 
 /// The conflict copies in a tree.

@@ -223,13 +223,35 @@ Add an entry when a change settles a question a future reader would ask.
   is the same local instance with a generated single user and no sync
   engine, not a second storage path. Brains live in the notes folder like
   replicas, so connecting later only has to change who they belong to.
-- **Connecting from Local mode adopts, never quarantines.** Local brains
-  become new brains of the account, checked against its rights and quotas
-  before anything moves, with a journal that finishes an interrupted
-  hand-over. Their local history is dropped: carrying it would mean
-  pushing git history through the sync protocol, which transfers files.
-- **No disconnect in Local mode.** Disconnecting closes a session and may
-  delete replicas that exist elsewhere; local notes exist nowhere else.
+- **Several spaces, one local instance each.** An app connected to two
+  servers runs two local instances (database, history, index, sync
+  engine, token), plus one for Local, behind one front that routes by a
+  header. Sharing one database between accounts would have made every
+  query, permission and slug space-aware; separate instances keep each
+  one exactly what it was, and make "a token only goes to its own
+  server" a matter of structure.
+- **A space never changes hands.** It is created for one account on one
+  server; another account always gets another space. The old rule
+  (changing account quarantines the replicas) is gone with the case
+  that needed it.
+- **Existing installations are not moved.** Their brains stay directly
+  in the notes folder, as a space whose folder is empty; only new spaces
+  get `<notes>/<space>/<brain>`. Moving them would break the paths other
+  programs hold and add a multi-step migration that can stop half-way,
+  for uniformity alone.
+- **Connecting no longer adopts.** Adding a server leaves Local alone; a
+  brain goes to another space when the user copies or moves it. The copy
+  is file-level, journaled, verified against the server's snapshot, and
+  never overwrites. History is not carried: that would mean pushing git
+  history through the sync protocol, which transfers files.
+- **A brain on a server is copied, not moved, from the app.** Removing
+  it from its server is a deletion for everyone it is shared with; that
+  stays an explicit act on the server.
+- **Removing a space renames its folder, never deletes it.** Even for
+  replicas the server still has: unsynced edits may be in them, and a
+  rename is one step that cannot half-succeed.
+- **No sign-out in the Local space.** There is no session to close; the
+  space is removed like any other, its notes moved aside.
 - **A brain deleted in Local mode goes to the quarantine folder**, not to
   a trash inside the app data: the user's files stay where the user can
   see them.

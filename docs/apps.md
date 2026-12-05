@@ -41,10 +41,62 @@ app says so within a few seconds, on the screen where it can be fixed:
 the address for a self-hosted server, the sign-in screen for the official
 instance (there is no address to correct).
 
-**Changing server.** *Settings → This device* shows the server in use and
-which of the two it is. To use another one, disconnect there; the app
-then asks the question again. The notes already on the device are kept
-aside, not mixed with those of the new account (see *Limits*).
+## Spaces
+
+A **space** is one place the app keeps brains in: an account on a
+server, or this device alone (the *Local* space). The app can hold
+several at once — the official instance, your team's server, a second
+account, and Local next to them — and shows one at a time.
+
+- **The switcher** is the square at the top of the bar on the left: it
+  names the current space, shows how it is doing (up to date, syncing,
+  offline, signed out) and lists the others. Brains, search, recent
+  notes and the command palette are those of the current space.
+- **Each space syncs on its own**, whichever one is on screen. A server
+  that is down, or a space that is signed out, changes nothing for the
+  others.
+- **Add a space…** (in the switcher, and in *Settings → This device*)
+  asks the same question as the first run. *Local* is offered only when
+  the device has no Local space yet. Adding a space never moves a brain:
+  the spaces you have stay as they are.
+- **Settings.** Profile, password, connected AIs, notifications, sharing
+  and administration are those of the current space, and each of these
+  pages says which. Appearance and *This device* (notes folder, version,
+  the list of spaces) belong to the device.
+- **Sign out of this space** closes its session on the server and stops
+  its sync. The space stays in the app with its notes; only the same
+  account can sign in to it again. Another account gets a space of its
+  own.
+- **Remove this space…** takes it off the device. No note is deleted:
+  its folder is renamed `<folder> (removed <date>)` in the notes folder,
+  and the app never touches it again. Nothing changes on the server. For
+  the Local space, the version history and the access given to AI
+  assistants go; the notes stay in that folder.
+
+### Copying or moving a brain to another space
+
+*Copy to another space…* is in the menu of the brains (and in the list
+of brains). It creates a new brain in the other space and copies every
+file to it.
+
+- **Copy is the default.** The brain stays where it is; the two are then
+  separate brains. From the Local space you can tick *Then remove the
+  brain from this space*: once every file is verified in the other
+  space, the brain leaves Local and its folder is kept in
+  `.memex-orphaned/` of the Local space, not deleted.
+- **A brain kept on a server is copied, never taken away from here.**
+  Deleting it on its server, for everyone it is shared with, is done
+  there, by its owner. Only the owner of a brain can copy it, and only
+  once it is in sync.
+- **Checked first.** The right to create brains and the quotas of the
+  target account are checked before anything is done; a refusal changes
+  nothing.
+- **Not carried:** the version history (the history of the copy starts
+  now), the people the brain is shared with, empty folders.
+- **Encrypted brains are not copied**: the copy would not be encrypted.
+- **Resumable.** The copy goes on if the app is closed in the meantime
+  and is finished at the next start. It is said done only when every
+  file of the copy has been compared with the original.
 
 ## Local mode
 
@@ -108,37 +160,16 @@ remembered.
   and the system suspends it in the background: the app says that AI
   assistants need a computer, or a server.
 
-Connecting the device to a server ends AI access on the device: the
-endpoint closes, the assistants approved in Local mode are revoked and
-the saved tunnel token is erased. Assistants then connect to the server.
+AI access belongs to the Local space. It stays as it is when other
+spaces are added, whichever space is on screen; a request of an
+assistant is answered from the Local space, and the app goes there when
+you review it. Removing the Local space closes the endpoint, revokes the
+assistants approved there and erases the saved tunnel token. The
+assistants of a server space connect to that server.
 
-**Connecting to a server later.** *Settings → This device → Connect to a
-server…* asks the same question as the first run, without the Local
-answer. After you sign in:
-
-- The app first checks that the account may create brains and that its
-  quotas (number of brains, storage) can take what the device holds. If
-  not, it refuses, says why, and the device stays in Local mode exactly
-  as it was.
-- It creates one new brain per local brain on the server, owned by the
-  account. If one cannot be created, those already created are deleted
-  again and the device stays in Local mode.
-- Each folder stays on the device and becomes the replica of its new
-  brain (renamed if the server gave the brain another address); the sync
-  engine uploads the notes. No local brain is quarantined or deleted.
-  Should the app stop half-way, it finishes at the next start.
-- The history recorded in Local mode is dropped: the history of each
-  brain starts again on the server. The notes themselves all are
-  uploaded.
-- If the app is killed between the creation of the brains on the server
-  and the moment it records the link, empty brains may remain on the
-  account; the notes are untouched and still in Local mode. Delete the
-  empty brains on the server and connect again.
-
-**Choosing Local after having used an account.** The replicas of the
-previous account are moved to the quarantine folder, like when changing
-account: Local mode starts with no brain and never takes over the copy of
-somebody else's brains.
+**Putting a Local brain on a server.** Add a space for the server, then
+copy or move the brain to it (see *Spaces*). Connecting to a server no
+longer sends the brains of the device anywhere by itself.
 
 Connected to a server, what works without a connection is reading,
 searching and editing the notes already synced; the changes are sent when
@@ -182,26 +213,36 @@ GNOME; plain GNOME needs the *AppIndicator* extension).
 | Android | `Android/data/io.github.mlafraise.memex/files/Documents` on the shared storage | the app's private storage | the app's private storage |
 | iOS | the app's *Documents* folder (*Files → On My iPhone → Memex*) | the app's container | the app's container |
 
-- **Notes** are plain files, one folder per brain. On desktop the folder
-  can be changed in *Settings → This device*; the app moves the files.
+- **Notes** are plain files: one folder per space in the notes folder,
+  and one folder per brain inside it — `~/Memex/Local/journal/`,
+  `~/Memex/memex.example.org/agency/`. The folder of a space is named
+  after its server (`Local` for the Local space) and keeps that name. On
+  desktop the notes folder can be changed in *Settings → This device*;
+  the app moves the files of every space.
+  An installation that predates spaces keeps its brains where they were,
+  directly in the notes folder: nothing is moved or downloaded again, and
+  the paths other programs know (an Obsidian vault, a backup job) keep
+  working. Spaces added later get folders of their own next to them.
 - **App data** holds the local database, the local history, the search
-  index, the sync state and `desktop.json` (server address, account, or
-  the fact that the app is in Local mode).
+  index, the sync state — one set per space — and `desktop.json` (the spaces: server
+  address and account of each, and which one is shown).
   The choice between the official instance and a self-hosted server is
   not stored apart: it is what the server address says.
   Everything in it can be rebuilt from the server and the notes; in
   Local mode the history exists nowhere else.
-- **The app token** (the only credential kept) is in the system keychain
-  on desktop (Keychain, Credential Manager, Secret Service), and falls
-  back to the file `credentials` (owner-only) in the app data folder
-  when there is no keychain. On Android and iOS it is always that file,
-  inside the app's sandbox.
+- **The app token of each server space** (the only credential kept) is
+  in the system keychain on desktop (Keychain, Credential Manager,
+  Secret Service), under an entry of its own, and falls back to a file
+  `credentials` (owner-only) in the app data of that space when there is
+  no keychain. On Android and iOS it is always that file, inside the
+  app's sandbox. A token is only ever sent to the server of its space.
 - **Logs**: `memex.log`, rotated at 2 MB, five files kept. When the app
   cannot start, its error dialog has an *Open logs folder* button.
 
 Uninstalling the app leaves the notes and the app data in place on
-desktop. Delete the folders above to remove them; disconnect in
-*Settings → This device* first to close the session on the server.
+desktop. Delete the folders above to remove them; sign out of each
+space in *Settings → This device* first to close its session on the
+server.
 
 ## Tray icon (desktop)
 
@@ -293,10 +334,11 @@ runs (`xdg-mime`); on the other systems by the installer.
   over USB), but the folder cannot be moved.
 - **Linux auto-update is for the AppImage only** (see above).
 - **No Linux arm64, no Windows arm64, no 32-bit Android** builds yet.
-- **One account per device user.** Connecting to another server or
-  account moves the previous replicas to the quarantine folder
-  ([desktop.md](desktop.md)). Brains made in Local mode are the
-  exception: they are uploaded to the account (see *Local mode*).
+- **A space cannot be renamed, and its folder cannot be chosen.**
+- **A brain kept on a server is copied to another space, not moved**
+  (see *Spaces*); encrypted brains are not copied at all.
+- **Search is per space.** There is no search across spaces.
+- **One Local space per device.**
 - **AI assistants in Local mode: computers only**, and the tunnel needs
   `cloudflared` already installed. A web page of another site (an
   assistant running in a browser tab) cannot use the loopback address; it

@@ -14,4 +14,5 @@ mod realtime;
 mod renames;
 mod rights;
 mod security;
+mod spaces;
 mod tls;

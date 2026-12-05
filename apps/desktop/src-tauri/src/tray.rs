@@ -35,19 +35,35 @@ pub enum Status {
 }
 
 impl Status {
+    /// One line for every space: the one that most needs attention among
+    /// those signed in to a server speaks for all.
     pub fn of(state: &DesktopState) -> Status {
-        if state.mode == Some(ServerMode::Local) {
-            return Status::Local;
+        let worst = state
+            .spaces
+            .iter()
+            .filter(|space| space.connected)
+            .map(|space| match space.status {
+                SyncStatus::Idle => Status::Idle,
+                SyncStatus::Syncing => Status::Syncing,
+                SyncStatus::Offline => Status::Offline,
+                SyncStatus::Error => Status::Error,
+            })
+            .max_by_key(|status| match status {
+                Status::Error => 3,
+                Status::Offline => 2,
+                Status::Syncing => 1,
+                _ => 0,
+            });
+        match worst {
+            Some(status) => status,
+            None if state.spaces.iter().any(|space| space.mode == ServerMode::Local) => Status::Local,
+            None => Status::Disconnected,
         }
-        if !state.connected {
-            return Status::Disconnected;
-        }
-        match state.sync.status {
-            SyncStatus::Idle => Status::Idle,
-            SyncStatus::Syncing => Status::Syncing,
-            SyncStatus::Offline => Status::Offline,
-            SyncStatus::Error => Status::Error,
-        }
+    }
+
+    /// There is a server to sync with.
+    pub fn can_sync(state: &DesktopState) -> bool {
+        state.spaces.iter().any(|space| space.connected)
     }
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -207,7 +223,7 @@ pub fn follow(app: &AppHandle) {
         loop {
             let now = {
                 let state = states.borrow_and_update();
-                (Status::of(&state), state.connected, Lang::of(&state.language))
+                (Status::of(&state), Status::can_sync(&state), Lang::of(&state.language))
             };
             if shown != Some(now) {
                 shown = Some(now);
@@ -258,34 +274,83 @@ pub fn explain_once(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memex_desktop::SyncOverview;
+    use memex_desktop::{SpaceState, SyncOverview};
 
-    fn state(connected: bool, status: SyncStatus) -> DesktopState {
+    fn space(mode: ServerMode, connected: bool, status: SyncStatus) -> SpaceState {
+        SpaceState {
+            id: "s".into(),
+            name: "Space".into(),
+            mode,
+            server_url: None,
+            user: None,
+            connected,
+            folder: "/tmp/Memex/Space".into(),
+            status,
+            pending: 0,
+            error: None,
+        }
+    }
+
+    fn with(spaces: Vec<SpaceState>) -> DesktopState {
         DesktopState {
             desktop: true,
-            connected,
+            connected: false,
             server_url: None,
             mode: None,
             hosted_url: String::new(),
             user: None,
             local_folder: "/tmp/Memex".into(),
+            notes_folder: "/tmp/Memex".into(),
             version: "0.0.0".into(),
             language: "en".into(),
-            sync: SyncOverview { status, ..Default::default() },
+            sync: SyncOverview::default(),
+            space: None,
+            spaces,
+            moves: Vec::new(),
         }
+    }
+
+    fn state(connected: bool, status: SyncStatus) -> DesktopState {
+        with(vec![space(ServerMode::SelfHosted, connected, status)])
     }
 
     #[test]
     fn status_follows_the_core() {
+        assert_eq!(Status::of(&with(Vec::new())), Status::Disconnected);
         assert_eq!(Status::of(&state(false, SyncStatus::Idle)), Status::Disconnected);
         // Before a connection there is nothing to be offline from.
         assert_eq!(Status::of(&state(false, SyncStatus::Offline)), Status::Disconnected);
-        let local = DesktopState { mode: Some(ServerMode::Local), ..state(false, SyncStatus::Idle) };
+        let local = with(vec![space(ServerMode::Local, false, SyncStatus::Idle)]);
         assert_eq!(Status::of(&local), Status::Local);
+        assert!(!Status::can_sync(&local));
         assert_eq!(Status::of(&state(true, SyncStatus::Idle)), Status::Idle);
         assert_eq!(Status::of(&state(true, SyncStatus::Syncing)), Status::Syncing);
         assert_eq!(Status::of(&state(true, SyncStatus::Offline)), Status::Offline);
         assert_eq!(Status::of(&state(true, SyncStatus::Error)), Status::Error);
+    }
+
+    #[test]
+    fn several_spaces_show_the_one_that_needs_attention() {
+        let server = |connected, status| space(ServerMode::SelfHosted, connected, status);
+        let local = space(ServerMode::Local, false, SyncStatus::Idle);
+        // A server next to the Local space: the server is what syncs.
+        let both = with(vec![local.clone(), server(true, SyncStatus::Syncing)]);
+        assert_eq!(Status::of(&both), Status::Syncing);
+        assert!(Status::can_sync(&both));
+        // One server down does not hide behind one that is fine, and a
+        // space that is signed out says nothing.
+        let mixed = with(vec![
+            server(true, SyncStatus::Idle),
+            server(true, SyncStatus::Offline),
+            server(false, SyncStatus::Error),
+        ]);
+        assert_eq!(Status::of(&mixed), Status::Offline);
+        let failing = with(vec![server(true, SyncStatus::Offline), server(true, SyncStatus::Error)]);
+        assert_eq!(Status::of(&failing), Status::Error);
+        // Signed out everywhere, with the Local space still there.
+        let closed = with(vec![local, server(false, SyncStatus::Idle)]);
+        assert_eq!(Status::of(&closed), Status::Local);
+        assert!(!Status::can_sync(&closed));
     }
 
     #[test]

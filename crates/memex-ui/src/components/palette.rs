@@ -25,6 +25,8 @@ enum Action {
     RightPanel,
     Explorer,
     SignOut,
+    /// Desktop app: show another space.
+    Space(String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -88,14 +90,37 @@ fn commands(state: AppState) -> Vec<Item> {
             ));
         }
     }
+    // Desktop app with several spaces: brains are listed with the space
+    // they belong to, and the other spaces are one command away.
+    let (here, others) = state.desktop.with_untracked(|d| match d {
+        Some(d) if d.spaces.len() > 1 => (
+            d.current_space().map(|s| s.name.clone()).unwrap_or_default(),
+            d.spaces.iter().filter(|s| Some(&s.id) != d.space.as_ref()).cloned().collect::<Vec<_>>(),
+        ),
+        _ => (String::new(), Vec::new()),
+    });
     for b in state.brains.get_untracked() {
         if b.slug != slug {
-            out.push(command(
+            let mut item = command(
                 "brain",
                 ta("ui-switch-to-brain", &[("brain", &b.name)]),
                 Action::Go(url_for(&b.slug, "")),
-            ));
+            );
+            item.detail = here.clone();
+            out.push(item);
         }
+    }
+    for space in others {
+        let mut item = command(
+            "layers",
+            ta("ui-switch-to-space", &[("space", &space.name)]),
+            Action::Space(space.id.clone()),
+        );
+        item.detail = space.account();
+        out.push(item);
+    }
+    if state.is_desktop_untracked() {
+        out.push(command("plus", t("ui-space-add"), Action::Go("/connect?add=1".into())));
     }
     if state.me_untracked().map(|m| m.can_create_brain).unwrap_or(false) {
         out.push(command("plus", t("ui-new-brain"), Action::Modal(Modal::NewBrain)));
@@ -138,6 +163,7 @@ fn run(state: AppState, action: Action) {
         Action::RightPanel => state.toggle_right(),
         Action::Explorer => state.toggle_explorer(),
         Action::SignOut => state.sign_out(),
+        Action::Space(id) => crate::components::spaces::switch_space(id, "/"),
     }
 }
 

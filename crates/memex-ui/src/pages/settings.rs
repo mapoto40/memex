@@ -86,6 +86,11 @@ fn SettingsPage(tab: String, local: bool) -> impl IntoView {
                     }
                 }).collect_view()}
             </nav>
+            // Which space the settings of an account belong to; what is
+            // about the device says so on its own page.
+            {(tab != "device").then(|| view! {
+                <crate::components::spaces::SpaceNote device={tab == "appearance"} />
+            })}
             {body}
         </section>
     }
@@ -258,20 +263,16 @@ fn More() -> impl IntoView {
 #[component]
 fn Device() -> impl IntoView {
     let state = app();
-    let folder = RwSignal::new(
-        state.desktop.with_untracked(|d| d.as_ref().map(|d| d.local_folder.clone()).unwrap_or_default()),
-    );
+    let folder =
+        RwSignal::new(state.desktop.with_untracked(|d| d.as_ref().map(|d| d.notes()).unwrap_or_default()));
     let editing = RwSignal::new(false);
     let disconnecting = RwSignal::new(false);
-    let remove_data = RwSignal::new(false);
-    let typed = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let can_update = util::in_shell();
     spawn_local(async move { state.load_desktop().await });
 
     let desktop = move || state.desktop.get().unwrap_or_default();
-    let host = move || crate::logic::paths::host_of(&desktop().server_url.unwrap_or_default()).to_string();
     let save_folder = move |e: SubmitEvent| {
         e.prevent_default();
         let wanted = folder.get_untracked().trim().to_string();
@@ -284,7 +285,7 @@ fn Device() -> impl IntoView {
             .await
             {
                 Ok(d) => {
-                    folder.set(d.local_folder.clone());
+                    folder.set(d.notes());
                     state.set_desktop(d);
                     editing.set(false);
                     state.success(tu("ui-saved"));
@@ -295,27 +296,20 @@ fn Device() -> impl IntoView {
     };
     let disconnect = move |e: SubmitEvent| {
         e.prevent_default();
-        let remove = remove_data.get_untracked();
-        // Deleting the local notes asks for the server name, typed.
-        if remove && typed.get_untracked().trim() != host() {
-            return;
-        }
         busy.set(true);
         spawn_local(async move {
-            match api::exec("POST", "/desktop/disconnect", Some(&json!({ "remove_local_data": remove })))
-                .await
-            {
+            let body = json!({ "space": api::space(), "remove_local_data": false });
+            match api::exec("POST", "/desktop/disconnect", Some(&body)).await {
+                // The window starts again: the space now asks to sign in.
                 Ok(()) => {
-                    crate::realtime::disconnect();
-                    state.brains.set(Vec::new());
-                    state.brains_loaded.set(false);
-                    state.load_status().await;
-                    state.load_desktop().await;
-                    crate::state::nav_replace("/connect");
+                    api::set_space("");
+                    util::assign("/");
                 }
-                Err(e) => error.set(Some(e.text())),
+                Err(e) => {
+                    error.set(Some(e.text()));
+                    busy.set(false);
+                }
             }
-            busy.set(false);
         });
     };
     // Result of the last update check: (translation key, version).
@@ -337,28 +331,28 @@ fn Device() -> impl IntoView {
             checking.set(false);
         });
     };
-    let change_folder =
-        move |_| {
-            spawn_local(async move {
-                use crate::components::sync::{choose_folder, FolderChoice};
-                match choose_folder().await {
-                    FolderChoice::NoPicker => {
-                        folder.set(state.desktop.with_untracked(|d| {
-                            d.as_ref().map(|d| d.local_folder.clone()).unwrap_or_default()
-                        }));
-                        editing.set(true);
-                    }
-                    FolderChoice::Canceled => {}
-                    FolderChoice::Saved => state.success(tu("ui-saved")),
-                    FolderChoice::Failed(message) => state.error_text(message),
+    let change_folder = move |_| {
+        spawn_local(async move {
+            use crate::components::sync::{choose_folder, FolderChoice};
+            match choose_folder().await {
+                FolderChoice::NoPicker => {
+                    folder.set(
+                        state.desktop.with_untracked(|d| d.as_ref().map(|d| d.notes()).unwrap_or_default()),
+                    );
+                    editing.set(true);
                 }
-            });
-        };
+                FolderChoice::Canceled => {}
+                FolderChoice::Saved => state.success(tu("ui-saved")),
+                FolderChoice::Failed(message) => state.error_text(message),
+            }
+        });
+    };
     let self_update = move || state.app_info.with(|i| i.as_ref().map(|i| i.self_update).unwrap_or(true));
 
     let local = move || state.is_local();
 
     view! {
+        <crate::components::spaces::SpaceNote device=true />
         <div class="panel" data-panel="device">
             <h2>{tr("ui-settings-device")}</h2>
             <dl class="kv">
@@ -379,7 +373,7 @@ fn Device() -> impl IntoView {
                     <Show
                         when=move || editing.get()
                         fallback=move || view! {
-                            <span class="mono" data-field="folder">{move || desktop().local_folder}</span> " "
+                            <span class="mono" data-field="folder">{move || desktop().notes()}</span> " "
                             <button class="btn small" type="button" data-action="change-folder" on:click=change_folder>{tr("ui-change")}</button>
                         }
                     >
@@ -408,6 +402,56 @@ fn Device() -> impl IntoView {
                 </dd>
             </dl>
         </div>
+        <div class="panel" data-panel="spaces">
+            <h2>{tr("ui-spaces")}</h2>
+            <p class="muted">{tr("ui-spaces-hint")}</p>
+            <div class="table-wrap">
+                <table class="table" data-table="spaces">
+                    <tbody>
+                        {move || {
+                            let d = desktop();
+                            let current = d.space.clone();
+                            d.spaces.into_iter().map(|space| {
+                                let on = current.as_deref() == Some(space.id.as_str());
+                                let (id, removed) = (space.id.clone(), space.id.clone());
+                                view! {
+                                    <tr data-space=space.id.clone() data-space-name=space.name.clone() data-current=on.to_string()>
+                                        <td>
+                                            <strong>{space.name.clone()}</strong>
+                                            {space.mode.map(|mode| view! { " " <span class="pill neutral" data-mode=mode.as_str()>{tr(mode.label_key())}</span> })}
+                                            <div class="muted" style="font-size:12px">{space.account()}</div>
+                                        </td>
+                                        <td class="hide-m">
+                                            <span class="mono" data-field="space-folder">{space.folder.clone()}</span>
+                                            <div class="muted" style="font-size:12px" data-field="space-status">{tr(space.status_key())}</div>
+                                        </td>
+                                        <td class="actions">
+                                            {if on {
+                                                view! { <span class="pill ok" data-field="current">{tr("ui-space-shown")}</span> }.into_any()
+                                            } else {
+                                                view! {
+                                                    <button class="btn small" type="button" data-action="switch-space"
+                                                        on:click=move |_| crate::components::spaces::switch_space(id.clone(), "/settings/device")>
+                                                        {tr("ui-space-open")}
+                                                    </button>
+                                                }.into_any()
+                                            }}
+                                            <button class="btn small danger" type="button" data-action="remove-space"
+                                                on:click=move |_| state.modal.set(Some(crate::state::Modal::RemoveSpace { space: removed.clone() }))>
+                                                {tr("ui-space-remove-short")}
+                                            </button>
+                                        </td>
+                                    </tr>
+                                }
+                            }).collect_view()
+                        }}
+                    </tbody>
+                </table>
+            </div>
+            <div class="row">
+                <a class="btn" href="/connect?add=1" data-action="add-space">{icon("plus")}{tr("ui-space-add")}</a>
+            </div>
+        </div>
         <Show when=local>
             <div class="panel" data-panel="local-mode">
                 <h2>{tr("ui-local-title")}</h2>
@@ -415,17 +459,9 @@ fn Device() -> impl IntoView {
                 <p>{tr("ui-local-limits")}</p>
                 <p>{tr("ui-local-ai")}</p>
                 <p><strong>{tr("ui-local-backup")}</strong></p>
+                <p class="muted" data-note="local-later">{tr("ui-local-later")}</p>
             </div>
             <crate::components::ai::AiAccess />
-            <div class="panel" data-panel="connect-server">
-                <h2>{tr("ui-local-connect-title")}</h2>
-                <p class="muted">{tr("ui-connect-adopt-explain")}</p>
-                <p class="muted">{tr("ui-connect-adopt-history")}</p>
-                <p class="muted">{tr("ui-connect-adopt-refusal")}</p>
-                <div class="row">
-                    <a class="btn" href="/connect" data-action="connect-server">{tr("ui-local-connect")}</a>
-                </div>
-            </div>
         </Show>
         <Show when=move || !local()>
         <div class="panel" data-panel="sync">
@@ -438,8 +474,6 @@ fn Device() -> impl IntoView {
             <p class="muted" data-note="change-server">{tr("ui-device-change-server-hint")}</p>
             <div class="row">
                 <button class="btn danger" type="button" data-action="disconnect" on:click=move |_| {
-                    remove_data.set(false);
-                    typed.set(String::new());
                     error.set(None);
                     disconnecting.set(true);
                 }>{tr("ui-device-disconnect")}</button>
@@ -450,22 +484,12 @@ fn Device() -> impl IntoView {
             <crate::components::ui::Dialog title=Signal::derive(|| t("ui-device-disconnect")) on_close=move |_| disconnecting.set(false)>
                 <form class="form" on:submit=disconnect>
                     <p>{tr("ui-device-disconnect-explain")}</p>
-                    <label class="check">
-                        <input type="checkbox" name="remove_local_data" bind:checked=remove_data />
-                        <span>{tr("ui-device-remove-data")}</span>
-                    </label>
-                    <Show when=move || remove_data.get()>
-                        <p class="notice warn">{tr("ui-device-remove-warning")}</p>
-                        <label class="field">
-                            <span class="field-label">{move || ta("ui-brain-delete-type", &[("name", &host())])}</span>
-                            <input type="text" name="confirm-host" autocomplete="off" bind:value=typed />
-                        </label>
-                    </Show>
+                    <p class="muted" data-note="disconnect-keeps">{tr("ui-device-disconnect-keeps")}</p>
                     <FormError error=error />
                     <div class="dialog-actions">
                         <button class="btn" type="button" on:click=move |_| disconnecting.set(false)>{tr("ui-cancel")}</button>
                         <button class="btn danger" type="submit" data-action="disconnect-confirm"
-                            disabled=move || busy.get() || (remove_data.get() && typed.get().trim() != host())>
+                            disabled=move || busy.get()>
                             {tr("ui-device-disconnect")}
                         </button>
                     </div>

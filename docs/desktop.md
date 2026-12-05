@@ -9,7 +9,8 @@ window, tray icon and installer (the *shell*) are a thin layer on top of it.
 
 ## Architecture
 
-The app is a **local, single-user Memex instance plus a sync engine**.
+The app is a **local, single-user Memex instance plus a sync engine**,
+once per space (*Spaces* below); the drawing shows one.
 
 ```
  window ──HTTP──▶ local API front (127.0.0.1, per-launch secret)
@@ -17,7 +18,7 @@ The app is a **local, single-user Memex instance plus a sync engine**.
                     ├─ content ─────────▶ local instance (memex-api + memex-service)
                     │                         │ reads and writes
                     │                         ▼
-                    │                    ~/Memex/<brain>/ …        ◀── Obsidian, any editor
+                    │                    ~/Memex/<space>/<brain>/ … ◀── Obsidian, any editor
                     │                         ▲ pull / push
                     ├─ desktop/* ───────▶ sync engine (memex-sync) ◀─▶ remote server
                     │
@@ -64,37 +65,115 @@ remote server: the front answers everything itself.
 - **Deleting a brain** retires it like a replica the account lost: the
   folder goes to `.memex-orphaned/<slug>-<timestamp>/`, the history and
   the index are dropped.
-- **Connecting** hands the brains to the account (*Adoption* below).
-- **Starting Local mode after an account was used** quarantines the
-  replicas that account left, as for another account.
+- **Other spaces.** The Local space is one space among others (below):
+  adding a server changes nothing in it, and a brain only goes to a
+  server when the user copies or moves it there.
 
-### Adoption of local brains
+### Spaces
 
-`POST desktop/connect` from Local mode:
+The app holds several **spaces**: accounts on servers, and at most one
+Local space. Each space is a local instance of its own — database,
+history, index, sync state, token, sync engine — and the front sends
+each request to the space it names.
 
-1. signs in, then asks the server whether the account may create brains
-   (`GET /me`) and whether its quotas take the number and total size of
-   the local brains (`GET /me/usage`). A refusal closes the session just
-   opened and changes nothing (`error-adopt-not-allowed`,
-   `error-adopt-quota-brains`, `error-adopt-quota-storage`);
-2. creates one brain per local brain (`POST /brains`). If one fails, the
-   brains already created are deleted and the session is closed;
-3. writes `desktop.json` with the connection and a journal (`adopting`:
-   local id and slug, remote id and slug, name);
-4. for each entry: moves the folder to `.memex-adopt-<remote id>` and
-   detaches the local brain (its history and index go); once every
-   folder is aside, the local user becomes the account; then each folder
-   is moved to the remote slug, attached as the replica of the remote
-   brain and reconciled. A folder already at that place and holding files
-   is quarantined first, never merged;
-5. clears the journal and starts the sync engine, which uploads the
-   files as local additions.
+- **Routing.** The page sends `X-Memex-Space: <space id>` with every
+  request; without the header a request goes to the current space
+  (images, downloads, the event stream). A header that names a space
+  which left the device is refused (409 `error-space-gone`) rather than
+  served by another one. The page starts again from `/` whenever the
+  current space changes, so nothing of one space stays on screen in
+  another. With no space at all an empty instance answers `/status`.
+- **One account, one server, for good.** A space is created for the
+  account that signs in and never changes hands: signing in again to a
+  space whose session was closed is refused for any other account
+  (`error-space-account`), and another account or another server always
+  gets a new space. The address and the token of a space are kept and
+  used together, so a token is only ever sent to the server it came
+  from.
+- **Independent.** Each server space has its own `SyncManager`; an
+  unreachable server or a closed session stops that space only.
+  `POST desktop/sync` runs a pass in every space that is signed in.
+- **Signing out** (`POST desktop/disconnect`) closes the session and
+  forgets the token; the replicas stay where they are.
+- **Removing** (`POST desktop/spaces/remove`) first writes the intent in
+  `desktop.json` (`removing`: the name of the folder to move to), then
+  moves the notes aside — one rename of `<notes>/<folder>` to
+  `<notes>/<folder> (removed <date> <time>)`, or, for a space whose
+  brains sit directly in the notes folder, each brain folder into
+  `<notes>/<name> (removed …)/` — then deletes the internals of the
+  space and its token, then drops the entry. A removal cut short is
+  finished at the next start; the space is hidden meanwhile. Nothing in
+  the notes folder is ever deleted. Refused while a brain is being
+  copied from or to the space.
 
-Steps 4 and 5 are idempotent and are run again at startup while the
-journal is not empty; until then nothing is synced. Connecting as
-another account while a journal exists is refused
-(`error-adopt-unfinished`). A stop between steps 2 and 3 leaves empty
-brains on the server and the device in Local mode, untouched.
+#### Layout and migration
+
+New spaces keep their brains in `<notes>/<folder>/<slug>` and their
+internals in `app_data_dir/spaces/<space id>/`. `<folder>` is fixed when
+the space is created: `Local`, or the host of the server with what a
+file name cannot hold replaced (`memex.example.org`, `127.0.0.1-8787`),
+with ` 2`, ` 3`… when a folder or another space already has the name
+(compared without case).
+
+An installation from before spaces had one connection, its brains
+directly in the notes folder and its internals directly in
+`app_data_dir`. It becomes a one-space installation **in place**: the
+first start rewrites `desktop.json` (written whole to a temporary file,
+then renamed) into a list with one space whose `folder` is empty,
+meaning "directly in the notes folder", and whose internals stay at
+`app_data_dir/{data,sync,credentials}`. No file is moved, no state is
+rebuilt, the keychain entry is the same: nothing is downloaded again,
+nothing is quarantined, and a stop at any point leaves either the old
+file or the new one, both readable. The alternative — moving the brains
+into a folder of their own — was not taken: it breaks every path other
+programs hold (Obsidian vaults, backup jobs), needs a multi-step move
+that can stop half-way, and gains nothing but uniformity.
+
+Next to such a space, the folder of a new space is never a name a brain
+could take (slugs are lowercase letters, digits and dashes): `Local
+space`, `<host> space`. An interrupted adoption journal of the old
+format (`adopting`) is carried over and finished by the space it belongs
+to. A `desktop.json` written by this version is not read by older ones.
+
+### Copying a brain to another space
+
+`POST desktop/moves` copies a brain of one space to another. It is a
+copy: the source is only ever removed when it is a Local brain and the
+caller asked for `"mode": "move"`.
+
+1. **Checks, before anything is done.** Source: the brain exists; for a
+   server space, the account owns it, it is idle with nothing pending,
+   and it is not encrypted (`error-move-not-owner`,
+   `error-move-not-synced`, `error-move-encrypted`); `move` from a
+   server space is refused (`error-move-source-server`). Target server:
+   the account may create brains and its quotas take the brain
+   (`error-adopt-not-allowed`, `error-adopt-quota-brains`,
+   `error-adopt-quota-storage`).
+2. **The target brain is created** (on the server, then attached as a
+   replica; or in the Local instance) and the transfer is written in
+   `desktop.json` (`transfers`: source and target space and brain,
+   stage `copying`).
+3. **Copying.** Every file of the source folder is copied to the target
+   folder through a temporary file and a no-replace rename: a file that
+   is already there with the same content is skipped, one with another
+   content stops the transfer (`error-move-verify`) — nothing is ever
+   overwritten. The trees are then compared.
+4. **Uploading** (server target). The sync engine of the target space
+   sends the files; the transfer waits until the brain is idle with
+   nothing pending, then compares the server's snapshot
+   (`GET /sync/{brain}/snapshot`) with the copied tree, hash by hash.
+5. **Done**, or, for a `move`, the source folder is compared once more
+   with what was copied — an edit made in the meantime leaves the brain
+   in its space (`error-move-source-changed`) — and the Local brain is
+   retired to `.memex-orphaned/<slug>-<timestamp>/`, like a deleted
+   Local brain.
+
+Each stage is idempotent and the transfer is resumed from its stage at
+startup. A transfer that cannot go on is marked `failed` with a code and
+stays listed until dismissed; what was copied stays in the target space.
+A stop between the creation of the brain on the server and the write of
+the journal leaves an empty brain on the account, to delete there.
+History, grants, shares and empty folders are not carried.
 
 ### What the shell calls
 
@@ -151,6 +230,7 @@ Under `/api/v1`:
 
 | Request | Answered by |
 |---|---|
+| any request | sent to the space named by `X-Memex-Space`, else to the current one |
 | `GET /status` | local instance; adds `"desktop": true`, `"connected"` and `"local"` (Local mode); `setup_required` is always `false` |
 | `GET /me` | local instance |
 | `GET /brains`, `GET /brains/{b}` | local instance |
@@ -201,7 +281,16 @@ All under `/api/v1/desktop/`. Errors use the usual
   { "desktop": true, "connected": true, "server_url": "https://memex.example.org",
     "mode": "self_hosted", "hosted_url": "https://app.openmemex.dev",
     "user": { "name": "Ada", "email": "ada@example.org" },
-    "local_folder": "/home/ada/Memex", "version": "0.1.0", "language": "en",
+    "local_folder": "/home/ada/Memex/memex.example.org", "notes_folder": "/home/ada/Memex",
+    "version": "0.1.0", "language": "en",
+    "space": "01JEX…",
+    "spaces": [ { "id": "01JEX…", "name": "memex.example.org", "mode": "self_hosted",
+                  "server_url": "https://memex.example.org",
+                  "user": { "name": "Ada", "email": "ada@example.org" }, "connected": true,
+                  "folder": "/home/ada/Memex/memex.example.org",
+                  "status": "idle", "pending": 0, "error": null } ],
+    "moves": [ { "id": "…", "name": "Journal", "from_space": "…", "to_space": "01JEX…",
+                 "to_slug": "journal", "remove_source": false, "stage": "uploading", "error": null } ],
     "sync": { "status": "idle", "last_sync": 1764771234, "error": null,
       "brains": [ { "id": "…", "slug": "agency", "name": "Agency", "level": "editor",
                     "status": "idle", "pending": 0, "last_sync": 1764771234, "error": null,
@@ -209,6 +298,14 @@ All under `/api/v1/desktop/`. Errors use the usual
                                      "conflict_path": "plan (conflict Ada 2026-12-03 1432).md",
                                      "kind": "conflict" } ] } ] } }
   ```
+
+  `connected`, `server_url`, `mode`, `user`, `local_folder` and `sync`
+  describe the current space (`space`); they are empty while it is
+  signed out or while there is no space. `notes_folder` is the folder
+  that holds every space, `spaces[].folder` the folder of the brains of
+  each. `spaces[].connected` is false for the Local space and for a
+  space whose session was closed. `moves` lists the brains being copied
+  to another space (`stage`: `copying`, `uploading`, `done`, `failed`).
 
   `hosted_url` is the official instance, offered as "Hosted by
   OpenMemex". `mode` is `hosted` when `server_url` is that instance (same
@@ -227,15 +324,17 @@ All under `/api/v1/desktop/`. Errors use the usual
   deleted or moved. `error` holds an error code; `error-unauthorized` means
   the server closed the session and the user must connect again.
 
-- `POST connect` with `{ "mode"?, "server_url"?, "method", "email",
-  "password", "name"?, "invitation"?, "setup_key"? }` → state.
+- `POST connect` with `{ "mode"?, "space"?, "server_url"?, "method",
+  "email", "password", "name"?, "invitation"?, "setup_key"? }` → state.
+  Adds a space and makes it the current one.
   `mode` is `hosted` (the official instance: `server_url` is ignored, the
   address comes from the app) or `self_hosted` (the default: the address
   in `server_url`). With `"mode": "local"` nothing else is needed:
   `name` (default "Local") and `locale` (`en`, `fr`) describe the
-  identity of the device, no server is contacted and the app enters
-  Local mode. Called from Local mode with a server mode, it hands the
-  local brains to the account (see *Adoption of local brains*).
+  identity of the device, no server is contacted and the Local space is
+  created (or shown, when the device already has one). With `space`,
+  the account of that space signs in to it again, on its server; any
+  other account is refused (`error-space-account`).
   `method` is `password` (sign in), `invitation` (accept the invitation —
   `invitation` is the token or the whole link — then sign in) or
   `setup_key` (create the first administrator of a fresh server, then sign
@@ -245,23 +344,33 @@ All under `/api/v1/desktop/`. Errors use the usual
   network plain `http://` is tried next. Plain HTTP to any other host is
   refused unless `allow_insecure` is set. Error codes: `error-server-url-invalid`,
   `error-server-insecure`, `error-server-unreachable`, `error-server-tls`,
-  `error-server-not-memex`, `error-already-connected`, the adoption codes
-  (`error-adopt-not-allowed`, `error-adopt-quota-brains`,
-  `error-adopt-quota-storage`, `error-adopt-unfinished`), or the server's
-  own (`error-credentials`, …).
-- `POST disconnect` with `{ "remove_local_data": bool }` → state. Closes
-  the session on the server (best effort) and forgets the token. Replicas
-  are deleted only when `remove_local_data` is `true`; that includes
-  changes not yet synced, so the interface should show `pending` first.
-  Refused in Local mode (409 `error-local-mode`): there is no session to
-  close, and the notes exist nowhere else.
+  `error-server-not-memex`, `error-already-connected` (the account
+  already has a signed-in space on that server), `error-space-account`,
+  or the server's own (`error-credentials`, …).
+- `POST disconnect` with `{ "space"?, "remove_local_data": bool }` →
+  state. Signs a space (the current one by default) out: closes the
+  session on the server (best effort) and forgets the token. The space
+  and its replicas stay. With `remove_local_data` the space is removed
+  as by `spaces/remove`: its notes are moved aside, never deleted.
+  Refused for the Local space (409 `error-local-mode`): there is no
+  session to close.
+- `POST spaces/current` with `{ "space" }` → state. Makes a space the
+  one the window shows.
+- `POST spaces/remove` with `{ "space" }` → state. Takes a space off the
+  device (see *Spaces*).
+- `POST moves` with `{ "brain", "from"?, "to", "mode"? }` → state.
+  Copies a brain (`from` defaults to the current space; `mode` is `copy`
+  or `move`) — see *Copying a brain to another space*.
+  `POST moves/{id}/dismiss` forgets a transfer that is done or failed.
 - `POST sync` and the sync status mean nothing in Local mode: the pass
   has no brain to visit.
-- `POST sync` → state, after a pass on every brain (at most 60 s).
-- `POST open-folder` with `{ "brain"? }` → `{ "path" }`. The shell reveals
-  the folder; the core only says where it is.
-- `POST settings` with `{ "local_folder"? }` → state. Moves every replica
-  (and the quarantine) to another folder: syncing stops, no local request
+- `POST sync` → state, after a pass on every brain of every space that is
+  signed in (at most 60 s).
+- `POST open-folder` with `{ "brain"? }` → `{ "path" }`: the folder of
+  the current space, or of one of its brains. The shell reveals the
+  folder; the core only says where it is.
+- `POST settings` with `{ "local_folder"? }` → state. Moves the notes
+  folder — every space, with what was set aside — to another folder: syncing stops, no local request
   is served during the move, a move that fails half-way is undone.
 
 ### Events
@@ -269,7 +378,10 @@ All under `/api/v1/desktop/`. Errors use the usual
 `GET /api/v1/events` carries the local instance's events (`changed`,
 `scope_changed`, `brains_changed`, `resync`) and, whenever the sync state
 changes — and once on connection —
-`{"type": "sync_state", "sync": {…same shape as in state…}}`.
+`{"type": "sync_state", "sync": {…same shape as in state…}}`. The stream
+is the one of the current space. Whenever the spaces or the transfers
+change it also carries
+`{"type": "spaces", "space", "spaces": […], "moves": […]}`.
 
 ## AI access in Local mode
 
@@ -371,7 +483,9 @@ the app's window.
 
 ### Credentials
 
-The app token (`mxs_…`) is the only credential kept. `SecretStore` has two
+The app token (`mxs_…`) of each server space is the only credential
+kept, one store per space (keyed by the internals folder of the space),
+so that the token of one space is never read for another. `SecretStore` has two
 implementations: the OS keychain (cargo feature `keychain`, enabled by the
 shell; falls back to the file when no keychain is available) and a file
 `credentials` in the application data folder with mode `0600`. The token
@@ -391,18 +505,26 @@ example `io.github.mlafraise.memex`) under the per-OS base path:
 
 Inside `app_data_dir`:
 
-- `data/` — the local instance: `memex.db`, `history/` (one git
-  repository per brain), `index/` (search), `trash/`;
-- `sync/` — one state file per brain (`<brain id>.json`: cursor, scope,
-  agreed hashes, hash cache, pending notes) and `brains.json`;
-- `desktop.json` — server address, account, chosen folder, device id;
-  `local` in Local mode, and `adopting` while local brains are being
-  handed to a server;
-- `credentials` — the app token, when the keychain is not used.
+- `desktop.json` — the spaces (id, name, folder, server address,
+  account, and the journals `adopting` and `removing`), the current
+  space, the transfers under way, the chosen notes folder, the device
+  id;
+- `spaces/<space id>/` — the internals of one space:
+  - `data/` — its local instance: `memex.db`, `history/` (one git
+    repository per brain), `index/` (search), `trash/`;
+  - `sync/` — one state file per brain (`<brain id>.json`: cursor,
+    scope, agreed hashes, hash cache, pending notes) and `brains.json`;
+  - `credentials` — its app token, when the keychain is not used;
+- `data/`, `sync/`, `credentials` directly in `app_data_dir` — the same,
+  for the space of an installation that predates spaces;
+- `idle/` — the empty instance that answers while there is no space.
 
-Inside the replicas folder: one folder per brain, named after its slug, and
-`.memex-orphaned/` (the quarantine). Everything in `app_data_dir` can be
-rebuilt from the server and the replicas; the replicas are plain files.
+Inside the notes folder: one folder per space (see *Layout and
+migration*), in it one folder per brain, named after its slug, and
+`.memex-orphaned/` (the quarantine of that space); and the folders of
+removed spaces, `<folder> (removed <date> <time>)`. Everything in
+`app_data_dir` can be rebuilt from the servers and the replicas; the
+replicas are plain files.
 In Local mode there is no server to rebuild from: the notes are the
 files, and the history in `data/history/` exists only there.
 
@@ -451,38 +573,9 @@ coalesced; a brain never runs two passes at once.
   if it held anything the server never received, the whole folder is moved
   to the quarantine as `<slug>-<timestamp>` instead. Rights given back
   bring the files back from the server.
-- **Another account.** Connecting as a different account (or to another
-  server) moves the replicas of the previous one to the quarantine: they
-  are neither shown to, nor uploaded by, the new account. Brains made in
-  Local mode are not replicas of anybody's brains and are adopted
-  instead.
-
-### The quarantine folder
-
-`.memex-orphaned/`, next to the brain folders, receives every file that
-had to leave a replica while holding content the server does not have:
-
-- `.memex-orphaned/<slug>/…` — refused edits and files from withdrawn
-  folders, at their original relative path;
-- `.memex-orphaned/<slug>-<timestamp>/` — whole replicas, and brains
-  deleted in Local mode.
-
-It is never synced, never indexed and never emptied by the app.
-
-### Files that are not synced
-
-The same rules decide what the local instance shows: a file that never
-syncs is not indexed, listed in the tree or recorded in the local history.
-
-- anything the server refuses as a path: `.git`, `.memex`, `.trash`,
-  names with control characters, a leading or trailing space, a trailing
-  dot;
-- `.DS_Store`, `Thumbs.db`;
-- editor swap, lock and temporary files: `*.swp`, `~$*`, `.~lock.*`,
-  `*.tmp`;
-- `.obsidian/workspace*.json` (per-device window layout). The rest of
-  `.obsidian/` syncs like any file;
-- symbolic links (neither followed nor synced).
+- **Another account.** Signing in as a different account, or to another
+  server, creates another space: the replicas of the first are neither
+  shown to, nor uploaded by, the second, and nothing is quarantined.
 
 ## Safety rules
 
@@ -504,15 +597,26 @@ user do; each has tests.
   such; files that are merely behind are updated.
 - After convergence a pass is a no-op: two devices do not send each other
   the same change for ever.
-- Connecting from Local mode never quarantines or deletes a local brain.
-  Every refusal happens before a folder is touched; once folders move,
-  the journal in `desktop.json` lets the next start finish the job.
+- A replica is never pointed at another server or account than the one
+  it came from: a space keeps the server and the account it was created
+  for, and the token of a space is only sent to its server.
+- Adding, signing out of, or removing a space deletes no note. A removal
+  moves folders aside and is journaled; so is a copy between spaces,
+  which never overwrites a file and removes its source only when asked,
+  after comparing every file.
+- Becoming a multi-space installation moves nothing (*Layout and
+  migration*).
 
 ## Limits
 
 - Empty folders are not synced (folders exist through their files).
-- The history recorded in Local mode is not uploaded when the device
-  connects to a server; it is dropped with the local brain.
+- A copy to another space carries the files only: not the history, the
+  grants or the shares. A brain kept on a server can be copied, not
+  moved; an encrypted brain cannot be copied.
+- A space cannot be renamed and its folder cannot be chosen. Search is
+  per space. A `desktop.json` that cannot be read is treated as a new
+  installation: the notes stay where they are, untouched, and are not
+  shown until the space is added again.
 - AI access in Local mode exists on computers only. The tunnel needs an
   installed `cloudflared`; the app does not download it. A tunnel is not
   reopened after a restart of the app or a move of the notes folder.

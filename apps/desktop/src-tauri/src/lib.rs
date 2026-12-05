@@ -101,7 +101,7 @@ impl Shell {
 
     /// The folder holding the notes right now (the user may have moved it).
     fn notes_folder(&self) -> Option<PathBuf> {
-        self.state().map(|s| PathBuf::from(s.local_folder)).or_else(|| self.dirs().map(|d| d.notes))
+        self.state().map(|s| PathBuf::from(s.notes_folder)).or_else(|| self.dirs().map(|d| d.notes))
     }
 
     /// Folders the app agrees to show in the file manager.

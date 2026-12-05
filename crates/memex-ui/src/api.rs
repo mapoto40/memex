@@ -10,6 +10,32 @@ use wasm_bindgen::JsValue;
 
 const BASE: &str = "/api/v1";
 
+/// Desktop app: names the space a request is for, so that nothing lands in
+/// another one if the app changes space while a request is on its way.
+const SPACE_HEADER: &str = "x-memex-space";
+
+thread_local! {
+    static SPACE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Desktop app: the space this window shows (empty anywhere else).
+pub fn space() -> String {
+    SPACE.with(|s| s.borrow().clone())
+}
+
+pub fn set_space(id: &str) {
+    SPACE.with(|s| *s.borrow_mut() = id.to_string());
+}
+
+fn spaced(request: RequestBuilder) -> RequestBuilder {
+    let space = space();
+    if space.is_empty() {
+        request
+    } else {
+        request.header(SPACE_HEADER, &space)
+    }
+}
+
 /// The upload limit of the server (50 MB).
 pub const MAX_UPLOAD: f64 = 50.0 * 1024.0 * 1024.0;
 
@@ -100,6 +126,9 @@ async fn check(res: Result<Response, gloo_net::Error>) -> Result<Response, ApiEr
         if err.is_unauthorized() {
             crate::state::on_unauthorized();
         }
+        if err.code == "error-space-gone" {
+            crate::state::on_space_gone();
+        }
         Err(err)
     }
 }
@@ -118,7 +147,7 @@ fn url(path: &str) -> String {
 }
 
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
-    parse(check(Request::get(&url(path)).send().await).await?).await
+    parse(check(spaced(Request::get(&url(path))).send().await).await?).await
 }
 
 fn builder(method: &str, path: &str) -> RequestBuilder {
@@ -133,7 +162,7 @@ fn builder(method: &str, path: &str) -> RequestBuilder {
 }
 
 async fn send_raw<B: Serialize>(method: &str, path: &str, body: Option<&B>) -> Result<Response, ApiError> {
-    let b = builder(method, path);
+    let b = spaced(builder(method, path));
     let res = match body {
         Some(body) => match b.json(body) {
             Ok(req) => req.send().await,
@@ -194,7 +223,7 @@ pub async fn read_text(brain: &str, path: &str, seq: Option<i64>) -> Result<Load
     if let Some(seq) = seq {
         u.push_str(&format!("?seq={seq}"));
     }
-    let res = check(Request::get(&u).cache(web_sys::RequestCache::NoStore).send().await).await?;
+    let res = check(spaced(Request::get(&u)).cache(web_sys::RequestCache::NoStore).send().await).await?;
     let hash = res.headers().get("x-memex-hash").unwrap_or_default();
     let text = res.text().await.map_err(|_| ApiError::network())?;
     Ok(Loaded { text, hash })
@@ -203,7 +232,7 @@ pub async fn read_text(brain: &str, path: &str, seq: Option<i64>) -> Result<Load
 /// Raw bytes of a file version (to restore a file that is not text).
 pub async fn read_bytes(brain: &str, path: &str, seq: i64) -> Result<JsValue, ApiError> {
     let u = format!("{}?seq={seq}", file_url(brain, path));
-    let res = check(Request::get(&u).cache(web_sys::RequestCache::NoStore).send().await).await?;
+    let res = check(spaced(Request::get(&u)).cache(web_sys::RequestCache::NoStore).send().await).await?;
     let bytes = res.binary().await.map_err(|_| ApiError::network())?;
     Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
 }
@@ -215,7 +244,7 @@ pub async fn write(brain: &str, path: &str, body: JsValue, query: &str) -> Resul
         u.push('?');
         u.push_str(query);
     }
-    let req = Request::put(&u).header("content-type", "application/octet-stream").body(body);
+    let req = spaced(Request::put(&u)).header("content-type", "application/octet-stream").body(body);
     let res = match req {
         Ok(req) => req.send().await,
         Err(e) => Err(e),

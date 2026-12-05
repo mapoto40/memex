@@ -31,7 +31,18 @@ async fn local_device() -> Device {
 
 /// Turns AI access on and returns the address of the endpoint.
 async fn ai_on(device: &Device) -> String {
-    let (status, ai) = device.post("/desktop/ai", json!({"enabled": true})).await;
+    ai_on_with(device, json!({"enabled": true})).await
+}
+
+/// The same on a port no other test asks for, for the tests that count on
+/// finding the endpoint at the same address after a restart.
+async fn ai_on_own_port(device: &Device) -> String {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    ai_on_with(device, json!({"enabled": true, "port": free})).await
+}
+
+async fn ai_on_with(device: &Device, body: Value) -> String {
+    let (status, ai) = device.post("/desktop/ai", body).await;
     assert_eq!(status, StatusCode::OK, "{ai}");
     assert_eq!((&ai["enabled"], &ai["listening"]), (&json!(true), &json!(true)), "{ai}");
     let url = ai["url"].as_str().unwrap();
@@ -691,10 +702,11 @@ async fn the_port_is_remembered_and_gives_way_when_taken() {
     device.stop().await;
 }
 
-/// AI access belongs to Local mode: a connected app has none, and leaving
-/// Local mode for a server closes the endpoint and revokes what was given.
+/// AI access belongs to the Local space: an app with server spaces only
+/// has none, adding a server space leaves it as it is, and removing the
+/// Local space closes the endpoint and forgets what was set up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ai_access_ends_with_local_mode() {
+async fn ai_access_belongs_to_the_local_space() {
     let remote = Remote::start().await;
     let connected = Device::connected(&remote.url, ADMIN).await;
     let (_, ai) = connected.get("/desktop/ai").await;
@@ -725,7 +737,26 @@ async fn ai_access_ends_with_local_mode() {
     let token = tokens["access_token"].as_str().unwrap().to_string();
     assert!(!assistant.tool(&token, "list_brains", json!({})).await.1);
 
+    // A server space next to it changes nothing for the assistants of
+    // this device, whichever space the window shows.
+    let local = device.space("Local").await;
     let (status, state) = device.connect(&remote.url, ADMIN).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["mode"], "self_hosted");
+    assert!(!assistant.tool(&token, "list_brains", json!({})).await.1);
+    let (_, ai) = device.get("/desktop/ai").await;
+    assert_eq!(
+        (&ai["available"], &ai["enabled"], &ai["listening"]),
+        (&json!(true), &json!(true), &json!(true))
+    );
+    // What the assistant sees is the Local space, never the account's.
+    let listed = assistant.tool(&token, "list_brains", json!({})).await.0.to_string();
+    assert!(listed.contains("Notes"), "{listed}");
+    device.stop().await;
+    device.boot().await;
+    assert!(!assistant.tool(&token, "list_brains", json!({})).await.1, "back after a restart");
+
+    let (status, state) = device.post("/desktop/spaces/remove", json!({"space": local["id"]})).await;
     assert_eq!(status, StatusCode::OK, "{state}");
     assert!(assistant.get("/").send().await.is_err(), "the endpoint is closed");
     let (_, ai) = device.get("/desktop/ai").await;
@@ -801,7 +832,7 @@ async fn a_tunnel_is_explicit_and_stops_with_its_switch() {
     let (status, refused) = device.post("/desktop/ai/tunnel", json!({"mode": "quick"})).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"]["code"], "error-ai-off");
-    let base = ai_on(&device).await;
+    let base = ai_on_own_port(&device).await;
     let (_, ai) = device.get("/desktop/ai").await;
     assert_eq!((&ai["tunnel"]["available"], &ai["tunnel"]["cloudflared"]), (&json!(true), &json!(false)));
     let (status, refused) = device.post("/desktop/ai/tunnel", json!({"mode": "quick"})).await;

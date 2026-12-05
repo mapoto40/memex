@@ -213,9 +213,31 @@ fn handle(state: AppState, event: ServerEvent) {
                 resync(state);
             }
         }
-        ServerEvent::Ai { ai } => {
-            if state.is_local_untracked() {
-                state.ai.set(Some(ai));
+        ServerEvent::Ai { ai } => state.ai.set(Some(ai)),
+        ServerEvent::Spaces { space, spaces, moves } => {
+            // The app left the space this window shows.
+            let here = crate::api::space();
+            let moved = !here.is_empty() && space.as_deref() != Some(here.as_str());
+            if moved && !state.route.with_untracked(|r| r.0.starts_with("/connect")) {
+                crate::state::on_space_gone();
+                return;
+            }
+            // A copy that just ended may have added a brain here.
+            let finished = state.desktop.with_untracked(|d| {
+                d.as_ref().is_some_and(|d| {
+                    d.moves.iter().any(|old| {
+                        old.is_running() && moves.iter().any(|new| new.id == old.id && !new.is_running())
+                    })
+                })
+            });
+            state.desktop.update(|d| {
+                if let Some(d) = d {
+                    d.spaces = spaces;
+                    d.moves = moves;
+                }
+            });
+            if finished {
+                spawn_local(async move { state.load_brains().await });
             }
         }
         ServerEvent::Unknown => {}

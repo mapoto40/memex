@@ -9,5 +9,6 @@ pub mod palette;
 pub mod popover;
 pub mod searchmode;
 pub mod share;
+pub mod spaces;
 pub mod sync;
 pub mod ui;

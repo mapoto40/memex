@@ -1,15 +1,15 @@
 // End-to-end suite of Local mode in the desktop app: choosing it at first
 // run, working without a server, what the interface no longer offers, and
-// connecting to a server afterwards.
+// adding a server space next to it afterwards, then moving a brain there.
 //
 // Like desktop.js, it runs against the test double of the local instance,
 // or against a real one when DESKTOP_BASE is set. With a real instance the
 // caller restarts the app between two runs:
 //   PHASE=first    from the first-run screen to a brain with notes
-//   PHASE=restart  everything is still there, then Local → server
+//   PHASE=restart  everything is still there, then a server space and a move
 // The double plays both in one run; it cannot show edits made on disk, a
-// restart, or the hand-over of the brains (the core's own tests and the
-// real instance cover those). AI access: the double only plays what the
+// restart, or the folders of a brain that changes space (the core's own
+// tests and the real instance cover those). AI access: the double only plays what the
 // app window is told; with a real instance an MCP client goes through the
 // endpoint of the device, and a stand-in for cloudflared plays the tunnel
 // (no test opens a real one).
@@ -29,8 +29,8 @@ const BRAIN = 'Carnet local';
 const SLUG = 'carnet-local';
 
 const T = {
-  en: { badge: 'On this device only', nothing: 'Nothing leaves it', backup: 'back up the notes folder yourself', ai: 'AI assistants running on this device can connect', elsewhere: 'only if you open a tunnel', deviceOnly: 'Reachable only from this device', fromInternet: 'reachable from the internet', warned: 'can be reached from the internet', temporary: 'changes every time the tunnel starts', needs: 'This needs a Memex server', uploaded: 'uploaded to the account', stays: 'stays in Local mode' },
-  fr: { badge: 'Sur cet appareil uniquement', nothing: 'Rien n’en sort', backup: 'sauvegarde toi-même le dossier des notes', ai: 'Les assistants IA qui tournent sur cet appareil peuvent se connecter', elsewhere: 'seulement si tu ouvres un tunnel', deviceOnly: 'Joignable uniquement depuis cet appareil', fromInternet: 'joignable depuis Internet', warned: 'joignable depuis Internet', temporary: 'change à chaque démarrage du tunnel', needs: 'Ceci demande un serveur Memex', uploaded: 'envoyés sur le compte', stays: 'reste en mode local' },
+  en: { badge: 'On this device only', nothing: 'Nothing leaves it', backup: 'back up the notes folder yourself', ai: 'AI assistants running on this device can connect', elsewhere: 'only if you open a tunnel', deviceOnly: 'Reachable only from this device', fromInternet: 'reachable from the internet', warned: 'can be reached from the internet', temporary: 'changes every time the tunnel starts', needs: 'This needs a Memex server', uploaded: 'next to the spaces you already have', stays: 'version history is not copied' },
+  fr: { badge: 'Sur cet appareil uniquement', nothing: 'Rien n’en sort', backup: 'sauvegarde toi-même le dossier des notes', ai: 'Les assistants IA qui tournent sur cet appareil peuvent se connecter', elsewhere: 'seulement si tu ouvres un tunnel', deviceOnly: 'Joignable uniquement depuis cet appareil', fromInternet: 'joignable depuis Internet', warned: 'joignable depuis Internet', temporary: 'change à chaque démarrage du tunnel', needs: 'Ceci demande un serveur Memex', uploaded: 'à côté de ceux que tu as déjà', stays: 'historique des versions n’est pas copié' },
 }[LANG];
 
 // What the real instance remembers from one phase to the next.
@@ -155,9 +155,10 @@ function named(endpoint, host, p) {
 
   if (first) {
     await test('first run: Local is one of three answers, and says what it means', async () => {
-      // A device that was linked to a server starts over, without its replicas.
+      // A device that has spaces starts over: they leave it (their notes
+      // are moved aside, not deleted).
       const before = await D.get('/desktop/state');
-      if (before.connected) await D.post('/desktop/disconnect', { remove_local_data: true });
+      for (const space of before.spaces) await D.post('/desktop/spaces/remove', { space: space.id });
       await page.goto(url + '/');
       await page.waitForURL('**/connect');
       await step(1).waitFor();
@@ -252,7 +253,9 @@ function named(endpoint, host, p) {
       const explained = await page.locator('[data-panel=local-mode]').innerText();
       for (const said of [T.nothing, T.backup, T.ai, T.elsewhere]) assert(explained.includes(said), `"This device" says: ${said}`);
       assert((await page.locator('[data-action=disconnect], [data-panel=sync]').count()) === 0, 'nothing to disconnect from, nothing to sync');
-      await page.locator('[data-action=connect-server]').waitFor();
+      // A server is added next to this space, never in its place.
+      await page.locator('[data-panel=spaces] [data-action=add-space]').waitFor();
+      assert((await page.locator('[data-panel=spaces] [data-table=spaces] tbody tr').count()) === 1, 'one space: this device');
       await shot(page, 'device-local');
 
       // "Members and sharing" is the list of brains, which can be renamed.
@@ -500,17 +503,26 @@ function named(endpoint, host, p) {
       skip('restart: Local mode, the brain and every note are still there', 'the test double has no restart; run-desktop.sh covers it');
     }
 
-    await test('local → server: the screen says what happens, then links the device', async () => {
+    const spacesOf = async () => (await D.get('/desktop/state')).spaces;
+    // Shows another space from the switcher: the window starts again from it.
+    const switchTo = async (id) => {
+      await page.locator('.activity [data-action=spaces]').click();
+      await page.locator(`.menu [data-space="${id}"]`).click();
+      await eventually(async () => (await page.locator('.activity [data-action=spaces]').getAttribute('data-space').catch(() => '')) === id, 'the window shows the other space', 15000);
+    };
+
+    await test('a server space is added next to Local: nothing moves, both are in the switcher', async () => {
+      const localId = (await D.get('/desktop/state')).space;
+      const aiBefore = await D.get('/desktop/ai');
       await page.goto(url + '/settings/device');
-      await page.locator('[data-action=connect-server]').click();
-      await page.waitForURL('**/connect');
+      await page.locator('[data-panel=spaces] [data-action=add-space]').click();
+      await page.waitForURL('**/connect?add=1');
       await step(2).waitFor();
-      const notice = page.locator('[data-notice=adopt]');
+      const notice = page.locator('[data-notice=add-space]');
       await notice.waitFor();
-      const text = await notice.innerText();
-      for (const said of [T.uploaded, T.stays]) assert(text.includes(said), `the screen says: ${said}\n${text}`);
-      assert((await page.locator('[data-mode=local]').count()) === 0, 'Local is not an answer here');
-      await shot(page, 'connect-adopt');
+      assert((await notice.innerText()).includes(T.uploaded), `the screen says: ${T.uploaded}\n${await notice.innerText()}`);
+      assert((await page.locator('[data-mode=hosted]').count()) === 1 && (await page.locator('[data-mode=local]').count()) === 0, 'a device has one Local space: it is not offered again');
+      await shot(page, 'connect-add-space');
       await page.locator('[data-mode=self_hosted]').click();
       await page.fill('input[name=server]', BASE);
       await page.locator('[data-action=next]').click();
@@ -519,55 +531,160 @@ function named(endpoint, host, p) {
       await page.fill('input[name=password]', 'not the password');
       await page.locator('[data-action=connect]').click();
       await page.locator('.form-error').waitFor();
-      assert((await D.get('/desktop/state')).mode === 'local', 'a refused sign-in leaves Local mode as it was');
+      let state = await D.get('/desktop/state');
+      assert(state.mode === 'local' && state.spaces.length === 1, 'a refused sign-in adds nothing');
       await page.fill('input[name=password]', PASSWORD);
       await page.locator('[data-action=connect]').click();
-      await step(4).waitFor();
-      const state = await D.get('/desktop/state');
+      // The notes folder is already chosen: straight to the first sync.
+      await step(5).waitFor();
+      state = await D.get('/desktop/state');
       // Under run-desktop.sh the test server also stands in for the official instance.
       assert(state.connected && state.mode !== 'local' && state.server_url === BASE, 'linked: ' + JSON.stringify([state.mode, state.server_url]));
-      await page.locator('[data-action=next]').click();
-      await step(5).waitFor();
+      assert(state.spaces.length === 2 && state.space !== localId, 'a second space, now the one shown: ' + JSON.stringify(state.spaces.map((s) => s.name)));
+      const kept = state.spaces.find((s) => s.id === localId);
+      const added = state.spaces.find((s) => s.id === state.space);
+      assert(kept && kept.mode === 'local' && added.connected, 'Local is still there: ' + JSON.stringify(state.spaces));
+      assert(added.folder !== kept.folder && added.folder.startsWith(state.notes_folder) && kept.folder.startsWith(state.notes_folder), 'each space has its folder in the notes folder: ' + JSON.stringify([kept.folder, added.folder]));
       await page.locator('[data-action=open]').click();
       await eventually(async () => !page.url().includes('/connect'), 'the app opens');
       await page.locator('.avatar-btn').click();
       await page.locator('[data-field=account-line]', { hasText: EMAIL }).waitFor();
-      assert((await page.locator('.menu a[href="/settings/connected"]').count()) === 1, 'an ordinary connected app again');
+      assert((await page.locator('.menu a[href="/settings/connected"]').count()) === 1, 'an ordinary connected space');
       await page.keyboard.press('Escape');
-      // AI access belonged to Local mode: the server is where AIs connect now.
+      // Both spaces in the switcher, each with what it is.
+      await page.locator('.activity [data-action=spaces]').click();
+      const items = page.locator('.menu .space-item');
+      assert((await items.count()) === 2, 'two spaces in the switcher');
+      assert((await page.locator(`.menu [data-space="${added.id}"]`).getAttribute('aria-checked')) === 'true', 'the new one is shown');
+      assert((await page.locator(`.menu [data-space="${localId}"]`).getAttribute('data-space-status')) === 'ui-space-status-local', 'Local says it is on this device only');
+      await shot(page, 'spaces-two');
+      await page.keyboard.press('Escape');
+      if (real) {
+        // Nothing went from one space to the other.
+        assert(!(await S.get('/brains')).brains.some((b) => b.name === BRAIN + ' 2'), 'the brain of the device was not sent to the account');
+        assert(!(await D.get('/brains')).brains.some((b) => b.name === BRAIN + ' 2'), 'and is not listed in the space of the account');
+        assert(fs.existsSync(path.join(kept.folder, SLUG, 'Idées.md')), 'its folder did not move');
+      }
+      // AI access belongs to the Local space, which is still there: unchanged.
       const ai = await D.get('/desktop/ai');
-      assert(!ai.available && !ai.enabled && !ai.listening, 'no endpoint on a linked device: ' + JSON.stringify(ai));
+      assert(ai.available && ai.enabled === aiBefore.enabled && ai.url === aiBefore.url, 'AI access is as it was: ' + JSON.stringify([aiBefore.url, ai.url]));
+      // The server space has no endpoint of its own: AIs connect to its server.
+      await page.goto(url + '/settings/connected');
+      const field = page.locator('.copy-field input');
+      await field.first().waitFor();
+      assert((await field.first().inputValue()) === `${BASE}/mcp`, 'the AIs of this space connect to its server');
+      assert((await page.locator('[data-panel=local-ai]').count()) === 0, 'the endpoint of the device is not offered here');
+      // Back to Local: its brain, its badge, nothing of the account.
+      await switchTo(localId);
+      await page.goto(`${url}/b/${SLUG}`);
+      await page.locator('[data-local-mode]', { hasText: T.badge }).waitFor();
+      await row(page, 'Idées.md').waitFor();
+      assert((await D.get('/desktop/state')).mode === 'local', 'the Local space is shown again');
+      assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
+    });
+
+    await test('moving a brain: copy by default, the dialog says what is not carried, then Local → server', async () => {
+      const spaces = await spacesOf();
+      const from = spaces.find((s) => s.mode === 'local');
+      const to = spaces.find((s) => s.mode !== 'local');
+      await page.goto(url + '/admin/brains');
+      await page.locator(`[data-table=brains] [data-brain=${SLUG}] [data-action=copy-brain]`).click();
+      const form = page.locator('[data-form=move-brain]');
+      await form.waitFor();
+      assert((await form.locator('select[name=to]').inputValue()) === to.id, 'the other space is the target');
+      assert((await form.locator('[data-notice=copy]').innerText()).includes(T.stays), `the dialog says: ${T.stays}`);
+      assert(!(await form.locator('input[name=remove_source]').isChecked()), 'a copy by default: the brain stays where it is');
+      assert((await form.locator('[data-notice=move]').count()) === 0, 'nothing about removal until it is asked for');
+      await form.locator('input[name=remove_source]').check();
+      await form.locator('[data-notice=move]').waitFor();
+      await shot(page, 'brain-move');
+      await form.locator('[data-action=move-brain-confirm]').click();
+      const line = page.locator('[data-list=moves] [data-move]');
+      await line.waitFor();
+      await eventually(async () => (await line.getAttribute('data-stage')) === 'done', 'the move ends, verified', 60000);
+      await shot(page, 'brain-moved');
+      const moved = (await D.get('/desktop/state')).moves[0];
+      assert(moved.from_space === from.id && moved.to_space === to.id && moved.remove_source === true, 'from Local to the account: ' + JSON.stringify(moved));
+      await line.locator('[data-action=dismiss-move]').click();
+      await eventually(async () => (await page.locator('[data-list=moves]').count()) === 0, 'the line goes once read');
+      assert((await D.get('/desktop/state')).moves.length === 0, 'and is forgotten');
+      const copy = await eventually(async () => (await S.get('/brains')).brains.find((b) => b.slug === moved.to_slug), 'the brain exists on the server');
+      await eventually(async () => (await S.raw(`/brains/${copy.id}/files/Projets/Plan.md`)).ok(), 'with its notes', 20000);
+      assert((await S.read(copy.id, 'Idées.md')).includes('mot-repère'), 'word for word');
+      if (real) {
+        for (const [note, said] of [['Idées.md', 'Ajouté dans un autre éditeur'], ['Depuis un éditeur.md', 'ligne-externe'], ['Pendant la pause.md', 'application fermée']]) {
+          await eventually(async () => (await S.read(copy.id, note)).includes(said), `${note} is on the server`, 20000);
+        }
+        // The brain left the Local space; its folder was kept aside, not deleted.
+        await eventually(async () => !(await D.get('/brains')).brains.some((b) => b.slug === SLUG), 'the brain is no longer in the Local space');
+        const aside = path.join(from.folder, '.memex-orphaned');
+        const keptAside = fs.existsSync(aside) ? fs.readdirSync(aside).filter((name) => name.startsWith(SLUG + '-')) : [];
+        assert(keptAside.length === 1 && fs.readFileSync(path.join(aside, keptAside[0], 'Idées.md'), 'utf8').includes('mot-repère'), 'the folder it had is kept aside, whole: ' + JSON.stringify(keptAside));
+        assert(!fs.existsSync(path.join(from.folder, SLUG)), 'and is no longer a brain of the Local space');
+        // In the space of the account it is an ordinary synced brain.
+        await switchTo(to.id);
+        const folder = path.join(to.folder, copy.slug);
+        assert(fs.readFileSync(path.join(folder, 'Idées.md'), 'utf8').includes('mot-repère'), 'the copy is a folder of the other space');
+        assert(!fs.existsSync(path.join(to.folder, '.memex-orphaned')), 'nothing was set aside there');
+        await eventually(async () => {
+          const brain = (await D.get('/desktop/state')).sync.brains.find((b) => b.id === copy.id);
+          return brain && brain.pending === 0 && brain.status === 'idle';
+        }, 'the brain is in sync', 20000);
+        // And back: the server's edits arrive in that folder.
+        await S.write(copy.id, 'Depuis le serveur.md', 'retour\n');
+        await eventually(async () => fs.existsSync(path.join(folder, 'Depuis le serveur.md')), 'a note written on the server lands in the folder', 20000);
+        await page.goto(`${url}/b/${copy.slug}`);
+        await row(page, 'Depuis le serveur.md').waitFor({ timeout: 15000 });
+        // From a server, a brain is copied, never taken away.
+        await page.goto(url + '/admin/brains');
+        await page.locator(`[data-table=brains] [data-brain=${copy.slug}] [data-action=copy-brain]`).click();
+        await form.waitFor();
+        assert((await form.locator('input[name=remove_source]').count()) === 0, 'no way to remove a brain from its server here');
+        await form.locator('[data-note=copy-only]').waitFor();
+        await page.keyboard.press('Escape');
+      }
+      assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
+    });
+
+    await test('removing the Local space says what is kept and what is not', async () => {
+      const spaces = await spacesOf();
+      const localId = spaces.find((s) => s.mode === 'local').id;
+      if ((await D.get('/desktop/state')).space !== localId) await switchTo(localId);
+      await page.goto(url + '/settings/device');
+      await page.locator(`[data-table=spaces] [data-space="${localId}"] [data-action=remove-space]`).click();
+      const form = page.locator('[data-form=remove-space]');
+      await form.waitFor();
+      const said = await form.innerText();
+      assert(said.includes((await D.get('/desktop/state')).notes_folder), 'the dialog names the notes folder: ' + said);
+      await shot(page, 'space-remove-local');
+      await form.locator('[data-action=remove-space-confirm]').click();
+      // The window goes on with the space that is left.
+      await eventually(async () => (await spacesOf()).length === 1, 'the Local space left the device');
+      await eventually(async () => (await page.locator('.activity [data-action=spaces]').getAttribute('data-space').catch(() => '')) !== localId && !page.url().includes('/connect'), 'the other space is shown', 15000);
+      const state = await D.get('/desktop/state');
+      assert(state.connected && state.mode !== 'local', 'the space of the account: ' + JSON.stringify([state.mode, state.connected]));
+      // AI access went with the Local space.
+      const ai = await D.get('/desktop/ai');
+      assert(!ai.available && !ai.listening, 'no endpoint without a Local space: ' + JSON.stringify(ai));
       if (real) {
         const kept = JSON.parse(fs.readFileSync(KEPT, 'utf8'));
         const answered = await fetch(kept.endpoint + '/mcp', { method: 'POST' }).then(() => true).catch(() => false);
         assert(!answered, 'nothing listens at the endpoint any more');
+        const aside = fs.readdirSync(state.notes_folder).filter((name) => /^Local \(removed /.test(name));
+        assert(aside.length === 1, 'the folder of the space was moved aside, not deleted: ' + JSON.stringify(fs.readdirSync(state.notes_folder)));
       }
+      // "Add a space" offers Local again, now that there is none.
+      await page.goto(url + '/connect?add=1');
+      await step(2).waitFor();
+      await page.locator('[data-mode=local]').waitFor();
+      await page.locator('[data-action=back]').click();
+      await eventually(async () => !page.url().includes('/connect'), 'back to the notes, nothing changed');
+      assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
     });
 
-    if (real) {
-      await test('local → server: the brain of the device is now a brain of the account', async () => {
-        const adopted = await eventually(async () => (await S.get('/brains')).brains.find((b) => b.name === BRAIN + ' 2'), 'the brain exists on the server');
-        await eventually(async () => (await S.raw(`/brains/${adopted.id}/files/Projets/Plan.md`)).ok(), 'its notes reach the server', 20000);
-        for (const [note, said] of [['Idées.md', 'Ajouté dans un autre éditeur'], ['Depuis un éditeur.md', 'ligne-externe'], ['Pendant la pause.md', 'application fermée']]) {
-          await eventually(async () => (await S.read(adopted.id, note)).includes(said), `${note} is on the server`, 20000);
-        }
-        const state = await D.get('/desktop/state');
-        const folder = path.join(state.local_folder, adopted.slug);
-        assert(fs.readFileSync(path.join(folder, 'Idées.md'), 'utf8').includes('mot-repère'), 'the folder stayed on the device, under the name of the brain');
-        assert(!fs.existsSync(path.join(state.local_folder, '.memex-orphaned')), 'nothing was set aside');
-        await eventually(async () => {
-          const brain = (await D.get('/desktop/state')).sync.brains.find((b) => b.id === adopted.id);
-          return brain && brain.pending === 0 && brain.status === 'idle';
-        }, 'the brain is in sync', 20000);
-        // And back: the server's edits arrive in the same folder.
-        await S.write(adopted.id, 'Depuis le serveur.md', 'retour\n');
-        await eventually(async () => fs.existsSync(path.join(folder, 'Depuis le serveur.md')), 'a note written on the server lands in the folder', 20000);
-      });
-    } else {
-      skip('local → server: the brain of the device is now a brain of the account', 'the test double moves no brain; run-desktop.sh covers it');
-      // The double created the brain on the shared test server: leave it as it was.
-      const made = (await S.get('/brains')).brains.find((b) => b.slug === SLUG);
-      if (made) await S.del(`/brains/${made.id}`);
+    if (!real) {
+      // The double made its copies on the shared test server: leave it as it was.
+      for (const made of (await S.get('/brains')).brains.filter((b) => b.name.startsWith(BRAIN))) await S.del(`/brains/${made.id}`);
     }
   }
 

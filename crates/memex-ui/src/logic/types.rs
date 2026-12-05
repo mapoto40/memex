@@ -929,6 +929,16 @@ pub enum ServerEvent {
     Ai {
         ai: super::desktop::AiState,
     },
+    /// Desktop app: the spaces, or a brain being copied between two of
+    /// them, changed.
+    Spaces {
+        #[serde(default)]
+        space: Option<String>,
+        #[serde(default)]
+        spaces: Vec<super::desktop::SpaceState>,
+        #[serde(default)]
+        moves: Vec<super::desktop::MoveState>,
+    },
     #[serde(other)]
     Unknown,
 }

@@ -44,6 +44,24 @@ wait_for() {
   printf '%s' "$found"
 }
 
+# Local mode signs in several times (a refused password among them), after
+# the desktop suite did: the server starts again over the same data, which
+# keeps the run clear of the sign-in rate limit.
+restart_server() {
+  kill "$server_pid" 2>/dev/null || true
+  wait "$server_pid" 2>/dev/null || true
+  "$SERVER" serve --config "$work/config.toml" > "$work/server-2.log" 2>&1 &
+  server_pid=$!
+  for _ in $(seq 1 100); do
+    if node -e 'fetch(process.argv[1]).then((r)=>process.exit(r.ok?0:1),()=>process.exit(1))' \
+        "http://127.0.0.1:$port/api/v1/status"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 status=0
 for lang in $LANGS; do
   work="$(mktemp -d "${TMPDIR:-/tmp}/memex-e2e-desktop-XXXXXX")"
@@ -83,8 +101,8 @@ FAKE
       DESKTOP_NOTES="$work/notes" UI_LANG="$lang" WORK="$work" node "$HERE/desktop.js"; then
     status=1
     tail -n 20 "$work/desktop.log" >&2
-  elif ! BASE="http://127.0.0.1:$port" DESKTOP_BASE="$entry" PHASE=first UI_LANG="$lang" WORK="$work" \
-      node "$HERE/local.js"; then
+  elif ! restart_server || ! BASE="http://127.0.0.1:$port" DESKTOP_BASE="$entry" PHASE=first UI_LANG="$lang" \
+      WORK="$work" node "$HERE/local.js"; then
     status=1
     tail -n 20 "$work/desktop.log" >&2
   else

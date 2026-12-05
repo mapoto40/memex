@@ -70,10 +70,138 @@ pub struct DesktopState {
     pub user: Option<DesktopUser>,
     #[serde(default)]
     pub local_folder: String,
+    /// The folder that holds the notes of every space.
+    #[serde(default)]
+    pub notes_folder: String,
     #[serde(default)]
     pub version: String,
     #[serde(default)]
     pub sync: SyncState,
+    /// The space the window shows; absent before the first one exists.
+    #[serde(default)]
+    pub space: Option<String>,
+    #[serde(default)]
+    pub spaces: Vec<SpaceState>,
+    #[serde(default)]
+    pub moves: Vec<MoveState>,
+}
+
+/// One of the places the app keeps brains in: an account on a server, or
+/// this device alone.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct SpaceState {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, deserialize_with = "known_mode")]
+    pub mode: Option<ServerMode>,
+    #[serde(default)]
+    pub server_url: Option<String>,
+    #[serde(default)]
+    pub user: Option<DesktopUser>,
+    #[serde(default)]
+    pub connected: bool,
+    /// Where its brains are on this device.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub pending: u32,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl SpaceState {
+    pub fn is_local(&self) -> bool {
+        self.mode == Some(ServerMode::Local)
+    }
+
+    /// A server space whose session ended: its brains stay, read-only
+    /// until the same account signs in again.
+    pub fn is_signed_out(&self) -> bool {
+        !self.is_local() && !self.connected
+    }
+
+    /// The account, as one short line (empty for the Local space).
+    pub fn account(&self) -> String {
+        if self.is_local() {
+            return String::new();
+        }
+        self.user
+            .as_ref()
+            .map(|u| if u.email.is_empty() { u.name.clone() } else { u.email.clone() })
+            .unwrap_or_default()
+    }
+
+    /// The state of the dot next to its name.
+    pub fn dot(&self) -> SpaceDot {
+        if self.is_local() {
+            SpaceDot::Ok
+        } else if !self.connected {
+            SpaceDot::Off
+        } else {
+            match self.status.as_str() {
+                "offline" => SpaceDot::Off,
+                "error" => SpaceDot::Error,
+                "syncing" => SpaceDot::Busy,
+                _ => SpaceDot::Ok,
+            }
+        }
+    }
+
+    /// The key of the words that say the same as the dot.
+    pub fn status_key(&self) -> &'static str {
+        if self.is_local() {
+            "ui-space-status-local"
+        } else if !self.connected {
+            "ui-space-status-signed-out"
+        } else {
+            match self.status.as_str() {
+                "offline" => "ui-space-status-offline",
+                "error" => "ui-space-status-error",
+                "syncing" => "ui-space-status-syncing",
+                _ => "ui-space-status-synced",
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceDot {
+    Ok,
+    Busy,
+    Off,
+    Error,
+}
+
+/// A brain being copied to another space.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct MoveState {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub from_space: String,
+    #[serde(default)]
+    pub to_space: String,
+    #[serde(default)]
+    pub to_slug: String,
+    #[serde(default)]
+    pub remove_source: bool,
+    /// `copying`, `uploading`, `done` or `failed`.
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl MoveState {
+    pub fn is_running(&self) -> bool {
+        self.stage == "copying" || self.stage == "uploading"
+    }
 }
 
 /// A request of an AI client waiting for the user's decision in the app.
@@ -225,6 +353,28 @@ impl ServerMode {
 }
 
 impl DesktopState {
+    pub fn current_space(&self) -> Option<&SpaceState> {
+        let id = self.space.as_deref()?;
+        self.spaces.iter().find(|s| s.id == id)
+    }
+
+    pub fn space_named(&self, id: &str) -> String {
+        self.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    /// The folder the user chose for the notes of every space.
+    pub fn notes(&self) -> String {
+        if self.notes_folder.is_empty() {
+            self.local_folder.clone()
+        } else {
+            self.notes_folder.clone()
+        }
+    }
+
+    pub fn has_local_space(&self) -> bool {
+        self.spaces.iter().any(SpaceState::is_local)
+    }
+
     /// Local mode: no server, the notes exist on this device only.
     pub fn is_local(&self) -> bool {
         self.mode == Some(ServerMode::Local)
@@ -809,6 +959,49 @@ mod tests {
         ] {
             assert!(!p(bad).is_valid(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn spaces_say_how_they_are_doing() {
+        let state: DesktopState = serde_json::from_str(
+            r#"{"desktop":true,"connected":true,"mode":"self_hosted","space":"s2","notes_folder":"/notes",
+                "local_folder":"/notes/brain.example.org",
+                "spaces":[
+                  {"id":"s1","name":"Local","mode":"local","connected":false,"folder":"/notes/Local","status":"idle"},
+                  {"id":"s2","name":"brain.example.org","mode":"self_hosted","server_url":"https://brain.example.org",
+                   "user":{"name":"Ada","email":"ada@example.org"},"connected":true,"status":"syncing","pending":2},
+                  {"id":"s3","name":"OpenMemex","mode":"hosted","connected":false,"status":"idle",
+                   "user":{"name":"Ada","email":"ada@example.org"}},
+                  {"id":"s4","name":"Later","mode":"something_new","connected":true,"status":"offline"}
+                ],
+                "moves":[{"id":"m1","name":"Notes","from_space":"s1","to_space":"s2","to_slug":"notes",
+                          "remove_source":false,"stage":"uploading"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(state.notes(), "/notes");
+        assert!(state.has_local_space());
+        let current = state.current_space().unwrap();
+        assert_eq!(
+            (current.id.as_str(), current.dot(), current.status_key()),
+            ("s2", SpaceDot::Busy, "ui-space-status-syncing")
+        );
+        assert_eq!(current.account(), "ada@example.org");
+        let local = &state.spaces[0];
+        assert!(local.is_local() && !local.is_signed_out());
+        assert_eq!(
+            (local.dot(), local.status_key(), local.account()),
+            (SpaceDot::Ok, "ui-space-status-local", String::new())
+        );
+        let closed = &state.spaces[2];
+        assert!(closed.is_signed_out());
+        assert_eq!((closed.dot(), closed.status_key()), (SpaceDot::Off, "ui-space-status-signed-out"));
+        assert_eq!(state.spaces[3].status_key(), "ui-space-status-offline");
+        assert_eq!(state.space_named("s3"), "OpenMemex");
+        assert!(state.moves[0].is_running());
+        // A core that predates spaces: one folder, no list.
+        let old: DesktopState = serde_json::from_str(r#"{"desktop":true,"local_folder":"/old"}"#).unwrap();
+        assert_eq!(old.notes(), "/old");
+        assert!(old.current_space().is_none() && old.spaces.is_empty());
     }
 
     #[test]

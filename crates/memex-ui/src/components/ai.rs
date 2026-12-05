@@ -69,6 +69,7 @@ pub fn AiRequestsBanner() -> impl IntoView {
     view! {
         {move || first().filter(|_| !reviewing()).map(|request| {
             let name = request.client_name.clone();
+            let review = request.id.clone();
             view! {
                 <div class="ai-ask card" role="alert" data-ai-request=request.id.clone()>
                     <span class="avatar ai" aria-hidden="true">{icon("sparkle")}</span>
@@ -76,7 +77,19 @@ pub fn AiRequestsBanner() -> impl IntoView {
                         <strong>{move || ta("ui-ai-request", &[("client", &name)])}</strong>
                         <small>{request_origin(&request)}</small>
                     </div>
-                    <a class="btn small primary" data-action="review-request" href=request_url(&request.id)>{tr("ui-ai-review")}</a>
+                    <a class="btn small primary" data-action="review-request" href=request_url(&request.id)
+                        on:click=move |e| {
+                            // The answer is about the brains of the Local
+                            // space: it is given from there.
+                            let local = state.desktop.with_untracked(|d| {
+                                d.as_ref().and_then(|d| d.spaces.iter().find(|s| s.is_local()).map(|s| s.id.clone()))
+                            });
+                            if let (false, Some(local)) = (state.is_local_untracked(), local) {
+                                e.prevent_default();
+                                e.stop_propagation();
+                                crate::components::spaces::switch_space_then(local, request_url(&review));
+                            }
+                        }>{tr("ui-ai-review")}</a>
                 </div>
             }
         })}

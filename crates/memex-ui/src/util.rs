@@ -25,10 +25,6 @@ pub fn store_set(key: &str, value: &str) {
     }
 }
 
-pub fn store_get_json<T: serde::de::DeserializeOwned>(key: &str) -> Option<T> {
-    store_get(key).and_then(|v| serde_json::from_str(&v).ok())
-}
-
 pub fn store_set_json<T: serde::Serialize>(key: &str, value: &T) {
     if let Ok(v) = serde_json::to_string(value) {
         store_set(key, &v);

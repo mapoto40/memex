@@ -801,9 +801,13 @@ impl Engine {
                 }
             }
             let busy = self.discover_running || self.detaching > 0 || self.reps.values().any(|r| r.running);
-            if let (false, Some(done)) = (busy, stopping.take()) {
-                let _ = done.send(());
-                return;
+            // The request to stop is kept until the passes in flight have
+            // ended: whoever asked may move or remove the folders next.
+            if !busy {
+                if let Some(done) = stopping.take() {
+                    let _ = done.send(());
+                    return;
+                }
             }
             let retry_at = self.retry_at;
             let retry = async {

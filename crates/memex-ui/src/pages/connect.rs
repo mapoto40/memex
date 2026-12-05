@@ -1,9 +1,11 @@
 //! Desktop and mobile app onboarding: link this device to a Memex server,
-//! or start in Local mode, without one. Also where a device in Local mode
-//! connects to a server later.
+//! or start in Local mode, without one. Also where a space is added next
+//! to the ones the app already has, and where the account of a space
+//! signs in again.
 
 use crate::api;
 use crate::components::icons::icon;
+use crate::components::spaces::SpaceList;
 use crate::components::sync::{brain_status_label, choose_folder, FolderChoice};
 use crate::components::ui::{Field, FormError};
 use crate::i18n::{self, t, ta, tr};
@@ -70,9 +72,20 @@ pub fn Connect() -> impl IntoView {
     let linked_server = util::query_param(&search, "server").unwrap_or_default();
     let linked_invitation = util::query_param(&search, "invitation").unwrap_or_default();
 
-    // Already in Local mode: this screen is then the way to a server, and
-    // the brains of the device go to the account that signs in.
-    let adopting = move || state.is_local();
+    // The app already has spaces: this screen then adds one next to them,
+    // or lets the account of the current space sign in again.
+    let wants_add = util::query_param(&search, "add").is_some();
+    let signed_out = move || {
+        state
+            .desktop
+            .with(|d| d.as_ref().and_then(|d| d.current_space().cloned()))
+            .filter(|s| s.is_signed_out())
+    };
+    let again = Memo::new(move |_| if wants_add { None } else { signed_out() });
+    let adding = move || {
+        again.get().is_none() && state.desktop.with(|d| d.as_ref().is_some_and(|d| !d.spaces.is_empty()))
+    };
+    let has_local = move || state.desktop.with(|d| d.as_ref().is_some_and(|d| d.has_local_space()));
     let local_name = RwSignal::new(String::new());
     let server = RwSignal::new(linked_server.clone());
     // Which server: the official instance or a self-hosted one. Chosen by
@@ -103,26 +116,38 @@ pub fn Connect() -> impl IntoView {
     // A link that carries the server (and maybe the invitation) skips what it already answers.
     let first = if !linked_server.is_empty() && !linked_invitation.is_empty() {
         Step::SignIn
-    } else if !linked_server.is_empty() || state.is_local_untracked() {
+    } else if !linked_server.is_empty() {
         Step::Server
     } else {
         Step::Welcome
     };
     let step = RwSignal::new(first);
     let started = StoredValue::new(false);
+    let reload_after = StoredValue::new(false);
 
-    // Local mode, learned after this screen opened: there is no welcome to
-    // go through again, only a server to choose.
+    // What the app already has is learned after this screen opened. With
+    // spaces there is no welcome to go through again: a space to choose,
+    // or the account of the current one to sign in.
     Effect::new(move |_| {
-        if state.is_local() && !started.get_value() && step.get_untracked() == Step::Welcome {
+        if started.get_value() {
+            return;
+        }
+        if let Some(space) = again.get() {
+            mode.set(space.mode);
+            server.set(space.server_url.clone().unwrap_or_default());
+            method.set(Method::Password);
+            if email.get_untracked().is_empty() {
+                email.set(space.user.map(|u| u.email).unwrap_or_default());
+            }
+            step.set(Step::SignIn);
+        } else if adding() && step.get_untracked() == Step::Welcome {
             step.set(Step::Server);
         }
     });
 
-    // Already linked and not in the middle of this flow: nothing to do here.
+    // Not the app: nothing to do here.
     Effect::new(move |_| {
-        let connected = state.status.with(|s| s.as_ref().map(|s| !s.desktop || s.connected).unwrap_or(false));
-        if connected && !started.get_value() {
+        if state.status.with(|s| s.as_ref().map(|s| !s.desktop).unwrap_or(false)) {
             state::nav_replace("/");
         }
     });
@@ -165,11 +190,19 @@ pub fn Connect() -> impl IntoView {
             "locale": i18n::locale(),
         });
         busy.set(true);
+        let was_adding = adding();
         started.set_value(true);
         spawn_local(async move {
             match api::send::<_, DesktopState>("POST", "/desktop/connect", &body).await {
                 Ok(desktop) => {
-                    folder.set(desktop.local_folder.clone());
+                    // Next to other spaces: the window starts again from
+                    // the new one, and the notes folder is already chosen.
+                    if was_adding {
+                        crate::api::set_space("");
+                        util::assign("/");
+                        return;
+                    }
+                    folder.set(desktop.notes());
                     state.set_desktop(desktop);
                     if state.load_me().await {
                         crate::realtime::connect();
@@ -220,6 +253,12 @@ pub fn Connect() -> impl IntoView {
         if chosen == ServerMode::SelfHosted {
             body["server_url"] = json!(p.url);
         }
+        let same_space = again.get_untracked().map(|s| s.id);
+        if let Some(space) = &same_space {
+            body["space"] = json!(space);
+            body["server_url"] = json!(p.url);
+        }
+        let fresh = !adding() && same_space.is_none();
         match m {
             Method::Password => {}
             Method::Invitation => {
@@ -237,15 +276,24 @@ pub fn Connect() -> impl IntoView {
         spawn_local(async move {
             match api::send::<_, DesktopState>("POST", "/desktop/connect", &body).await {
                 Ok(desktop) => {
-                    folder.set(desktop.local_folder.clone());
+                    // Signed in again: the space is as it was left.
+                    if same_space.is_some() {
+                        crate::api::set_space("");
+                        util::assign("/");
+                        return;
+                    }
+                    folder.set(desktop.notes());
                     state.set_desktop(desktop);
                     password.set(String::new());
-                    if state.load_me().await {
+                    reload_after.set_value(!fresh);
+                    if fresh && state.load_me().await {
                         crate::realtime::connect();
                         state.load_brains().await;
                     }
-                    // Phones have no folder to choose: straight to the first sync.
-                    if state.has_visible_folder_untracked() {
+                    // Phones have no folder to choose, and a space added
+                    // next to others goes where the notes already are:
+                    // straight to the first sync.
+                    if fresh && state.has_visible_folder_untracked() {
                         step.set(Step::Folder);
                     } else {
                         step.set(Step::Sync);
@@ -262,7 +310,7 @@ pub fn Connect() -> impl IntoView {
                             "ui-connect-hosted-unreachable",
                             &[("host", host_of(&hosted))],
                         )));
-                    } else if is_server_error(&e.code) {
+                    } else if is_server_error(&e.code) && same_space.is_none() {
                         server_error.set(Some(e.text()));
                         step.set(Step::Server);
                     } else {
@@ -290,7 +338,7 @@ pub fn Connect() -> impl IntoView {
             .await
             {
                 Ok(desktop) => {
-                    folder.set(desktop.local_folder.clone());
+                    folder.set(desktop.notes());
                     state.set_desktop(desktop);
                     folder_edit.set(false);
                     error.set(None);
@@ -302,22 +350,21 @@ pub fn Connect() -> impl IntoView {
     };
 
     // "Change…": the shell's folder dialog when there is one, else a field to type the path in.
-    let change_folder =
-        move |_| {
-            spawn_local(async move {
-                match choose_folder().await {
-                    FolderChoice::NoPicker => folder_edit.set(true),
-                    FolderChoice::Canceled => {}
-                    FolderChoice::Saved => {
-                        folder.set(state.desktop.with_untracked(|d| {
-                            d.as_ref().map(|d| d.local_folder.clone()).unwrap_or_default()
-                        }));
-                        error.set(None);
-                    }
-                    FolderChoice::Failed(message) => error.set(Some(message)),
+    let change_folder = move |_| {
+        spawn_local(async move {
+            match choose_folder().await {
+                FolderChoice::NoPicker => folder_edit.set(true),
+                FolderChoice::Canceled => {}
+                FolderChoice::Saved => {
+                    folder.set(
+                        state.desktop.with_untracked(|d| d.as_ref().map(|d| d.notes()).unwrap_or_default()),
+                    );
+                    error.set(None);
                 }
-            });
-        };
+                FolderChoice::Failed(message) => error.set(Some(message)),
+            }
+        });
+    };
 
     // While the first sync runs, ask for the state regularly: events may be missed.
     Effect::new(move |_| {
@@ -346,6 +393,12 @@ pub fn Connect() -> impl IntoView {
         });
     };
     let open = move |_| {
+        // A space added next to others: the window starts again from it.
+        if reload_after.get_value() {
+            crate::api::set_space("");
+            util::assign("/");
+            return;
+        }
         spawn_local(async move {
             state.load_brains().await;
             state::nav_replace("/");
@@ -385,11 +438,13 @@ pub fn Connect() -> impl IntoView {
     view! {
         <AuthLayout wide=true>
             <div class="connect" data-connect data-step=move || step.get().number()>
-                <ol class="steps" aria-label=tr("ui-connect-steps")>
-                    {[Step::Welcome, Step::Server, Step::SignIn, Step::Folder, Step::Sync].into_iter().map(|s| view! {
-                        <li class:done=move || { s.number() < step.get().number() } class:current=move || step.get() == s aria-current=move || (step.get() == s).then_some("step")></li>
-                    }).collect_view()}
-                </ol>
+                <Show when=move || again.get().is_none()>
+                    <ol class="steps" aria-label=tr("ui-connect-steps")>
+                        {[Step::Welcome, Step::Server, Step::SignIn, Step::Folder, Step::Sync].into_iter().map(|s| view! {
+                            <li class:done=move || { s.number() < step.get().number() } class:current=move || step.get() == s aria-current=move || (step.get() == s).then_some("step")></li>
+                        }).collect_view()}
+                    </ol>
+                </Show>
                 {move || match step.get() {
                     Step::Welcome => view! {
                         <div class="form">
@@ -407,20 +462,20 @@ pub fn Connect() -> impl IntoView {
                     }.into_any(),
                     Step::Server => view! {
                         <form class="form" on:submit=submit_server>
-                            <h1>{move || if adopting() { t("ui-connect-adopt-title") } else { t("ui-connect-server-title") }}</h1>
-                            <Show when=adopting>
-                                <div class="notice" data-notice="adopt">
-                                    <p>{tr("ui-connect-adopt-explain")}</p>
-                                    <p>{tr("ui-connect-adopt-history")}</p>
-                                    <p>{tr("ui-connect-adopt-refusal")}</p>
+                            <h1>{move || if adding() { t("ui-space-add-title") } else { t("ui-connect-server-title") }}</h1>
+                            <Show when=adding>
+                                <div class="notice" data-notice="add-space">
+                                    <p>{tr("ui-space-add-explain")}</p>
+                                    <p>{tr("ui-space-add-brains")}</p>
                                 </div>
                             </Show>
                             <Show when=move || !hosted_url().is_empty()>
-                                <Show when=move || !adopting()>
+                                <Show when=move || !adding()>
                                     <p class="muted">{tr("ui-connect-mode-hint")}</p>
                                 </Show>
                                 <div class="choices" role="radiogroup" aria-label=tr("ui-connect-server-title") data-choices="mode">
-                                    {move || if adopting() {
+                                    // One Local space is all a device needs.
+                                    {move || if has_local() {
                                         ServerMode::SERVERS.into_iter().map(mode_card).collect_view().into_any()
                                     } else {
                                         ServerMode::ALL.into_iter().map(mode_card).collect_view().into_any()
@@ -450,9 +505,9 @@ pub fn Connect() -> impl IntoView {
                             <FormError error=server_error />
                             <div class="row">
                                 <button class="btn" type="button" data-action="back" on:click=move |_| {
-                                    if adopting() {
+                                    if adding() {
                                         // Nothing was changed: back to the notes.
-                                        state::nav_replace("/settings/device");
+                                        state::nav_replace("/");
                                     } else {
                                         step.set(Step::Welcome);
                                     }
@@ -465,15 +520,26 @@ pub fn Connect() -> impl IntoView {
                     }.into_any(),
                     Step::SignIn => view! {
                         <form class="form" on:submit=connect>
-                            <h1>{tr("ui-connect-signin-title")}</h1>
+                            <h1>{move || match again.get() {
+                                Some(space) => ta("ui-space-again-title", &[("space", &space.name)]),
+                                None => t("ui-connect-signin-title"),
+                            }}</h1>
                             <p class="muted mono" style="margin-top:-8px" data-field="connect-server">{move || server_address(mode.get(), &server.get(), &hosted_url())}</p>
-                            <div class="choices" role="radiogroup" aria-label=tr("ui-connect-signin-title")>
-                                {method_card(Method::Password, "user", "ui-connect-have-account", "ui-connect-have-account-hint")}
-                                {method_card(Method::Invitation, "mail", "ui-connect-have-invitation", "ui-connect-have-invitation-hint")}
-                                <Show when=move || mode.get().is_none_or(ServerMode::offers_setup_key)>
-                                    {method_card(Method::SetupKey, "shield", "ui-connect-new-server", "ui-connect-new-server-hint")}
-                                </Show>
-                            </div>
+                            {move || again.get().map(|space| view! {
+                                <div class="notice" data-notice="sign-in-again" data-space=space.id.clone()>
+                                    <p>{ta("ui-space-again-explain", &[("account", &space.account())])}</p>
+                                    <p>{tr("ui-space-again-other")}</p>
+                                </div>
+                            })}
+                            <Show when=move || again.get().is_none()>
+                                <div class="choices" role="radiogroup" aria-label=tr("ui-connect-signin-title")>
+                                    {method_card(Method::Password, "user", "ui-connect-have-account", "ui-connect-have-account-hint")}
+                                    {method_card(Method::Invitation, "mail", "ui-connect-have-invitation", "ui-connect-have-invitation-hint")}
+                                    <Show when=move || mode.get().is_none_or(ServerMode::offers_setup_key)>
+                                        {method_card(Method::SetupKey, "shield", "ui-connect-new-server", "ui-connect-new-server-hint")}
+                                    </Show>
+                                </div>
+                            </Show>
                             <Show when=move || mode.get() == Some(ServerMode::Hosted) && method.get() == Method::Password && !signup_url(&hosted_url()).is_empty()>
                                 <p class="muted" data-note="hosted-signup">
                                     {tr("ui-connect-hosted-signup-hint")} " "
@@ -501,11 +567,16 @@ pub fn Connect() -> impl IntoView {
                             }}
                             <FormError error=error />
                             <div class="row">
-                                <button class="btn" type="button" data-action="back" on:click=move |_| step.set(Step::Server)>{tr("ui-back")}</button>
+                                <Show when=move || again.get().is_none()>
+                                    <button class="btn" type="button" data-action="back" on:click=move |_| step.set(Step::Server)>{tr("ui-back")}</button>
+                                </Show>
                                 <button class="btn primary grow" type="submit" data-action="connect" disabled=move || busy.get()>
                                     {move || if busy.get() { t("ui-connect-connecting") } else { t("ui-connect-submit") }}
                                 </button>
                             </div>
+                            <Show when=move || again.get().is_some()>
+                                <SpaceList />
+                            </Show>
                         </form>
                     }.into_any(),
                     Step::Folder => view! {
@@ -562,5 +633,6 @@ pub fn Connect() -> impl IntoView {
                 }}
             </div>
         </AuthLayout>
+        <crate::components::dialogs::ModalHost />
     }
 }

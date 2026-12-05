@@ -156,6 +156,7 @@ pub fn App() -> impl IntoView {
             <Routed />
         </Router>
         <crate::components::ai::AiRequestsBanner />
+        <crate::components::spaces::MovesBanner />
         <Toasts />
     }
 }

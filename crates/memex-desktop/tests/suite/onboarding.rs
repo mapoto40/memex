@@ -49,7 +49,7 @@ async fn connects_with_a_password_and_remembers_the_token() {
     assert_eq!(device.connect(&remote.url, ADMIN).await.0, StatusCode::CONFLICT);
 
     // The token is on disk for the user only, and nowhere in the settings.
-    let credentials = device.dir.path().join("app-data/credentials");
+    let credentials = device.internals().join("credentials");
     let token = std::fs::read_to_string(&credentials).unwrap();
     assert!(token.starts_with("mxs_"));
     #[cfg(unix)]
@@ -231,7 +231,7 @@ async fn explains_why_a_connection_fails() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     // None of this left a trace.
     assert_eq!(device.state().await["connected"], false);
-    assert!(!device.dir.path().join("app-data/credentials").exists());
+    assert!(!device.internals().join("credentials").exists());
 
     // A scheme-less local address is tried over https, then http.
     let bare = remote.url.trim_start_matches("http://").to_string();
@@ -246,7 +246,7 @@ async fn disconnects_with_or_without_removing_local_data() {
     remote.put(&brain, "note.md", "v1").await;
     let mut device = Device::connected(&remote.url, ADMIN).await;
     converged(&remote, &brain, "agency", &[&device]).await;
-    let token = std::fs::read_to_string(device.dir.path().join("app-data/credentials")).unwrap();
+    let token = std::fs::read_to_string(device.internals().join("credentials")).unwrap();
     let remote_me = || async {
         reqwest::Client::new().get(remote.api("/me")).bearer_auth(&token).send().await.unwrap().status()
     };
@@ -261,7 +261,7 @@ async fn disconnects_with_or_without_removing_local_data() {
         (&json!(false), &json!(null), &json!(null))
     );
     assert_eq!(device.read("agency", "note.md").as_deref(), Some("v1"));
-    assert!(!device.dir.path().join("app-data/credentials").exists());
+    assert!(!device.internals().join("credentials").exists());
     assert_eq!(remote_me().await, StatusCode::UNAUTHORIZED);
     assert_eq!(device.get("/brains").await.0, StatusCode::UNAUTHORIZED);
     // Edits made while disconnected are not lost: they sync after signing
@@ -276,12 +276,26 @@ async fn disconnects_with_or_without_removing_local_data() {
     assert_eq!(remote.get(&brain, "offline.md").await.as_deref(), Some("written while signed out"));
     assert_eq!(device.read("agency", "note.md").as_deref(), Some("v2"));
 
-    // Removing the data: only when asked, and then nothing is left.
+    // Removing the space from the device: only when asked. Its internals
+    // go; its notes are moved aside, whole, and never deleted.
+    device.write("agency", "unsynced.md", "written just before leaving");
+    let (replica, internals) = (device.folder(), device.internals());
     let (status, state) = device.post("/desktop/disconnect", json!({"remove_local_data": true})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(state["connected"], false);
-    assert!(!device.folder().join("agency").exists());
-    assert!(!device.dir.path().join("app-data/sync").exists());
+    assert_eq!((&state["connected"], &state["spaces"]), (&json!(false), &json!([])));
+    assert!(!replica.exists());
+    assert!(!internals.exists());
+    let aside: Vec<_> = std::fs::read_dir(device.notes())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("(removed "))
+        .collect();
+    assert_eq!(aside.len(), 1);
+    let kept = disk_tree(&aside[0].path());
+    assert_eq!(
+        kept.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["agency/note.md", "agency/offline.md", "agency/unsynced.md"]
+    );
     // The server keeps everything.
     assert_eq!(remote.get(&brain, "note.md").await.as_deref(), Some("v2"));
 
@@ -293,6 +307,11 @@ async fn disconnects_with_or_without_removing_local_data() {
     assert_eq!(device.connect(&remote.url, "reader@example.test").await.0, StatusCode::OK);
     converged(&remote, &brain, "agency", &[&device]).await;
     assert_eq!(device.get("/me").await.1["user"]["email"], "reader@example.test");
+    // What was moved aside is nobody's replica any more: it is neither
+    // shown to the new account nor sent to the server.
+    assert_eq!(disk_tree(&aside[0].path()), kept);
+    assert_eq!(remote.get(&brain, "unsynced.md").await, None);
+    assert_eq!(device.tree("agency").len(), 2);
     device.stop().await;
 }
 
@@ -308,21 +327,38 @@ async fn a_different_account_does_not_inherit_the_previous_replicas() {
 
     let device = Device::connected(&remote.url, ADMIN).await;
     converged(&remote, &brain, "agency", &[&device]).await;
+    let admin = device.state().await["spaces"][0].clone();
+    let admin_folder = device.space_folder(&admin);
     device.post("/desktop/disconnect", json!({})).await;
     assert!(device.file("agency", "Finance/secret.md").exists());
 
     // The guest must not find the administrator's files in their replica,
-    // and must not push them back as their own either.
-    assert_eq!(device.connect(&remote.url, "guest@example.test").await.0, StatusCode::OK);
+    // and must not push them back as their own either: another account
+    // gets a space, and a folder, of its own.
+    let (status, state) = device.connect(&remote.url, "guest@example.test").await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["spaces"].as_array().unwrap().len(), 2, "{state}");
+    assert_ne!(device.folder(), admin_folder);
     eventually("the guest's replica", || async {
         device.tree("agency").keys().map(String::as_str).eq(["Clients/a.md"])
     })
     .await;
-    // The earlier replica was set aside, not destroyed.
-    let kept: Vec<_> =
-        std::fs::read_dir(device.folder().join(".memex-orphaned")).unwrap().flatten().collect();
-    assert_eq!(kept.len(), 1);
-    assert!(kept[0].path().join("Finance/secret.md").exists());
+    // The earlier replica is where it was, still the administrator's:
+    // signed out, in step with nothing, and not destroyed.
+    assert!(admin_folder.join("agency/Finance/secret.md").exists());
+    assert!(!admin_folder.join(".memex-orphaned").exists());
+    assert!(!device.folder().join(".memex-orphaned").exists());
+    assert_eq!((&state["spaces"][0]["id"], &state["spaces"][0]["connected"]), (&admin["id"], &json!(false)));
+    // Signing in to the administrator's space as the guest is refused:
+    // a replica never changes account.
+    let (status, body) = device
+        .post(
+            "/desktop/connect",
+            json!({"space": admin["id"], "method": "password", "email": "guest@example.test", "password": PW}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "error-space-account");
     assert_eq!(remote.tree(&brain).len(), 2);
 }
 
@@ -371,7 +407,7 @@ async fn deleting_the_account_signs_the_app_out_and_keeps_the_files() {
     // is the user's separate decision.
     let state = device.state().await;
     assert_eq!((&state["connected"], &state["user"]), (&json!(false), &json!(null)));
-    assert!(!device.dir.path().join("app-data/credentials").exists());
+    assert!(!device.internals().join("credentials").exists());
     assert_eq!(device.read("agency", "note.md").as_deref(), Some("shared note"));
     assert_eq!(device.get("/brains").await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(device.connect(&remote.url, "lea@example.test").await.0, StatusCode::UNAUTHORIZED);

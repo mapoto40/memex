@@ -157,6 +157,10 @@ impl ReplicaHost for Host {
     }
 
     fn attach(&self, brain: &RemoteBrain) -> Result<Replica> {
+        // One at a time: the sync engine and a copy between spaces may
+        // both be about to attach the brain that was just created.
+        static ATTACHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ATTACHING.lock().unwrap_or_else(|p| p.into_inner());
         let store = &self.svc.store;
         match store.get_brain(&brain.id)? {
             Some(local) if local.id == brain.id => {
@@ -169,7 +173,9 @@ impl ReplicaHost for Host {
                 // The folder name is taken by a replica of something else
                 // (another account, an earlier server): keep its files aside.
                 for stale in other.into_iter().chain(store.get_brain(&brain.slug)?) {
-                    self.retire(&stale, true)?;
+                    if stale.id != brain.id {
+                        self.retire(&stale, true)?;
+                    }
                 }
                 let owner = store.list_users()?.into_iter().next();
                 store.create_brain(&Brain {

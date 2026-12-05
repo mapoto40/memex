@@ -83,6 +83,15 @@ pub enum Modal {
     },
     /// Show and save a (new) recovery key.
     RecoveryKey,
+    /// Desktop app: take a space off this device.
+    RemoveSpace {
+        space: String,
+    },
+    /// Desktop app: copy the brain `slug` to another space.
+    MoveBrain {
+        slug: String,
+        name: String,
+    },
 }
 
 /// Someone else recently changed a note.
@@ -174,8 +183,33 @@ const K_RIGHT: &str = "memex.right";
 const K_EXPLORER: &str = "memex.explorer";
 const K_EXPLORER_W: &str = "memex.explorer.width";
 
+/// What the window remembers is kept per space: two spaces may hold a
+/// brain of the same address.
+fn scoped(key: String) -> String {
+    let space = api::space();
+    if space.is_empty() {
+        key
+    } else {
+        format!("{key}@{space}")
+    }
+}
+
 fn brain_key(slug: &str, what: &str) -> String {
-    format!("memex.{what}.{slug}")
+    scoped(format!("memex.{what}.{slug}"))
+}
+
+/// Reads a key of the current space. What was stored before the app had
+/// spaces belongs to the only space there was.
+fn scoped_get(key: String) -> Option<String> {
+    util::store_get(&scoped(key.clone())).or_else(|| {
+        let alone =
+            app().desktop.with_untracked(|d| d.as_ref().map(|d| d.spaces.len() == 1).unwrap_or(false));
+        alone.then(|| util::store_get(&key)).flatten()
+    })
+}
+
+fn brain_get(slug: &str, what: &str) -> Option<String> {
+    scoped_get(format!("memex.{what}.{slug}"))
 }
 
 /// The app state. Panics only if called before `init` (a programming error).
@@ -335,13 +369,9 @@ impl AppState {
     /// answers 404, which simply leaves the desktop features off.
     pub async fn load_desktop(&self) {
         if let Ok(state) = api::get::<DesktopState>("/desktop/state").await {
-            let local = state.is_local();
             self.set_desktop(state);
-            if local {
-                self.load_ai().await;
-            } else {
-                self.ai.set(None);
-            }
+            // Requests of AI clients are answered from any space.
+            self.load_ai().await;
         }
     }
 
@@ -356,6 +386,7 @@ impl AppState {
 
     pub fn set_desktop(&self, desktop: DesktopState) {
         let (connected, local) = (desktop.connected, desktop.is_local());
+        api::set_space(desktop.space.as_deref().unwrap_or_default());
         self.status.update(|s| {
             if let Some(s) = s {
                 s.connected = connected;
@@ -478,6 +509,21 @@ impl AppState {
     }
 
     pub fn sign_out(&self) {
+        // The app: the session to close is the one of the current space
+        // with its server. The space stays, with its notes on this device.
+        if self.is_desktop_untracked() {
+            spawn_local(async move {
+                let body = serde_json::json!({ "space": api::space(), "remove_local_data": false });
+                match api::exec("POST", "/desktop/disconnect", Some(&body)).await {
+                    Ok(()) => {
+                        api::set_space("");
+                        util::assign("/");
+                    }
+                    Err(e) => app().error(&e),
+                }
+            });
+            return;
+        }
         // The route guard reacts to the signed-out state before any
         // navigation issued here: tell it this is a deliberate sign-out, so it
         // goes to `/login` instead of `/login?next=…` (which is for expired
@@ -509,7 +555,7 @@ impl AppState {
     }
 
     pub fn last_brain(&self) -> Option<String> {
-        util::store_get(K_BRAIN)
+        scoped_get(K_BRAIN.to_string())
     }
 
     /// Switches the brain being shown (called by the router).
@@ -518,17 +564,19 @@ impl AppState {
             return;
         }
         self.slug.set(slug.to_string());
-        util::store_set(K_BRAIN, slug);
+        util::store_set(&scoped(K_BRAIN.to_string()), slug);
         self.tree.set(Vec::new());
         self.tree_for.set(String::new());
         self.tree_missing.set(false);
         self.tree_locked.set(None);
         self.seq.set(0);
         self.dirty.set(HashSet::new());
-        self.tabs.set(util::store_get_json(&brain_key(slug, "tabs")).unwrap_or_default());
-        self.last_note.set(util::store_get(&brain_key(slug, "last")).unwrap_or_default());
+        self.tabs
+            .set(brain_get(slug, "tabs").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default());
+        self.last_note.set(brain_get(slug, "last").unwrap_or_default());
         self.expanded.set(
-            util::store_get_json::<Vec<String>>(&brain_key(slug, "expanded"))
+            brain_get(slug, "expanded")
+                .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
@@ -840,6 +888,13 @@ thread_local! {
 /// True once, right after the user chose to sign out.
 pub fn take_signing_out() -> bool {
     SIGNING_OUT.with(|flag| flag.replace(false))
+}
+
+/// Desktop app: the space this window shows no longer exists. Start again
+/// from the space the app is in now.
+pub fn on_space_gone() {
+    api::set_space("");
+    util::assign("/");
 }
 
 /// The session expired: show the login screen (keeping where we were).

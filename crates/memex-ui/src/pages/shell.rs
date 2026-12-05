@@ -358,6 +358,7 @@ fn ActivityBar() -> impl IntoView {
             <a class="brand" href=home aria-label="Memex" title="Memex">
                 <Logo size=22 />
             </a>
+            <crate::components::spaces::SpaceSwitch />
             <button
                 class="act-btn"
                 class:active=move || state.explorer_open.get() && matches!(page.get(), Page::Brain { .. })
@@ -446,6 +447,11 @@ pub fn UserMenu() -> impl IntoView {
     let state = app();
     let guest = move || state.me().map(|m| m.user.is_guest()).unwrap_or(true);
     view! {
+        // The phone layout has no activity bar: the spaces are reached from here.
+        <Show when=move || state.mobile.get() && state.is_desktop()>
+            <crate::components::spaces::SpaceMenu />
+            <div class="menu-sep"></div>
+        </Show>
         <div style="padding:6px 9px 8px;line-height:1.35">
             <div style="font-weight:600">{move || state.me().map(|m| m.user.name).unwrap_or_default()}</div>
             <div class="muted" style="font-size:12px" data-field="account-line">{move || if state.is_local() { t("ui-local-badge") } else { state.me().map(|m| m.user.email).unwrap_or_default() }}</div>

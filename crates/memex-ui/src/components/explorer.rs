@@ -485,6 +485,17 @@ pub fn BrainMenu() -> impl IntoView {
                 {tr("ui-new-brain")}
             </button>
         </Show>
+        // Desktop app: a brain one owns can be copied to another space.
+        <Show when=move || state.is_desktop() && state.brain().is_some_and(|b| b.level >= Level::Owner)>
+            <button class="menu-item" role="menuitem" type="button" data-action="copy-brain" on:click=move |_| {
+                if let Some(b) = state.brain_untracked() {
+                    state.modal.set(Some(Modal::MoveBrain { slug: b.slug, name: b.name }));
+                }
+            }>
+                {icon("copy")}
+                {tr("ui-brain-copy")}
+            </button>
+        </Show>
     }
 }
 

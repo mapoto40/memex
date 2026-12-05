@@ -24,6 +24,7 @@
 use crate::approvals::{Approvals, Poll, Refusal, Request as Pending, Summary};
 use crate::remote::Failure;
 use crate::secrets::{FileStore, SecretStore};
+use crate::space::Space;
 use crate::tunnel::{self, Tunnel};
 use crate::Core;
 use axum::body::Body;
@@ -112,15 +113,13 @@ pub(crate) struct Ai {
     /// Bumped whenever what the app shows about AI access changes.
     changed: watch::Sender<u64>,
     runtime: tokio::sync::Mutex<Option<Runtime>>,
-    /// The local instance, as AI clients and the consent see it.
-    surface: Router,
     /// Token of the user's named tunnel.
     token: FileStore,
     backoff: tunnel::Backoff,
 }
 
 impl Ai {
-    pub fn new(surface: Router, app_data_dir: &std::path::Path) -> Ai {
+    pub fn new(app_data_dir: &std::path::Path) -> Ai {
         Ai {
             approvals: Mutex::default(),
             decided: Notify::new(),
@@ -129,7 +128,6 @@ impl Ai {
             error: Mutex::new(None),
             changed: watch::channel(0).0,
             runtime: tokio::sync::Mutex::new(None),
-            surface,
             token: FileStore::named(app_data_dir, "tunnel-token"),
             backoff: tunnel::Backoff::default(),
         }
@@ -350,13 +348,21 @@ impl From<Refusal> for Failure {
 }
 
 impl Core {
+    /// The Local space as AI clients and the consent see it, while it
+    /// runs: AI access concerns that space and no other.
+    fn ai_surface(&self) -> Option<(Arc<Space>, Router)> {
+        let space = self.local_space()?;
+        let surface = space.surface.clone()?;
+        Some((space, surface))
+    }
+
     pub(crate) fn ai_state(&self) -> AiState {
         let settings = self.settings().ai;
         let port = self.ai.port.load(Ordering::Relaxed);
         let view = self.ai.tunnel_view();
         let listening = port != 0;
         AiState {
-            available: SUPPORTED && self.is_local(),
+            available: SUPPORTED && self.local_space().is_some(),
             enabled: settings.enabled,
             listening,
             port: if listening { Some(port) } else { settings.port },
@@ -450,12 +456,12 @@ impl Core {
         self.ai.bump();
     }
 
-    /// Leaving Local mode: nothing an AI client was given stays valid.
-    pub(crate) async fn ai_forget(&self) -> anyhow::Result<()> {
+    /// The Local space goes: nothing an AI client was given stays valid.
+    pub(crate) async fn ai_forget(&self, space: &Arc<Space>) -> anyhow::Result<()> {
         self.ai_stop().await;
         let _ = self.ai.token.clear();
-        let Some(user) = self.settings().user else { return Ok(()) };
-        let svc = self.svc.clone();
+        let Some(user) = self.space_settings(&space.id).and_then(|s| s.user) else { return Ok(()) };
+        let svc = space.svc.clone();
         tokio::task::spawn_blocking(move || -> memex_core::Result<()> {
             for authorization in svc.store.list_oauth_authorizations(&user.id)? {
                 svc.store.revoke_oauth_authorization(&authorization.id)?;
@@ -468,7 +474,7 @@ impl Core {
 
     async fn ai_set_enabled(self: &Arc<Self>, body: EnableBody) -> Result<AiState, Failure> {
         let _op = self.ops.lock().await;
-        if !SUPPORTED || !self.is_local() {
+        if !SUPPORTED || self.local_space().is_none() {
             return Err(unavailable());
         }
         if body.port.is_some_and(|port| port < 1024) {
@@ -585,8 +591,9 @@ impl Core {
             authority = format!("{authority}:{port}");
         }
         let _shared = self.layout.read().await;
+        let Some((space, surface)) = self.ai_surface() else { return Err(unavailable()) };
         for attempt in 0..2 {
-            let Some(session) = self.session() else { return Err(unavailable()) };
+            let Some(session) = space.session() else { return Err(unavailable()) };
             let uri = match query {
                 Some(query) => format!("/api/v1/oauth/consent?{query}"),
                 None => "/api/v1/oauth/consent".to_string(),
@@ -600,13 +607,13 @@ impl Core {
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(body.map(Value::to_string).unwrap_or_default()))
                 .map_err(Failure::internal)?;
-            let response = match self.ai.surface.clone().oneshot(request).await {
+            let response = match surface.clone().oneshot(request).await {
                 Ok(response) => response,
                 Err(never) => match never {},
             };
             if response.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 // The local session ran out.
-                self.renew_local_session().await;
+                self.renew_local_session(&space).await;
                 continue;
             }
             return Ok(response);
@@ -762,7 +769,8 @@ async fn brains_called(core: &Core, body: &[u8]) -> BTreeSet<String> {
     if names.is_empty() {
         return names;
     }
-    let svc = core.svc.clone();
+    let Some(space) = core.local_space() else { return BTreeSet::new() };
+    let svc = space.svc.clone();
     let found = tokio::task::spawn_blocking(move || {
         names.iter().filter_map(|name| svc.store.get_brain(name).ok().flatten()).map(|b| b.id).collect()
     });
@@ -772,6 +780,9 @@ async fn brains_called(core: &Core, body: &[u8]) -> BTreeSet<String> {
 /// Hands a protocol request to the local instance.
 async fn forward(core: &Arc<Core>, mut req: Request, arrival: Arrival, issuer: &str) -> Response {
     let _shared = core.layout.read().await;
+    let Some((space, surface)) = core.ai_surface() else {
+        return plain(StatusCode::NOT_FOUND, "not found");
+    };
     let is_mcp = req.uri().path().starts_with("/mcp");
     let headers = req.headers_mut();
     // What the client says about proxies in front of us is not for it to
@@ -801,11 +812,11 @@ async fn forward(core: &Arc<Core>, mut req: Request, arrival: Arrival, issuer: &
             return plain(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
         };
         for id in brains_called(core, &bytes).await {
-            guards.push(core.host.lock_of(&id).lock_owned().await);
+            guards.push(space.host.lock_of(&id).lock_owned().await);
         }
         req = Request::from_parts(parts, Body::from(bytes));
     }
-    let mut response = match core.ai.surface.clone().oneshot(req).await {
+    let mut response = match surface.oneshot(req).await {
         Ok(response) => response,
         Err(never) => match never {},
     };
@@ -857,8 +868,11 @@ async fn authorize(core: &Arc<Core>, query: &str, arrival: Arrival, issuer: &str
         Ok(params) => params,
         Err(_) => return page(text, StatusCode::BAD_REQUEST, text.error_title, "", None),
     };
+    let Some(space) = core.local_space() else {
+        return page(text, StatusCode::NOT_FOUND, text.error_title, "", None);
+    };
     let valid =
-        match oauth::validate_authorize(&core.svc.store, &params, issuer, FetchPolicy::default()).await {
+        match oauth::validate_authorize(&space.svc.store, &params, issuer, FetchPolicy::default()).await {
             Ok(valid) => valid,
             // Shown, never followed on our own: anyone can register a client,
             // and an automatic redirect would make this an open redirector.
@@ -1015,7 +1029,8 @@ const FR: Texts = Texts {
 };
 
 fn texts(core: &Core) -> &'static Texts {
-    match core.settings().user.map(|u| u.locale).as_deref() {
+    let locale = core.settings().local_space().and_then(|s| s.user.as_ref().map(|u| u.locale.clone()));
+    match locale.as_deref() {
         Some("fr") => &FR,
         _ => &EN,
     }

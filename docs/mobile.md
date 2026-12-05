@@ -241,8 +241,9 @@ Facts to answer from, all verifiable in the code:
   the user typed in**, which the user or their organization operates.
 - Transport is HTTPS. Plain HTTP is accepted only for a server on the
   device itself or on the local network.
-- Data stays on the device in the app's storage until the user
-  disconnects with "remove local data" or uninstalls.
+- Data stays on the device in the app's storage until the user deletes
+  the files or uninstalls. Removing a space from the app moves its
+  notes aside in that storage; it does not delete them.
 - Permissions: `INTERNET` only.
 
 Google counts as "collected" any user data the app transmits off the

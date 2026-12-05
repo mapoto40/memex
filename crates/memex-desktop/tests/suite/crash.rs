@@ -10,14 +10,14 @@ async fn lost_or_damaged_sync_state_is_rebuilt_without_duplicates() {
     }
     let mut device = Device::connected(&remote.url, ADMIN).await;
     converged(&remote, &brain, "agency", &[&device]).await;
-    let state_file = device.dir.path().join(format!("app-data/sync/{brain}.json"));
+    let state_file = device.internals().join(format!("sync/{brain}.json"));
     assert!(std::fs::metadata(&state_file).unwrap().len() > 0);
 
     // The app is closed; its state file ends up truncated (a full disk, a
     // power cut), while both sides moved on.
     device.stop().await;
     std::fs::write(&state_file, b"").unwrap();
-    std::fs::write(device.dir.path().join("app-data/sync/brains.json"), b"{ truncated").unwrap();
+    std::fs::write(device.internals().join("sync/brains.json"), b"{ truncated").unwrap();
     device.write("agency", "Notes/local-new.md", "created before the restart");
     remote.put(&brain, "Notes/n3.md", "note 3, edited on the server\n").await;
     remote.put(&brain, "Notes/server-new.md", "created on the server").await;
@@ -50,19 +50,20 @@ async fn a_connection_that_keeps_dropping_still_converges() {
         remote.put(&brain, &format!("Folder{}/file{n}.md", n % 6), format!("content {n}\n")).await;
     }
     let cable = Proxy::start(remote.addr).await;
-    // Files already in the folder when the account is connected (a vault
-    // copied there beforehand) are uploaded like any local change.
     let mut device = Device::start().await;
-    for n in 0..40 {
-        device.write("agency", &format!("Local/new{n}.md"), format!("local {n}\n"));
-    }
     let changes = remote.log(&brain).len();
     let connecting = device.connect(&cable.url, ADMIN);
     // The connection starts dropping once the first files have arrived:
     // passes die at arbitrary points, mid-download, mid-upload, between a
-    // request and its answer.
-    let folder = device.folder().join("agency");
+    // request and its answer. Files put in the replica as soon as its
+    // folder exists (a vault copied there) are uploaded like any local
+    // change.
     let cutting = async {
+        eventually("the folder of the space", || async { device.folder() != device.notes() }).await;
+        for n in 0..40 {
+            device.write("agency", &format!("Local/new{n}.md"), format!("local {n}\n"));
+        }
+        let folder = device.folder().join("agency");
         eventually("the first downloads", || async { disk_tree(&folder).len() > 45 }).await;
         for round in 0..8 {
             cable.set_online(false);

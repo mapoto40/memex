@@ -76,6 +76,7 @@ fn AdminPage(tab: String, local: bool) -> impl IntoView {
                 <h1>{move || if local { t("ui-brains") } else if is_admin { t("ui-administration") } else { t("ui-members-sharing") }}</h1>
             </div>
             <crate::components::ui::NeedsConnection />
+            <crate::components::spaces::SpaceNote />
             <nav class="subnav" aria-label=tr("ui-administration")>
                 {tabs.into_iter().map(|(id, label, ico)| {
                     let active = current == *id;
@@ -760,6 +761,12 @@ fn BrainsAdmin() -> impl IntoView {
                                                 let b = brain.get_value();
                                                 state.modal.set(Some(Modal::EncryptBrain { slug: b.slug, name: b.name }));
                                             }>{if b.converting { tr("ui-brain-encrypt-resume") } else { tr("ui-brain-encrypt") }}</button>
+                                        })}
+                                        {(owner && state.is_desktop_untracked()).then(|| view! {
+                                            <button class="btn small" type="button" data-action="copy-brain" on:click=move |_| {
+                                                let b = brain.get_value();
+                                                state.modal.set(Some(Modal::MoveBrain { slug: b.slug, name: b.name }));
+                                            }>{tr("ui-brain-copy")}</button>
                                         })}
                                         {owner.then(|| view! {
                                             <button class="btn small" type="button" data-action="rename" on:click=move |_| {

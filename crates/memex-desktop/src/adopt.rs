@@ -1,25 +1,18 @@
-//! Handing the brains of Local mode to an account on a server.
+//! Brains that change hands: what a server must accept before a brain is
+//! created on it for the notes of this device, and the end of a hand-over
+//! of Local mode started by a version of the app without spaces.
 //!
-//! The brains of Local mode exist nowhere else, so connecting must never
-//! set them aside. Instead each one becomes the replica of a new brain the
-//! account owns:
-//!
-//! 1. [`prepare`] checks that the account may hold them (the right to
-//!    create brains, the quotas), then creates one empty brain per local
-//!    brain on the server. A refusal deletes what was just created: the
-//!    server and the device are as before.
-//! 2. The list is written to the settings together with the connection.
-//! 3. [`finish`] renames each folder after the brain created for it and
-//!    registers it as that brain's replica. The sync engine then uploads
-//!    the files like any local change.
-//!
-//! Stopping anywhere after step 2 is harmless: [`finish`] runs again at
-//! the next start and only does what is left. No step deletes a file.
+//! Since spaces exist, a brain goes to another space by being copied
+//! there (`transfer.rs`). Before that, connecting from Local mode handed
+//! every local brain to the account in one go, renaming each folder into
+//! the replica of a brain created for it. [`finish`] is the second half
+//! of that hand-over: an install updated in the middle of it has a
+//! journal in its settings, and the folders it names are brought to
+//! their place at the next start. No step deletes a file.
 
 use crate::host::{has_files, move_dir, stamp, Host, QUARANTINE};
 use crate::remote::{Failure, Onboarding};
 use crate::settings::Adoption;
-use crate::Core;
 use axum::http::StatusCode;
 use memex_core::{Level, User};
 use memex_sync::manager::{RemoteBrain, ReplicaHost};
@@ -34,43 +27,29 @@ fn refusal(code: &str, message: &str) -> Failure {
     Failure::new(StatusCode::CONFLICT, code, message)
 }
 
-/// Creates on the server one brain per local brain, owned by the account
-/// `token` belongs to. All or nothing.
-pub(crate) async fn prepare(
-    core: &Core,
+/// Checks that the account `token` belongs to may create `brains` more
+/// brains holding `bytes` in all: the right to create brains, then the
+/// quotas. A refusal says why; nothing was changed.
+pub(crate) async fn check_room(
     server: &Onboarding<'_>,
     token: &str,
-) -> Result<Vec<Adoption>, Failure> {
-    let svc = core.svc.clone();
-    let (brains, bytes) = tokio::task::spawn_blocking(move || -> memex_core::Result<_> {
-        let brains = svc.store.list_brains()?;
-        let mut bytes = 0i64;
-        for brain in &brains {
-            bytes += svc.store.list_files(&brain.id)?.iter().map(|f| f.size).sum::<i64>();
-        }
-        Ok((brains, bytes))
-    })
-    .await
-    .map_err(Failure::internal)??;
-    if brains.is_empty() {
-        return Ok(Vec::new());
-    }
-
+    brains: usize,
+    bytes: i64,
+) -> Result<(), Failure> {
     let me = server.call(Method::GET, "/me", token, None).await?;
     if me["can_create_brain"].as_bool() != Some(true) {
         return Err(refusal(
             "error-adopt-not-allowed",
-            "this account may not create brains on this server, so the brains of this device cannot be \
-             moved to it; nothing was changed",
+            "this account may not create brains on this server; nothing was changed",
         ));
     }
     let usage = server.call(Method::GET, "/me/usage", token, None).await?;
     let number = |key: &str| usage["usage"][key].as_i64().unwrap_or(0);
-    let wanted = i64::try_from(brains.len()).unwrap_or(i64::MAX);
+    let wanted = i64::try_from(brains).unwrap_or(i64::MAX);
     if number("max_brains") > 0 && number("brains").saturating_add(wanted) > number("max_brains") {
         return Err(refusal(
             "error-adopt-quota-brains",
-            "this account may not own as many brains as this device holds; nothing was changed",
+            "this account may not own one more brain; nothing was changed",
         ));
     }
     if number("max_storage_bytes") > 0
@@ -78,48 +57,34 @@ pub(crate) async fn prepare(
     {
         return Err(refusal(
             "error-adopt-quota-storage",
-            "the notes of this device do not fit in the storage of this account; nothing was changed",
+            "the notes of this brain do not fit in the storage of this account; nothing was changed",
         ));
     }
+    Ok(())
+}
 
-    let mut plan: Vec<Adoption> = Vec::new();
-    for brain in &brains {
-        let created = server.call(Method::POST, "/brains", token, Some(&json!({ "name": brain.name }))).await;
-        let adopted = created.and_then(|answer| {
-            match (answer["brain"]["id"].as_str(), answer["brain"]["slug"].as_str()) {
-                (Some(id), Some(slug)) if usable(id) && usable(slug) => Ok(Adoption {
-                    local_id: brain.id.clone(),
-                    local_slug: brain.slug.clone(),
-                    remote_id: id.to_string(),
-                    remote_slug: slug.to_string(),
-                    name: brain.name.clone(),
-                }),
-                _ => Err(Failure::internal("the server did not describe the brain it created")),
-            }
+/// Creates an empty brain called `name`, owned by the account `token`
+/// belongs to. Returns its id and its slug.
+pub(crate) async fn create(
+    server: &Onboarding<'_>,
+    token: &str,
+    name: &str,
+) -> Result<(String, String), Failure> {
+    let created = server.call(Method::POST, "/brains", token, Some(&json!({ "name": name }))).await;
+    let described =
+        created.and_then(|answer| match (answer["brain"]["id"].as_str(), answer["brain"]["slug"].as_str()) {
+            (Some(id), Some(slug)) if usable(id) && usable(slug) => Ok((id.to_string(), slug.to_string())),
+            _ => Err(Failure::internal("the server did not describe the brain it created")),
         });
-        match adopted {
-            Ok(item) => plan.push(item),
-            Err(e) => {
-                // The brains created so far are empty: take them back.
-                for item in &plan {
-                    let path = format!("/brains/{}", item.remote_id);
-                    if let Err(e) = server.call(Method::DELETE, &path, token, None).await {
-                        tracing::warn!("an empty brain was left on the server: {}", e.message);
-                    }
-                }
-                return Err(match e.code.as_str() {
-                    "error-quota-brains" => refusal("error-adopt-quota-brains", &e.message),
-                    "error-brain-creation-disabled" => refusal("error-adopt-not-allowed", &e.message),
-                    _ => e,
-                });
-            }
-        }
-    }
-    Ok(plan)
+    described.map_err(|e| match e.code.as_str() {
+        "error-quota-brains" => refusal("error-adopt-quota-brains", &e.message),
+        "error-brain-creation-disabled" => refusal("error-adopt-not-allowed", &e.message),
+        _ => e,
+    })
 }
 
 /// A name the server gave that is safe as a folder or file name.
-fn usable(name: &str) -> bool {
+pub(crate) fn usable(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')

@@ -12,8 +12,8 @@ const EMAIL = process.env.ADMIN_EMAIL || 'matteo.leroy@example.org';
 const SLUG = 'mon-agence';
 
 const T = {
-  en: { insecure: 'not encrypted', invalid: 'does not look like a server address', wrong: 'Wrong e-mail or password', offline: 'You are offline', needs: 'Needs a connection', pending: '3 changes to send', conflict: '1 conflict', upToDate: 'Up to date', copy: 'my version', lastAdmin: 'last administrator', hostedDown: 'cannot be reached right now' },
-  fr: { insecure: 'pas chiffrée', invalid: 'ne ressemble pas à une adresse', wrong: 'E-mail ou mot de passe incorrect', offline: 'Tu es hors ligne', needs: 'Connexion nécessaire', pending: '3 modifications à envoyer', conflict: '1 conflit', upToDate: 'À jour', copy: 'ma version', lastAdmin: 'dernier administrateur', hostedDown: 'est injoignable pour le moment' },
+  en: { insecure: 'not encrypted', invalid: 'does not look like a server address', wrong: 'Wrong e-mail or password', offline: 'You are offline', needs: 'Needs a connection', pending: '3 changes to send', conflict: '1 conflict', upToDate: 'Up to date', copy: 'my version', lastAdmin: 'last administrator', neverDeleted: /No note is deleted/, hostedDown: 'cannot be reached right now' },
+  fr: { insecure: 'pas chiffrée', invalid: 'ne ressemble pas à une adresse', wrong: 'E-mail ou mot de passe incorrect', offline: 'Tu es hors ligne', needs: 'Connexion nécessaire', pending: '3 modifications à envoyer', conflict: '1 conflit', upToDate: 'À jour', copy: 'ma version', lastAdmin: 'dernier administrateur', neverDeleted: /Aucune note n’est supprimée/, hostedDown: 'est injoignable pour le moment' },
 }[LANG];
 
 // A stand-in for the shell's `window.__TAURI__`, injected before the app
@@ -38,6 +38,8 @@ function shellStub(config) {
 // the caller (DESKTOP_FOLDER is the default it was started with).
 const DEFAULT_FOLDER = process.env.DESKTOP_FOLDER || '/home/demo/Memex';
 const NOTES_FOLDER = process.env.DESKTOP_NOTES || '/home/demo/Notes';
+// The folder of a space inside the notes folder is named after its server.
+const SPACE_FOLDER = new URL(BASE).host.replace(/[^A-Za-z0-9._-]+/g, '-');
 const DESKTOP_INFO = { version: '1.2.3', platform: 'macos', arch: 'aarch64', mobile: false, self_update: true };
 const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile: true, self_update: false };
 
@@ -232,6 +234,35 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     assert((await page.locator('.avatar-btn').count()) === 1, 'signed in without a login screen');
   });
 
+  await test('spaces: the switcher names the space and its account; the settings say what they belong to', async () => {
+    const state = await api(ctx, url).get('/desktop/state');
+    assert(state.spaces.length === 1 && state.space === state.spaces[0].id, 'one space, the current one: ' + JSON.stringify(state.spaces));
+    assert(state.notes_folder === NOTES_FOLDER, 'the notes folder is the one that was chosen: ' + state.notes_folder);
+    assert(state.spaces[0].folder === `${NOTES_FOLDER}/${SPACE_FOLDER}`, 'the space has a folder of its own in it: ' + state.spaces[0].folder);
+    const switcher = page.locator('.activity [data-action=spaces]');
+    await switcher.waitFor();
+    assert((await switcher.getAttribute('data-space')) === state.space, 'the switcher shows the current space');
+    // The test server stands in for the official instance, hence the name.
+    assert((await switcher.getAttribute('data-space-name')) === 'OpenMemex', 'named after its server: ' + await switcher.getAttribute('data-space-name'));
+    await switcher.click();
+    const item = page.locator(`.menu [data-space="${state.space}"]`);
+    await item.waitFor();
+    assert((await item.getAttribute('aria-checked')) === 'true', 'the current space is ticked');
+    assert((await item.innerText()).includes(EMAIL), 'with its account: ' + await item.innerText());
+    assert((await page.locator('.menu [data-action=add-space]').count()) === 1 && (await page.locator('.menu [data-action=remove-space]').count()) === 1, 'adding and removing a space are offered');
+    await shot(page, 'spaces-menu');
+    await page.keyboard.press('Escape');
+    // Every page reached from here is about that space, and says so.
+    for (const [screen, scope] of [['/settings/profile', 'space'], ['/settings/connected', 'space'], ['/admin/members', 'space'], ['/settings/appearance', 'device'], ['/settings/device', 'device']]) {
+      await page.goto(url + screen);
+      const note = page.locator(`[data-note=settings-scope][data-scope=${scope}]`);
+      await note.waitFor();
+      if (scope === 'space') assert((await note.innerText()).includes('OpenMemex') && (await note.innerText()).includes(EMAIL), `${screen} names the space and the account: ${await note.innerText()}`);
+    }
+    await page.goto(`${url}/b/${SLUG}`);
+    await page.locator('.activity [data-action=spaces]').waitFor();
+  });
+
   if (!real) {
     await test('sync status: footer, panel, sync now, open folder', async () => {
       const button = page.locator('.sync-btn');
@@ -335,6 +366,10 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
       assert((await panel.locator('[data-field=server]').innerText()) === BASE, 'server address');
       assert((await panel.locator('[data-field=folder]').innerText()) === NOTES_FOLDER, 'local folder');
     }
+    const spaces = page.locator('[data-panel=spaces] [data-table=spaces] tbody tr');
+    assert((await spaces.count()) === 1 && (await spaces.first().getAttribute('data-current')) === 'true', 'the spaces of the device are listed, the current one marked');
+    assert((await spaces.first().locator('[data-field=space-folder]').innerText()) === `${NOTES_FOLDER}/${SPACE_FOLDER}`, 'each with the folder of its brains');
+    assert((await page.locator('[data-panel=spaces] [data-action=add-space]').count()) === 1, 'and a way to add one');
     assert((await page.locator('[data-action=check-updates]').count()) === 0, 'no update button outside the shell');
     await page.locator('[data-panel=sync] [data-sync-panel]').waitFor();
     await shot(page, 'device');
@@ -362,9 +397,9 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     if (!real) {
       // Open folder: the instance says where, the shell reveals it.
       await shell.locator('[data-panel=sync] [data-action=open-folder]').click();
-      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === NOTES_FOLDER), 'reveal_path gets the path of the notes folder');
+      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === `${NOTES_FOLDER}/${SPACE_FOLDER}`), 'reveal_path gets the folder of the space');
       await shell.locator(`[data-panel=sync] .sync-row[data-brain=${SLUG}] [data-action=open-brain-folder]`).click();
-      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === `${NOTES_FOLDER}/${SLUG}`), 'and the path of one brain');
+      await eventually(async () => (await invoked(shell)).some((c) => c[0] === 'reveal_path' && c[1].path === `${NOTES_FOLDER}/${SPACE_FOLDER}/${SLUG}`), 'and the path of one brain');
       // Choose folder: the native dialog, then the setting.
       await panel.locator('[data-action=change-folder]').click();
       await eventually(async () => (await panel.locator('[data-field=folder]').innerText()) === '/Users/demo/Chosen', 'the picked folder is saved and shown');
@@ -462,21 +497,57 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     unwatch(mp);
   });
 
-  await test('disconnect: typed confirmation when local notes are deleted too', async () => {
+  await test('sign out keeps the space; removing it says what happens to the files, then onboarding', async () => {
+    const D = api(ctx, url);
+    const space = (await D.get('/desktop/state')).space;
     await page.goto(url + '/settings/device');
     await page.locator('[data-action=disconnect]').click();
-    const confirm = page.locator('[data-action=disconnect-confirm]');
-    assert(!(await page.locator('input[name=remove_local_data]').isChecked()), 'deleting local notes is off by default');
-    assert(await confirm.isEnabled(), 'a plain disconnect needs no typing');
-    await page.locator('input[name=remove_local_data]').check();
-    assert(await confirm.isDisabled(), 'deleting local notes needs the typed confirmation');
-    await page.fill('input[name=confirm-host]', new URL(BASE).host);
-    await confirm.click();
+    // Signing out deletes nothing and offers no way to: the space stays.
+    assert((await page.locator('input[name=remove_local_data]').count()) === 0, 'signing out never deletes notes');
+    await page.locator('[data-note=disconnect-keeps]').waitFor();
+    await page.locator('[data-action=disconnect-confirm]').click();
     await page.waitForURL('**/connect');
-    await page.locator('[data-connect][data-step="1"]').waitFor();
+    const again = page.locator('[data-notice=sign-in-again]');
+    await again.waitFor();
+    assert((await again.getAttribute('data-space')) === space, 'the space is still there, asking for its account');
+    assert((await again.innerText()).includes(EMAIL), 'and names it: ' + await again.innerText());
+    assert((await page.locator('[data-choices=mode], [data-method=invitation], [data-action=back]').count()) === 0, 'no other server and no other way in: this is the sign-in of that space');
+    assert((await page.inputValue('input[name=email]')) === EMAIL, 'the address is filled in');
+    let state = await D.get('/desktop/state');
+    assert(state.spaces.length === 1 && !state.spaces[0].connected && !state.connected, 'signed out, not removed: ' + JSON.stringify(state.spaces));
+    await shot(page, 'space-sign-in-again');
+    // Another account is refused here: the notes of the space are not its own.
     if (!real) {
       const last = (await calls()).filter((c) => c.call === 'disconnect').pop();
-      assert(last && last.body.remove_local_data === true, 'the choice reaches the device');
+      assert(last && last.body.space === space && last.body.remove_local_data === false, 'the sign-out names its space and removes nothing');
+    }
+    // The same account signs in again: the space is back as it was.
+    await page.fill('input[name=password]', PASSWORD);
+    await page.locator('[data-action=connect]').click();
+    await page.waitForURL(`**/b/${SLUG}`);
+    state = await D.get('/desktop/state');
+    assert(state.spaces.length === 1 && state.space === space && state.connected, 'the same space, signed in again');
+    if (!real) {
+      const last = (await calls()).filter((c) => c.call === 'connect').pop();
+      assert(last.body.space === space, 'the sign-in names the space it is for');
+    }
+    // Removing the space: the dialog says where the files go before anything is done.
+    await page.locator('.activity [data-action=spaces]').click();
+    await page.locator('.menu [data-action=remove-space]').click();
+    const form = page.locator('[data-form=remove-space]');
+    await form.waitFor();
+    const said = await form.innerText();
+    assert(said.includes(state.notes_folder) && /removed/.test(said), 'the dialog names the folder the notes are moved to: ' + said);
+    assert(T.neverDeleted.test(said), 'and says that no note is deleted: ' + said);
+    await shot(page, 'space-remove');
+    await form.locator('[data-action=remove-space-confirm]').click();
+    await page.waitForURL('**/connect');
+    await page.locator('[data-connect][data-step="1"]').waitFor();
+    state = await D.get('/desktop/state');
+    assert(state.spaces.length === 0 && state.space === null, 'no space left: ' + JSON.stringify(state.spaces));
+    if (!real) {
+      const last = (await calls()).filter((c) => c.call === 'spaces/remove').pop();
+      assert(last && last.body.space === space, 'the removal names its space');
     }
     // Onboarding at phone size.
     const phone = await newContext(browser, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
@@ -510,7 +581,8 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
       assert((await phone.locator('[data-folder]').count()) === 0, 'no folder to choose on a phone');
       await phone.close();
       unwatch(phone);
-      await fetch(url + '/api/v1/desktop/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"remove_local_data":false}' });
+      // The space of the phone leaves the device: the next one starts from nothing.
+      await fetch(url + '/api/v1/desktop/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"remove_local_data":true}' });
       const desk = await inShell({ info: DESKTOP_INFO, pick: '/Users/demo/Picked' });
       await desk.goto(`${url}/connect?server=${encodeURIComponent(BASE)}`);
       await desk.locator('[data-connect][data-step="2"] [data-action=next]').click();
@@ -527,9 +599,9 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
 
   }
 
-  await test('change server: after disconnecting, "Hosted by OpenMemex" links the device without an address', async () => {
+  await test('change server: with its space removed, "Hosted by OpenMemex" links the device without an address', async () => {
     const D = api(ctx, url);
-    await D.post('/desktop/disconnect', { remove_local_data: false });
+    await D.post('/desktop/disconnect', { remove_local_data: true });
     await page.goto(url + '/');
     await page.waitForURL('**/connect');
     await step(1).waitFor();
@@ -576,6 +648,11 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
       await control({ last_admin: false });
       await confirm.click();
       await page.waitForURL('**/connect');
+      // The account is gone; its space stays until it is removed, with the
+      // notes it has on this device.
+      await page.locator('[data-notice=sign-in-again]').waitFor();
+      await page.locator('[data-list=spaces] [data-action=remove-space]').click();
+      await page.locator('[data-form=remove-space] [data-action=remove-space-confirm]').click();
       await page.locator('[data-connect][data-step="1"]').waitFor();
       assert((await calls()).filter((c) => c.call === 'delete-account').length === 3, 'three attempts reached the instance');
       assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
