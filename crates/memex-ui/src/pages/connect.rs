@@ -1,4 +1,6 @@
-//! Desktop and mobile app onboarding: link this device to a Memex server.
+//! Desktop and mobile app onboarding: link this device to a Memex server,
+//! or start in Local mode, without one. Also where a device in Local mode
+//! connects to a server later.
 
 use crate::api;
 use crate::components::icons::icon;
@@ -68,6 +70,10 @@ pub fn Connect() -> impl IntoView {
     let linked_server = util::query_param(&search, "server").unwrap_or_default();
     let linked_invitation = util::query_param(&search, "invitation").unwrap_or_default();
 
+    // Already in Local mode: this screen is then the way to a server, and
+    // the brains of the device go to the account that signs in.
+    let adopting = move || state.is_local();
+    let local_name = RwSignal::new(String::new());
     let server = RwSignal::new(linked_server.clone());
     // Which server: the official instance or a self-hosted one. Chosen by
     // the user, unless a link already named a server.
@@ -97,13 +103,21 @@ pub fn Connect() -> impl IntoView {
     // A link that carries the server (and maybe the invitation) skips what it already answers.
     let first = if !linked_server.is_empty() && !linked_invitation.is_empty() {
         Step::SignIn
-    } else if !linked_server.is_empty() {
+    } else if !linked_server.is_empty() || state.is_local_untracked() {
         Step::Server
     } else {
         Step::Welcome
     };
     let step = RwSignal::new(first);
     let started = StoredValue::new(false);
+
+    // Local mode, learned after this screen opened: there is no welcome to
+    // go through again, only a server to choose.
+    Effect::new(move |_| {
+        if state.is_local() && !started.get_value() && step.get_untracked() == Step::Welcome {
+            step.set(Step::Server);
+        }
+    });
 
     // Already linked and not in the middle of this flow: nothing to do here.
     Effect::new(move |_| {
@@ -137,7 +151,43 @@ pub fn Connect() -> impl IntoView {
         }
         server_error.set(None);
         error.set(None);
-        step.set(Step::SignIn);
+        if chosen != Some(ServerMode::Local) {
+            step.set(Step::SignIn);
+            return;
+        }
+        // Local mode: nothing to sign in to.
+        if busy.get_untracked() {
+            return;
+        }
+        let body = json!({
+            "mode": ServerMode::Local.as_str(),
+            "name": local_name.get_untracked().trim(),
+            "locale": i18n::locale(),
+        });
+        busy.set(true);
+        started.set_value(true);
+        spawn_local(async move {
+            match api::send::<_, DesktopState>("POST", "/desktop/connect", &body).await {
+                Ok(desktop) => {
+                    folder.set(desktop.local_folder.clone());
+                    state.set_desktop(desktop);
+                    if state.load_me().await {
+                        crate::realtime::connect();
+                        state.load_brains().await;
+                    }
+                    if state.has_visible_folder_untracked() {
+                        step.set(Step::Folder);
+                    } else {
+                        state::nav_replace("/");
+                    }
+                }
+                Err(e) => {
+                    started.try_set_value(false);
+                    server_error.set(Some(e.text()));
+                }
+            }
+            busy.set(false);
+        });
     };
     let choose_mode = move |chosen: ServerMode| {
         mode.set(Some(chosen));
@@ -284,6 +334,11 @@ pub fn Connect() -> impl IntoView {
         }
     });
     let start_sync = move |_| {
+        // Local mode has nothing to sync: the app is ready.
+        if state.is_local_untracked() {
+            state::nav_replace("/");
+            return;
+        }
         step.set(Step::Sync);
         spawn_local(async move {
             let _ = api::exec::<()>("POST", "/desktop/sync", None).await;
@@ -316,7 +371,7 @@ pub fn Connect() -> impl IntoView {
         view! {
             <label class="choice" class:on=move || mode.get() == Some(m) data-mode=m.as_str()>
                 <input type="radio" name="mode" prop:checked=move || mode.get() == Some(m) on:change=move |_| choose_mode(m) />
-                <span class="choice-ico">{icon(if m == ServerMode::Hosted { "globe" } else { "home" })}</span>
+                <span class="choice-ico">{icon(m.icon())}</span>
                 <span class="choice-text">
                     <strong>{tr(m.label_key())}</strong>
                     <small>{move || ta(m.hint_key(), &[("host", host_of(&hosted_url()))])}</small>
@@ -352,12 +407,35 @@ pub fn Connect() -> impl IntoView {
                     }.into_any(),
                     Step::Server => view! {
                         <form class="form" on:submit=submit_server>
-                            <h1>{tr("ui-connect-server-title")}</h1>
-                            <Show when=move || !hosted_url().is_empty()>
-                                <p class="muted">{tr("ui-connect-mode-hint")}</p>
-                                <div class="choices" role="radiogroup" aria-label=tr("ui-connect-server-title") data-choices="mode">
-                                    {ServerMode::ALL.into_iter().map(mode_card).collect_view()}
+                            <h1>{move || if adopting() { t("ui-connect-adopt-title") } else { t("ui-connect-server-title") }}</h1>
+                            <Show when=adopting>
+                                <div class="notice" data-notice="adopt">
+                                    <p>{tr("ui-connect-adopt-explain")}</p>
+                                    <p>{tr("ui-connect-adopt-history")}</p>
+                                    <p>{tr("ui-connect-adopt-refusal")}</p>
                                 </div>
+                            </Show>
+                            <Show when=move || !hosted_url().is_empty()>
+                                <Show when=move || !adopting()>
+                                    <p class="muted">{tr("ui-connect-mode-hint")}</p>
+                                </Show>
+                                <div class="choices" role="radiogroup" aria-label=tr("ui-connect-server-title") data-choices="mode">
+                                    {move || if adopting() {
+                                        ServerMode::SERVERS.into_iter().map(mode_card).collect_view().into_any()
+                                    } else {
+                                        ServerMode::ALL.into_iter().map(mode_card).collect_view().into_any()
+                                    }}
+                                </div>
+                            </Show>
+                            <Show when=move || mode.get() == Some(ServerMode::Local)>
+                                <div class="notice" data-notice="local">
+                                    <p>{tr("ui-local-explain")}</p>
+                                    <p>{tr("ui-local-limits")}</p>
+                                    <p>{tr("ui-local-ai")}</p>
+                                    <p><strong>{tr("ui-local-backup")}</strong></p>
+                                    <p>{tr("ui-local-later")}</p>
+                                </div>
+                                <Field label="ui-connect-local-name" value=local_name name="local_name" autocomplete="name" hint=Signal::derive(|| t("ui-connect-local-name-hint")) />
                             </Show>
                             <Show when=move || mode.get() == Some(ServerMode::SelfHosted)>
                                 <p class="muted">{tr("ui-connect-server-hint")}</p>
@@ -371,8 +449,17 @@ pub fn Connect() -> impl IntoView {
                             </Show>
                             <FormError error=server_error />
                             <div class="row">
-                                <button class="btn" type="button" data-action="back" on:click=move |_| step.set(Step::Welcome)>{tr("ui-back")}</button>
-                                <button class="btn primary grow" type="submit" data-action="next" disabled=move || mode.get().is_none()>{tr("ui-continue")}</button>
+                                <button class="btn" type="button" data-action="back" on:click=move |_| {
+                                    if adopting() {
+                                        // Nothing was changed: back to the notes.
+                                        state::nav_replace("/settings/device");
+                                    } else {
+                                        step.set(Step::Welcome);
+                                    }
+                                }>{tr("ui-back")}</button>
+                                <button class="btn primary grow" type="submit" data-action="next" disabled=move || mode.get().is_none() || busy.get()>
+                                    {move || if mode.get() == Some(ServerMode::Local) { t("ui-connect-local-start") } else { t("ui-continue") }}
+                                </button>
                             </div>
                         </form>
                     }.into_any(),
@@ -424,7 +511,7 @@ pub fn Connect() -> impl IntoView {
                     Step::Folder => view! {
                         <div class="form">
                             <h1>{tr("ui-connect-folder-title")}</h1>
-                            <p class="muted">{tr("ui-connect-folder-hint")}</p>
+                            <p class="muted">{move || if state.is_local() { t("ui-connect-folder-hint-local") } else { t("ui-connect-folder-hint") }}</p>
                             <Show
                                 when=move || folder_edit.get()
                                 fallback=move || view! {

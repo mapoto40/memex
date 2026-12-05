@@ -30,12 +30,12 @@ pub(crate) struct Host {
     on_identity: Box<dyn Fn(&User) + Send + Sync>,
 }
 
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     let fmt = time::macros::format_description!("[year][month][day]-[hour][minute][second]");
     time::OffsetDateTime::now_utc().format(&fmt).unwrap_or_else(|_| now().to_string())
 }
 
-fn has_files(dir: &Path) -> bool {
+pub(crate) fn has_files(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
     entries.flatten().any(|e| match e.file_type() {
         Ok(ft) if ft.is_dir() => has_files(&e.path()),

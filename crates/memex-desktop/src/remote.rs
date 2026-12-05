@@ -230,6 +230,41 @@ impl Onboarding<'_> {
         })
     }
 
+    /// Sends a request as the account `token` belongs to and returns the
+    /// JSON answer (`null` when there is none).
+    pub async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Failure> {
+        let mut req = self.http.request(method, format!("{}/api/v1{path}", self.base)).bearer_auth(token);
+        if let Some(body) = body {
+            req = req.json(body);
+        }
+        let res = req.timeout(self.patience * 3).send().await.map_err(|e| unreachable(&e))?;
+        let status = res.status();
+        let answer: Value = res.json().await.unwrap_or_default();
+        if status.is_success() {
+            return Ok(answer);
+        }
+        Err(Failure {
+            status: StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            code: answer["error"]["code"].as_str().unwrap_or("error-server").to_string(),
+            message: answer["error"]["message"]
+                .as_str()
+                .unwrap_or("the server refused the request")
+                .to_string(),
+        })
+    }
+
+    /// Closes the session `token` stands for. A courtesy: nothing depends
+    /// on the answer.
+    pub async fn logout(&self, token: &str) {
+        let _ = self.call(reqwest::Method::POST, "/auth/logout", token, None).await;
+    }
+
     /// Signs in as a first-party app and returns the account and its token.
     pub async fn login(
         &self,

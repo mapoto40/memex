@@ -181,8 +181,9 @@ fn Routed() -> impl IntoView {
     Effect::new(move |_| {
         let page = page.get();
         // Desktop app not linked to a server yet: onboarding comes before anything else.
-        let (desktop, connected) =
-            state.status.with(|s| s.as_ref().map(|s| (s.desktop, s.connected)).unwrap_or((false, true)));
+        let (desktop, connected) = state
+            .status
+            .with(|s| s.as_ref().map(|s| (s.desktop, s.connected || s.local)).unwrap_or((false, true)));
         if desktop && !connected {
             if page != Page::Connect {
                 state::nav_replace("/connect");

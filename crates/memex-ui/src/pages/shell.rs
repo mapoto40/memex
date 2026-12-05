@@ -318,7 +318,7 @@ fn NoBrains() -> impl IntoView {
             hint=Signal::derive(move || if can_create() { t("ui-no-brains-hint") } else { t("ui-no-brains-guest") })
         >
             <Show when=can_create>
-                <button class="btn primary" type="button" on:click=move |_| state.modal.set(Some(Modal::NewBrain))>
+                <button class="btn primary" type="button" data-action="new-brain" on:click=move |_| state.modal.set(Some(Modal::NewBrain))>
                     {icon("plus")}
                     {tr("ui-new-brain")}
                 </button>
@@ -385,7 +385,19 @@ fn ActivityBar() -> impl IntoView {
             >
                 {icon("history")}
             </a>
-            <Show when=move || !guest()>
+            <Show when=move || state.is_local()>
+                <a
+                    class="act-btn"
+                    class:active=is(|p| matches!(p, Page::Admin(_)))
+                    href="/admin/brains"
+                    data-action="manage-brains"
+                    aria-label=tr("ui-local-manage-brains")
+                    title=tr("ui-local-manage-brains")
+                >
+                    {icon("brain")}
+                </a>
+            </Show>
+            <Show when=move || !guest() && !state.is_local()>
                 <a
                     class="act-btn"
                     class:active=is(|p| matches!(p, Page::Admin(_)))
@@ -425,12 +437,17 @@ pub fn UserMenu() -> impl IntoView {
     view! {
         <div style="padding:6px 9px 8px;line-height:1.35">
             <div style="font-weight:600">{move || state.me().map(|m| m.user.name).unwrap_or_default()}</div>
-            <div class="muted" style="font-size:12px">{move || state.me().map(|m| m.user.email).unwrap_or_default()}</div>
+            <div class="muted" style="font-size:12px" data-field="account-line">{move || if state.is_local() { t("ui-local-badge") } else { state.me().map(|m| m.user.email).unwrap_or_default() }}</div>
         </div>
         <div class="menu-sep"></div>
         <a class="menu-item" role="menuitem" href="/settings/profile">{icon("settings")}{tr("ui-settings")}</a>
-        <a class="menu-item" role="menuitem" href="/settings/connected">{icon("sparkle")}{tr("ui-connected-ais")}</a>
-        <Show when=move || !guest()>
+        <Show when=move || !state.is_local()>
+            <a class="menu-item" role="menuitem" href="/settings/connected">{icon("sparkle")}{tr("ui-connected-ais")}</a>
+        </Show>
+        <Show when=move || state.is_local()>
+            <a class="menu-item" role="menuitem" href="/admin/brains">{icon("brain")}{tr("ui-local-manage-brains")}</a>
+        </Show>
+        <Show when=move || !guest() && !state.is_local()>
             <a class="menu-item" role="menuitem" href="/admin/members">{icon("users")}{tr("ui-members-sharing")}</a>
         </Show>
         <Show when=move || state.is_admin()>
@@ -472,11 +489,13 @@ pub fn UserMenu() -> impl IntoView {
                 {icon("bulb")}{tr("ui-suggest-idea")}
             </a>
         })}
-        <div class="menu-sep"></div>
-        <button class="menu-item" role="menuitem" type="button" on:click=move |_| state.sign_out()>
-            {icon("logout")}
-            {tr("ui-sign-out")}
-        </button>
+        <Show when=move || !state.is_local()>
+            <div class="menu-sep"></div>
+            <button class="menu-item" role="menuitem" type="button" data-action="sign-out" on:click=move |_| state.sign_out()>
+                {icon("logout")}
+                {tr("ui-sign-out")}
+            </button>
+        </Show>
     }
 }
 

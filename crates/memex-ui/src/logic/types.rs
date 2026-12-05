@@ -70,6 +70,9 @@ pub struct Status {
     /// Desktop only: the local instance is linked to a server.
     #[serde(default)]
     pub connected: bool,
+    /// Desktop only: Local mode, no server and no account.
+    #[serde(default)]
+    pub local: bool,
     /// Anyone can create an account here.
     #[serde(default)]
     pub registration: bool,

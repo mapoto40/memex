@@ -23,7 +23,9 @@ Add an entry when a change settles a question a future reader would ask.
 - **A brain's slug is immutable** and is the folder name on disk; the display
   name can change freely.
 - **Deleting a brain moves it to `trash/`** in the data directory instead of
-  destroying it. Emptying the trash is left to the administrator.
+  destroying it. The trash is kept forever by default; an instance can set
+  `trash_retention_days` to have it emptied automatically
+  ([hosting.md](hosting.md)).
 - **The web UI is built without Trunk.** `cargo xtask ui` runs
   `cargo build --target wasm32-unknown-unknown` and then `wasm-bindgen`, so
   the only extra tool is `wasm-bindgen-cli`.
@@ -214,6 +216,29 @@ Add an entry when a change settles a question a future reader would ask.
 - **Empty folders are not synced**; they exist on the server's disk only.
 - **Pushed content is base64 in JSON**, not chunked: simple, and enough for
   the 50 MB file limit.
+
+## Apps
+
+- **Local mode reuses the embedded instance.** An app without a server
+  is the same local instance with a generated single user and no sync
+  engine, not a second storage path. Brains live in the notes folder like
+  replicas, so connecting later only has to change who they belong to.
+- **Connecting from Local mode adopts, never quarantines.** Local brains
+  become new brains of the account, checked against its rights and quotas
+  before anything moves, with a journal that finishes an interrupted
+  hand-over. Their local history is dropped: carrying it would mean
+  pushing git history through the sync protocol, which transfers files.
+- **No disconnect in Local mode.** Disconnecting closes a session and may
+  delete replicas that exist elsewhere; local notes exist nowhere else.
+- **A brain deleted in Local mode goes to the quarantine folder**, not to
+  a trash inside the app data: the user's files stay where the user can
+  see them.
+- **No AI access in Local mode yet.** The local instance listens on an
+  ephemeral loopback port behind a per-launch secret and has no password
+  to approve an OAuth client with. A loopback MCP endpoint, and a tunnel
+  on top of it, need a stable listener and an approval step made in the
+  app; rather than ship a switch that half works, the app states that AI
+  assistants need a server.
 
 ## Web UI
 

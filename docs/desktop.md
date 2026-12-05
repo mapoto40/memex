@@ -44,6 +44,58 @@ The local account mirrors the remote one: same id, name, e-mail, language
 and role. Its rights on each replica are the server's, folder by folder
 (see *Read-only folders*). There is no local password and no login form.
 
+### Local mode
+
+The same local instance can run with no server at all
+([apps.md](apps.md), *Local mode*). There is then no sync engine and no
+remote server: the front answers everything itself.
+
+- **Storage.** Brains are created by the local instance in the replicas
+  folder, `<folder>/<slug>`, with history, index and database in
+  `app_data_dir` as for replicas. There is no second storage path.
+- **Identity.** A generated local user (role `member`, no e-mail
+  address, allowed to create brains) owns every brain. Its name and
+  language are the only profile.
+- **External edits.** With no sync pass to notice them, a watcher
+  (`memex-desktop/src/local.rs`) reconciles each brain with its folder:
+  on file events (debounced), at startup, and on the safety poll, which
+  first compares names, sizes and timestamps so that an idle folder costs
+  one directory walk. Changes are recorded as made via `external`.
+- **Deleting a brain** retires it like a replica the account lost: the
+  folder goes to `.memex-orphaned/<slug>-<timestamp>/`, the history and
+  the index are dropped.
+- **Connecting** hands the brains to the account (*Adoption* below).
+- **Starting Local mode after an account was used** quarantines the
+  replicas that account left, as for another account.
+
+### Adoption of local brains
+
+`POST desktop/connect` from Local mode:
+
+1. signs in, then asks the server whether the account may create brains
+   (`GET /me`) and whether its quotas take the number and total size of
+   the local brains (`GET /me/usage`). A refusal closes the session just
+   opened and changes nothing (`error-adopt-not-allowed`,
+   `error-adopt-quota-brains`, `error-adopt-quota-storage`);
+2. creates one brain per local brain (`POST /brains`). If one fails, the
+   brains already created are deleted and the session is closed;
+3. writes `desktop.json` with the connection and a journal (`adopting`:
+   local id and slug, remote id and slug, name);
+4. for each entry: moves the folder to `.memex-adopt-<remote id>` and
+   detaches the local brain (its history and index go); once every
+   folder is aside, the local user becomes the account; then each folder
+   is moved to the remote slug, attached as the replica of the remote
+   brain and reconciled. A folder already at that place and holding files
+   is quarantined first, never merged;
+5. clears the journal and starts the sync engine, which uploads the
+   files as local additions.
+
+Steps 4 and 5 are idempotent and are run again at startup while the
+journal is not empty; until then nothing is synced. Connecting as
+another account while a journal exists is refused
+(`error-adopt-unfinished`). A stop between steps 2 and 3 leaves empty
+brains on the server and the device in Local mode, untouched.
+
 ### What the shell calls
 
 ```rust
@@ -97,7 +149,7 @@ Under `/api/v1`:
 
 | Request | Answered by |
 |---|---|
-| `GET /status` | local instance; adds `"desktop": true` and `"connected"`; `setup_required` is always `false` |
+| `GET /status` | local instance; adds `"desktop": true`, `"connected"` and `"local"` (Local mode); `setup_required` is always `false` |
 | `GET /me` | local instance |
 | `GET /brains`, `GET /brains/{b}` | local instance |
 | `/brains/{b}/tree`, `/files/…`, `/move`, `/folders`, `/history/…`, `/links/…`, `/search`, `/graph`, `/changes` | local instance |
@@ -108,10 +160,21 @@ Under `/api/v1`:
 | `/users…`, `/invitations…`, `/invite/…`, `/password-reset…`, `/admin/…`, `/oauth/…` | remote server |
 | `/auth/…`, `/sync/…` | nobody (404): signing in and out is `desktop/connect` and `desktop/disconnect` |
 
+In Local mode nothing is relayed:
+
+| Request | Answered by |
+|---|---|
+| `POST /brains`, `PATCH /brains/{b}`, `GET /brains/{b}/export`, `GET /me/usage` | local instance |
+| `PATCH /me` (`name`, `locale`) | the front: updates the identity of the device |
+| `DELETE /brains/{b}` | the front: retires the brain to the quarantine |
+| everything else relayed to a server when connected | nobody: 409 `error-local-mode` |
+
 Outside `/api/v1`, the interface's own files are served locally; `/mcp`,
 `/.well-known/…` and the OAuth protocol endpoints (`/oauth/token`,
 `/oauth/register`, `/oauth/revoke`) answer 404 — AI clients connect to the
-server, not to a desktop.
+server, not to a desktop. That holds in Local mode too: no AI client can
+connect to a device without a server ([apps.md](apps.md) lists what it
+would take).
 
 Requests relayed to the remote server carry the user's app token. When the
 server cannot be reached they answer **503** with error code
@@ -146,8 +209,11 @@ All under `/api/v1/desktop/`. Errors use the usual
 
   `hosted_url` is the official instance, offered as "Hosted by
   OpenMemex". `mode` is `hosted` when `server_url` is that instance (same
-  scheme, host and port), `self_hosted` for any other server, `null` while
-  the app is not connected. It is derived from the address, not stored.
+  scheme, host and port), `self_hosted` for any other server, `local` in
+  Local mode, `null` while the app is neither connected nor in Local
+  mode. For a server it is derived from the address, not stored. In
+  Local mode `connected` is `false`, `server_url` is `null`, `user` has
+  an empty `email`, and `sync.brains` is empty.
 
   `status` is `idle`, `syncing`, `offline` or `error`. `pending` counts
   local changes the server does not have yet. `level` is the account's
@@ -162,7 +228,11 @@ All under `/api/v1/desktop/`. Errors use the usual
   "password", "name"?, "invitation"?, "setup_key"? }` → state.
   `mode` is `hosted` (the official instance: `server_url` is ignored, the
   address comes from the app) or `self_hosted` (the default: the address
-  in `server_url`). There is no mode without a server.
+  in `server_url`). With `"mode": "local"` nothing else is needed:
+  `name` (default "Local") and `locale` (`en`, `fr`) describe the
+  identity of the device, no server is contacted and the app enters
+  Local mode. Called from Local mode with a server mode, it hands the
+  local brains to the account (see *Adoption of local brains*).
   `method` is `password` (sign in), `invitation` (accept the invitation —
   `invitation` is the token or the whole link — then sign in) or
   `setup_key` (create the first administrator of a fresh server, then sign
@@ -172,12 +242,18 @@ All under `/api/v1/desktop/`. Errors use the usual
   network plain `http://` is tried next. Plain HTTP to any other host is
   refused unless `allow_insecure` is set. Error codes: `error-server-url-invalid`,
   `error-server-insecure`, `error-server-unreachable`, `error-server-tls`,
-  `error-server-not-memex`, `error-already-connected`, or the server's own
-  (`error-credentials`, …).
+  `error-server-not-memex`, `error-already-connected`, the adoption codes
+  (`error-adopt-not-allowed`, `error-adopt-quota-brains`,
+  `error-adopt-quota-storage`, `error-adopt-unfinished`), or the server's
+  own (`error-credentials`, …).
 - `POST disconnect` with `{ "remove_local_data": bool }` → state. Closes
   the session on the server (best effort) and forgets the token. Replicas
   are deleted only when `remove_local_data` is `true`; that includes
   changes not yet synced, so the interface should show `pending` first.
+  Refused in Local mode (409 `error-local-mode`): there is no session to
+  close, and the notes exist nowhere else.
+- `POST sync` and the sync status mean nothing in Local mode: the pass
+  has no brain to visit.
 - `POST sync` → state, after a pass on every brain (at most 60 s).
 - `POST open-folder` with `{ "brain"? }` → `{ "path" }`. The shell reveals
   the folder; the core only says where it is.
@@ -249,11 +325,15 @@ Inside `app_data_dir`:
 - `sync/` — one state file per brain (`<brain id>.json`: cursor, scope,
   agreed hashes, hash cache, pending notes) and `brains.json`;
 - `desktop.json` — server address, account, chosen folder, device id;
+  `local` in Local mode, and `adopting` while local brains are being
+  handed to a server;
 - `credentials` — the app token, when the keychain is not used.
 
 Inside the replicas folder: one folder per brain, named after its slug, and
 `.memex-orphaned/` (the quarantine). Everything in `app_data_dir` can be
 rebuilt from the server and the replicas; the replicas are plain files.
+In Local mode there is no server to rebuild from: the notes are the
+files, and the history in `data/history/` exists only there.
 
 ## Sync behaviour
 
@@ -302,7 +382,9 @@ coalesced; a brain never runs two passes at once.
   bring the files back from the server.
 - **Another account.** Connecting as a different account (or to another
   server) moves the replicas of the previous one to the quarantine: they
-  are neither shown to, nor uploaded by, the new account.
+  are neither shown to, nor uploaded by, the new account. Brains made in
+  Local mode are not replicas of anybody's brains and are adopted
+  instead.
 
 ### The quarantine folder
 
@@ -311,7 +393,8 @@ had to leave a replica while holding content the server does not have:
 
 - `.memex-orphaned/<slug>/…` — refused edits and files from withdrawn
   folders, at their original relative path;
-- `.memex-orphaned/<slug>-<timestamp>/` — whole replicas.
+- `.memex-orphaned/<slug>-<timestamp>/` — whole replicas, and brains
+  deleted in Local mode.
 
 It is never synced, never indexed and never emptied by the app.
 
@@ -350,10 +433,16 @@ user do; each has tests.
   such; files that are merely behind are updated.
 - After convergence a pass is a no-op: two devices do not send each other
   the same change for ever.
+- Connecting from Local mode never quarantines or deletes a local brain.
+  Every refusal happens before a folder is touched; once folders move,
+  the journal in `desktop.json` lets the next start finish the job.
 
 ## Limits
 
 - Empty folders are not synced (folders exist through their files).
+- The history recorded in Local mode is not uploaded when the device
+  connects to a server; it is dropped with the local brain.
+- Local mode has no MCP endpoint and no tunnel.
 - 50 MB per file; larger files stay local and are reported
   (`error-too-large`).
 - Files are not chunked or resumed; there is no end-to-end encryption.

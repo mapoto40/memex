@@ -338,7 +338,7 @@ pub fn FolderView(dir: String) -> impl IntoView {
                 <Show when=move || level.get().can_write()>
                     <button class="btn" type="button" on:click=new_note>{icon("plus")}{tr("ui-new-note")}</button>
                 </Show>
-                <Show when=move || { level.get() >= Level::Owner }>
+                <Show when=move || { level.get() >= Level::Owner && !state.is_local() }>
                     <button class="btn" type="button" data-action="share-folder" on:click=move |_| state.modal.set(Some(Modal::Share { path: dir.get_value() }))>
                         {icon("share")}{tr("ui-share")}
                     </button>

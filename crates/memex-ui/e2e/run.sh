@@ -8,8 +8,9 @@
 #
 # After the main suite, the `desktop` and `semantic` suites run against the
 # same server; parts that need a backend which is not there are reported as
-# "skipped: backend not available". The `hosted` suite (open registration,
-# quotas, sharing by e-mail) then runs against a server of its own.
+# "skipped: backend not available". The `local` suite (Local mode of the
+# apps, on the test double) and the `hosted` suite (open registration,
+# quotas, sharing by e-mail) then each run against a server of their own.
 #
 # Each server is fresh, on a free port, with a temporary data directory;
 # the setup key is read from the server log.
@@ -74,6 +75,16 @@ for lang in $LANGS; do
         status=1
       fi
     done
+  fi
+  stop_server
+
+  # Local mode signs in several times (a refused password among them): a
+  # server of its own keeps it clear of the sign-in rate limit.
+  start_server
+  if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/local.js"; then
+    status=1
+    echo "-- server log (tail) --" >&2
+    tail -n 30 "$work/server.log" >&2
   fi
   stop_server
 

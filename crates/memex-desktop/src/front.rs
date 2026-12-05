@@ -12,7 +12,9 @@
 //! 3. the origin check for anything that changes state or opens a stream;
 //! 4. routing: `desktop` endpoints here, account and administration
 //!    requests to the remote server, everything else to the local instance
-//!    as the single local user.
+//!    as the single local user. In Local mode there is no remote server:
+//!    brains and the profile are handled here, and what only a server can
+//!    do is refused.
 
 use crate::remote::Failure;
 use crate::{ConnectRequest, Core, SyncStatus};
@@ -138,11 +140,39 @@ enum Target {
     Local,
     /// The remote server, with the user's app token.
     Remote,
+    /// Local mode: the identity of this device (`PATCH /me`).
+    LocalProfile,
+    /// Local mode: deleting a brain that exists nowhere else.
+    LocalDelete,
+    /// Local mode: something only a server does (sharing, accounts,
+    /// administration, connected AIs, notifications).
+    NeedsServer,
     /// Meaningless in the desktop app.
     Absent,
 }
 
-fn target(method: &Method, segments: &[&str]) -> Target {
+/// Where a request goes in Local mode, when that differs from the usual.
+fn local_target(method: &Method, segments: &[&str]) -> Option<Target> {
+    match segments {
+        ["me"] if *method == Method::PATCH => Some(Target::LocalProfile),
+        ["brains", _] if *method == Method::DELETE => Some(Target::LocalDelete),
+        // Creating, renaming, measuring and exporting brains needs nobody
+        // else.
+        ["brains"] | ["brains", _] | ["me", "usage"] | ["brains", _, "export"] => Some(Target::Local),
+        _ => None,
+    }
+}
+
+fn target(method: &Method, segments: &[&str], local_mode: bool) -> Target {
+    if local_mode {
+        if let Some(target) = local_target(method, segments) {
+            return target;
+        }
+        return match target(method, segments, false) {
+            Target::Remote => Target::NeedsServer,
+            other => other,
+        };
+    }
     match segments {
         ["desktop", ..] => Target::Desktop,
         ["events"] => Target::Events,
@@ -184,10 +214,23 @@ async fn route(core: Arc<Core>, req: Request) -> Response {
         return local(core, req, None).await;
     };
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
-    match target(req.method(), &segments) {
+    match target(req.method(), &segments, core.is_local()) {
         Target::Desktop => desktop(core, req, segments.get(1).copied().unwrap_or_default()).await,
         Target::Events => events(core, req).await,
         Target::Remote => relay(core, req, &segments).await,
+        Target::LocalProfile => local_profile(core, req).await,
+        Target::LocalDelete => {
+            let brain = segments.get(1).copied().unwrap_or_default();
+            match core.delete_local_brain(brain).await {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(e) => e.into_response(),
+            }
+        }
+        Target::NeedsServer => refused(
+            StatusCode::CONFLICT,
+            "error-local-mode",
+            "this needs a server: in Local mode the notes exist on this device only",
+        ),
         Target::Absent => refused(StatusCode::NOT_FOUND, "error-not-found", "endpoint not found"),
         Target::Local => {
             let written = match segments.as_slice() {
@@ -210,8 +253,8 @@ async fn local(core: Arc<Core>, mut req: Request, written: Option<String>) -> Re
         headers.remove(name);
     }
     headers.remove("x-memex-client");
-    if let Some(active) = &active {
-        let session = active.local_session.read().unwrap_or_else(|p| p.into_inner()).clone();
+    let session = core.session();
+    if let Some(session) = &session {
         if let Ok(value) = HeaderValue::from_str(&format!("Bearer {APP_TOKEN_PREFIX}{session}")) {
             headers.insert(AUTHORIZATION, value);
         }
@@ -236,9 +279,9 @@ async fn local(core: Arc<Core>, mut req: Request, written: Option<String>) -> Re
         Err(never) => match never {},
     };
     drop(guard);
-    if let (Some(active), StatusCode::UNAUTHORIZED) = (&active, response.status()) {
+    if session.is_some() && response.status() == StatusCode::UNAUTHORIZED {
         // The local session ran out; the page's next request goes through.
-        core.renew_local_session(active).await;
+        core.renew_local_session().await;
     }
     if let (Some(brain), Some(active), true) = (&brain, &active, response.status().is_success()) {
         // Push the edit now rather than when the watcher notices it.
@@ -253,6 +296,24 @@ async fn read_json<T: DeserializeOwned>(req: Request) -> Result<T, Failure> {
     })?;
     let bytes: &[u8] = if bytes.is_empty() { b"{}" } else { &bytes };
     serde_json::from_slice(bytes).map_err(|e| Failure::invalid(format!("invalid request body: {e}")))
+}
+
+#[derive(Deserialize)]
+struct ProfileBody {
+    name: Option<String>,
+    locale: Option<String>,
+}
+
+/// `PATCH /me` in Local mode: the name and the language are all there is.
+async fn local_profile(core: Arc<Core>, req: Request) -> Response {
+    let changed = async {
+        let body: ProfileBody = read_json(req).await?;
+        core.update_local_profile(body.name.as_deref(), body.locale.as_deref()).await
+    };
+    match changed.await {
+        Ok(user) => Json(json!({ "user": user })).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -407,7 +468,7 @@ async fn events(core: Arc<Core>, req: Request) -> Response {
 
 /// The local user, as the local instance sees it.
 fn local_principal(core: &Core) -> Option<Principal> {
-    core.active()?;
+    core.session()?;
     core.settings().user.map(|user| accounts::first_party(&user, Via::Web))
 }
 
@@ -499,7 +560,55 @@ mod tests {
 
     fn to(method: Method, path: &str) -> Target {
         let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-        target(&method, &segments)
+        target(&method, &segments, false)
+    }
+
+    fn local(method: Method, path: &str) -> Target {
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        target(&method, &segments, true)
+    }
+
+    #[test]
+    fn local_mode_never_reaches_for_a_server() {
+        // Content, as with a server.
+        for (method, path) in [
+            (Method::GET, "me"),
+            (Method::GET, "brains"),
+            (Method::PUT, "brains/b1/files/a.md"),
+            (Method::GET, "brains/b1/history/a.md"),
+            (Method::GET, "brains/b1/search"),
+            // Brains are created, renamed, measured and exported here.
+            (Method::POST, "brains"),
+            (Method::PATCH, "brains/b1"),
+            (Method::GET, "me/usage"),
+            (Method::GET, "brains/b1/export"),
+        ] {
+            assert_eq!(local(method.clone(), path), Target::Local, "{method} {path}");
+        }
+        assert_eq!(local(Method::PATCH, "me"), Target::LocalProfile);
+        assert_eq!(local(Method::DELETE, "brains/b1"), Target::LocalDelete);
+        // Everything a server would do is refused, not relayed.
+        for (method, path) in [
+            (Method::GET, "users"),
+            (Method::POST, "invitations"),
+            (Method::GET, "invite/token"),
+            (Method::GET, "admin/settings"),
+            (Method::DELETE, "me"),
+            (Method::POST, "me/password"),
+            (Method::GET, "me/authorizations"),
+            (Method::PUT, "me/notifications"),
+            (Method::GET, "brains/b1/grants"),
+            (Method::PUT, "brains/b1/grants"),
+            (Method::GET, "brains/b1/shares"),
+            (Method::GET, "oauth/consent"),
+            (Method::POST, "password-reset"),
+        ] {
+            assert_eq!(local(method.clone(), path), Target::NeedsServer, "{method} {path}");
+        }
+        assert_eq!(local(Method::GET, "desktop/state"), Target::Desktop);
+        assert_eq!(local(Method::GET, "events"), Target::Events);
+        assert_eq!(local(Method::POST, "auth/login"), Target::Absent);
+        assert_eq!(local(Method::GET, "sync/b1/snapshot"), Target::Absent);
     }
 
     #[test]

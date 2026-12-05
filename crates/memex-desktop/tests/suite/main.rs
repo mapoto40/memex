@@ -6,6 +6,7 @@ mod common;
 
 mod convergence;
 mod crash;
+mod local;
 mod offline;
 mod onboarding;
 mod realtime;

@@ -80,6 +80,7 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
     if let Some(desktop) = &state.desktop {
         status["desktop"] = json!(true);
         status["connected"] = json!(desktop.connected.load(std::sync::atomic::Ordering::Relaxed));
+        status["local"] = json!(desktop.local.load(std::sync::atomic::Ordering::Relaxed));
         // The local instance is never set up with an admin key: its only
         // account mirrors the one on the server the app connects to.
         status["setup_required"] = json!(false);

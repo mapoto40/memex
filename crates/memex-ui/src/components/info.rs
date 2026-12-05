@@ -26,7 +26,8 @@ pub fn InfoColumn(#[prop(into)] path: Signal<String>, #[prop(into)] is_note: Sig
                 <LinksCard path=path />
                 <HistoryCard path=path />
             </Show>
-            <AisCard />
+            // Local mode: no AI can connect, so there is none to list.
+            <Show when=move || !app().is_local()><AisCard /></Show>
         </aside>
     }
 }

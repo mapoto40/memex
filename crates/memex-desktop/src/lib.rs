@@ -12,11 +12,18 @@
 //!   local user in implicitly, relays account and administration requests
 //!   to the remote server and exposes the `desktop` endpoints.
 //!
+//! In Local mode there is no server and no sync engine: the brains of the
+//! local instance are the only copy, and a watcher records what other
+//! programs change in their folders. Connecting to a server later hands
+//! those brains to it (see [`adopt`]).
+//!
 //! The shell (window, tray icon) only uses [`Desktop`]. See
 //! `docs/desktop.md`.
 
+mod adopt;
 mod front;
 mod host;
+mod local;
 mod remote;
 pub mod secrets;
 mod settings;
@@ -63,19 +70,21 @@ pub struct DesktopConfig {
     pub hosted_url: String,
 }
 
-/// Which server the app is linked to: the official instance, or one whose
-/// address the user typed. There is no third mode without a server: the
-/// local instance only mirrors an account that exists on one.
+/// What the app works with: the official instance, a server whose address
+/// the user typed, or nothing but this device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerMode {
     Hosted,
     SelfHosted,
+    /// No server and no account: the notes exist on this device only.
+    Local,
 }
 
 impl ServerMode {
-    /// The mode a server address stands for. The address alone decides, so
-    /// that typing the official address by hand is the hosted mode too.
+    /// The mode a server address stands for (never `Local`). The address
+    /// alone decides, so that typing the official address by hand is the
+    /// hosted mode too.
     pub fn of(server_url: &str, hosted_url: &str) -> ServerMode {
         if same_server(server_url, hosted_url) {
             ServerMode::Hosted
@@ -113,12 +122,16 @@ pub struct DesktopUser {
 pub struct DesktopState {
     /// Always true: tells the interface it runs in the desktop app.
     pub desktop: bool,
+    /// Linked to an account on a server. False in Local mode.
     pub connected: bool,
     pub server_url: Option<String>,
-    /// What `server_url` is: the official instance or a self-hosted server.
+    /// What `server_url` is: the official instance or a self-hosted server;
+    /// `local` when the app works without a server.
     pub mode: Option<ServerMode>,
     /// Address of the official instance, for the connection screen.
     pub hosted_url: String,
+    /// The connected account; in Local mode, the name this device signs
+    /// its changes with (no e-mail address).
     pub user: Option<DesktopUser>,
     /// The folder holding one sub-folder per brain.
     pub local_folder: String,
@@ -133,8 +146,6 @@ pub struct DesktopState {
 struct Active {
     server_url: String,
     token: String,
-    /// Session of the local account, injected into local API requests.
-    local_session: RwLock<String>,
     manager: SyncManager,
     /// Forwards the engine's state to [`DesktopState`].
     forwarder: tokio::task::JoinHandle<()>,
@@ -157,8 +168,14 @@ pub(crate) struct Core {
     secrets: Box<dyn SecretStore>,
     http: reqwest::Client,
     active: RwLock<Option<Arc<Active>>>,
+    /// The loop of Local mode, while the app runs in it.
+    local: tokio::sync::Mutex<Option<local::LocalWatch>>,
+    /// Session of the local account, injected into local API requests.
+    /// Present while the app is connected or in Local mode.
+    session: RwLock<Option<String>>,
     /// Read by the local `/api/v1/status`.
     connected: Arc<AtomicBool>,
+    in_local_mode: Arc<AtomicBool>,
     state: watch::Sender<DesktopState>,
     /// Serializes connect, disconnect and settings changes.
     ops: tokio::sync::Mutex<()>,
@@ -176,13 +193,19 @@ pub(crate) struct Core {
 pub(crate) struct ConnectRequest {
     /// `hosted`: the official instance, whatever `server_url` says.
     /// `self_hosted` or absent: the address in `server_url`.
+    /// `local`: no server; only `name` and `locale` are read.
     mode: Option<ServerMode>,
     #[serde(default)]
     server_url: String,
+    #[serde(default)]
     method: String,
+    #[serde(default)]
     email: String,
+    #[serde(default)]
     password: String,
     name: Option<String>,
+    /// Language of the interface, for Local mode (`en`, `fr`).
+    locale: Option<String>,
     /// Invitation token, or the whole invitation link.
     invitation: Option<String>,
     setup_key: Option<String>,
@@ -213,6 +236,14 @@ impl Core {
         self.active.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+    fn session(&self) -> Option<String> {
+        self.session.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn is_local(&self) -> bool {
+        self.in_local_mode.load(Ordering::Relaxed)
+    }
+
     fn sync_state_dir(&self) -> PathBuf {
         self.config.app_data_dir.join("sync")
     }
@@ -220,14 +251,19 @@ impl Core {
     fn compute_state(&self) -> DesktopState {
         let settings = self.settings();
         let active = self.active();
+        let local = self.is_local();
+        let mode = match &active {
+            Some(a) => Some(ServerMode::of(&a.server_url, &self.config.hosted_url)),
+            None => local.then_some(ServerMode::Local),
+        };
         DesktopState {
             desktop: true,
             connected: active.is_some(),
-            mode: active.as_ref().map(|a| ServerMode::of(&a.server_url, &self.config.hosted_url)),
+            mode,
             server_url: active.as_ref().map(|a| a.server_url.clone()),
             hosted_url: self.config.hosted_url.clone(),
             language: settings.user.as_ref().map(|u| u.locale.clone()).unwrap_or_else(|| "en".into()),
-            user: active.as_ref().and(settings.user).map(|u| DesktopUser { name: u.name, email: u.email }),
+            user: mode.and(settings.user).map(|u| DesktopUser { name: u.name, email: u.email }),
             local_folder: self.svc.brains_dir().display().to_string(),
             version: self.config.app_version.clone(),
             sync: active.as_ref().map(|a| a.manager.state()).unwrap_or_default(),
@@ -281,8 +317,8 @@ impl Core {
                 }
             }
         });
-        let active =
-            Active { server_url, token, local_session: RwLock::new(local_session), manager, forwarder };
+        let active = Active { server_url, token, manager, forwarder };
+        *self.session.write().unwrap_or_else(|p| p.into_inner()) = Some(local_session);
         *self.active.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(active));
         self.connected.store(true, Ordering::Relaxed);
         self.publish();
@@ -291,14 +327,137 @@ impl Core {
 
     /// Opens a new session for the local account. Sessions expire after a
     /// month; an app left running longer simply gets another one.
-    async fn renew_local_session(&self, active: &Active) {
+    async fn renew_local_session(&self) {
         let Some(user) = self.settings().user else { return };
         let svc = self.svc.clone();
         let opened =
             tokio::task::spawn_blocking(move || accounts::open_session(&svc.store, &user, "desktop")).await;
         if let Ok(Ok(session)) = opened {
-            *active.local_session.write().unwrap_or_else(|p| p.into_inner()) = session;
+            let mut current = self.session.write().unwrap_or_else(|p| p.into_inner());
+            if current.is_some() {
+                *current = Some(session);
+            }
         }
+    }
+
+    /// Starts Local mode for the identity in the settings.
+    async fn activate_local(self: &Arc<Self>) -> Result<()> {
+        let Some(user) = self.settings().user else {
+            anyhow::bail!("no local identity to start with");
+        };
+        let host = self.host.clone();
+        let session = tokio::task::spawn_blocking(move || {
+            // Nothing limits the only person there is.
+            host.set_user(&user, true)?;
+            host.svc.store.delete_user_sessions(&user.id)?;
+            accounts::open_session(&host.svc.store, &user, "desktop")
+        })
+        .await??;
+        let watch = local::start(self.host.clone(), &self.tuning);
+        *self.local.lock().await = Some(watch);
+        *self.session.write().unwrap_or_else(|p| p.into_inner()) = Some(session);
+        self.in_local_mode.store(true, Ordering::Relaxed);
+        self.publish();
+        Ok(())
+    }
+
+    /// Stops the loop of Local mode. Settings and brains are untouched.
+    async fn deactivate_local(&self) -> bool {
+        let Some(watch) = self.local.lock().await.take() else { return false };
+        self.in_local_mode.store(false, Ordering::Relaxed);
+        *self.session.write().unwrap_or_else(|p| p.into_inner()) = None;
+        watch.shutdown().await;
+        true
+    }
+
+    /// Enters Local mode: creates the identity of this device the first
+    /// time, and resumes with the same brains afterwards.
+    async fn enter_local(
+        self: &Arc<Self>,
+        name: Option<&str>,
+        locale: Option<&str>,
+    ) -> Result<DesktopState, Failure> {
+        if self.is_local() {
+            return Ok(self.compute_state());
+        }
+        let previous = self.settings();
+        if !previous.adopting.is_empty() {
+            return Err(Failure::new(
+                axum::http::StatusCode::CONFLICT,
+                "error-adopt-unfinished",
+                "the brains of this device are being moved to a server; connect to it to finish",
+            ));
+        }
+        if !previous.local {
+            // Replicas left by an account are not this device's own notes:
+            // their files are kept aside, as for any other account.
+            self.retire_replicas(true).await.map_err(Failure::internal)?;
+            self.secrets.clear().map_err(Failure::internal)?;
+            let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Local");
+            let locale = match locale.map(str::trim) {
+                Some(code @ ("en" | "fr")) => code.to_string(),
+                _ => previous.user.as_ref().map(|u| u.locale.clone()).unwrap_or_else(|| "en".into()),
+            };
+            let user = User {
+                id: memex_core::new_id(),
+                email: String::new(),
+                name: name.chars().take(100).collect(),
+                // Owner of what it creates, administrator of nothing.
+                role: memex_core::Role::Member,
+                locale,
+                disabled: false,
+                created_at: memex_core::now(),
+            };
+            self.update_settings(|s| {
+                s.server_url = None;
+                s.user = Some(user);
+                s.connected = false;
+                s.local = true;
+            })
+            .map_err(Failure::internal)?;
+        }
+        self.activate_local().await.map_err(Failure::internal)?;
+        Ok(self.compute_state())
+    }
+
+    /// Local mode: changes the name or the language of this device's
+    /// identity. There is no address and no password to change.
+    async fn update_local_profile(&self, name: Option<&str>, locale: Option<&str>) -> Result<User, Failure> {
+        let Some(mut user) = self.settings().user else {
+            return Err(Failure::internal("no local identity"));
+        };
+        if let Some(name) = name {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 100 {
+                return Err(Failure::invalid("the name must have 1 to 100 characters"));
+            }
+            user.name = name.to_string();
+        }
+        if let Some(code @ ("en" | "fr")) = locale.map(str::trim) {
+            user.locale = code.to_string();
+        }
+        let (svc, wanted) = (self.svc.clone(), user.clone());
+        tokio::task::spawn_blocking(move || svc.store.update_user(&wanted))
+            .await
+            .map_err(Failure::internal)??;
+        self.update_settings(|s| s.user = Some(user.clone())).map_err(Failure::internal)?;
+        self.publish();
+        Ok(user)
+    }
+
+    /// Local mode: deletes a brain. Its folder is the only copy, so it is
+    /// moved to the quarantine folder rather than destroyed.
+    async fn delete_local_brain(&self, name: &str) -> Result<(), Failure> {
+        let _shared = self.layout.read().await;
+        let (host, name) = (self.host.clone(), name.to_string());
+        tokio::task::spawn_blocking(move || -> memex_core::Result<()> {
+            let brain =
+                host.svc.store.get_brain(&name)?.ok_or_else(|| memex_core::Error::not_found("brain"))?;
+            host.retire(&brain, true)
+        })
+        .await
+        .map_err(Failure::internal)??;
+        Ok(())
     }
 
     /// Stops syncing and forgets the connection in memory. The token and
@@ -306,6 +465,7 @@ impl Core {
     async fn deactivate(&self) -> Option<Arc<Active>> {
         let active = self.active.write().unwrap_or_else(|p| p.into_inner()).take()?;
         self.connected.store(false, Ordering::Relaxed);
+        *self.session.write().unwrap_or_else(|p| p.into_inner()) = None;
         active.manager.shutdown().await;
         Some(active)
     }
@@ -335,6 +495,9 @@ impl Core {
                 "already connected; disconnect first",
             ));
         }
+        if req.mode == Some(ServerMode::Local) {
+            return self.enter_local(req.name.as_deref(), req.locale.as_deref()).await;
+        }
         let name = || match req.name.as_deref().map(str::trim) {
             Some(name) if !name.is_empty() => Ok(name.to_string()),
             _ => Err(Failure::invalid("a name is required to create the account")),
@@ -342,7 +505,7 @@ impl Core {
         // Find the address that answers like a Memex server.
         let address = match req.mode {
             Some(ServerMode::Hosted) => self.config.hosted_url.as_str(),
-            Some(ServerMode::SelfHosted) | None => req.server_url.as_str(),
+            Some(ServerMode::SelfHosted) | Some(ServerMode::Local) | None => req.server_url.as_str(),
         };
         let mut server = None;
         let mut last = Failure::offline();
@@ -381,12 +544,36 @@ impl Core {
         }
         let (user, token) = server.login(&req.email, &req.password, &device_name()).await?;
 
-        // Replicas left by another account or another server are not this
-        // account's to sync: keep their files aside rather than mix them up.
         let previous = self.settings();
-        let same_account = previous.server_url.as_deref() == Some(server.base.as_str())
+        let resuming = previous.server_url.as_deref() == Some(server.base.as_str())
             && previous.user.as_ref().map(|u| u.id.as_str()) == Some(user.id.as_str());
-        if !same_account {
+        if !previous.adopting.is_empty() && !resuming {
+            // Folders are half-way to another account: only that account
+            // can finish. Nothing is touched for this one.
+            server.logout(&token).await;
+            return Err(Failure::new(
+                axum::http::StatusCode::CONFLICT,
+                "error-adopt-unfinished",
+                "the brains of this device are being moved to another account; connect to that one",
+            ));
+        }
+        let mut adopting = previous.adopting.clone();
+        if previous.local {
+            // The brains of Local mode are the only copy: they are handed
+            // to the account, never set aside. A refusal leaves both sides
+            // as they were.
+            match adopt::prepare(self, &server, &token).await {
+                Ok(plan) => adopting = plan,
+                Err(refusal) => {
+                    server.logout(&token).await;
+                    return Err(refusal);
+                }
+            }
+            self.deactivate_local().await;
+        } else if !resuming {
+            // Replicas left by another account or another server are not
+            // this account's to sync: keep their files aside rather than
+            // mix them up.
             self.retire_replicas(true).await.map_err(Failure::internal)?;
         }
         self.secrets.set(&token).map_err(Failure::internal)?;
@@ -394,8 +581,11 @@ impl Core {
             s.server_url = Some(server.base.clone());
             s.user = Some(user);
             s.connected = true;
+            s.local = false;
+            s.adopting = adopting;
         })
         .map_err(Failure::internal)?;
+        self.finish_adoption().await.map_err(Failure::internal)?;
         self.activate(token).await.map_err(Failure::internal)?;
         // Give the first pass a moment, so the answer already lists the
         // brains; a large first sync simply continues in the background.
@@ -405,8 +595,31 @@ impl Core {
         Ok(self.compute_state())
     }
 
+    /// Turns the local brains listed in the settings into replicas of the
+    /// brains created for them. Safe to repeat: each step looks at what is
+    /// already done.
+    async fn finish_adoption(&self) -> Result<()> {
+        let settings = self.settings();
+        let (Some(user), false) = (settings.user, settings.adopting.is_empty()) else { return Ok(()) };
+        {
+            let _exclusive = self.layout.write().await;
+            let (host, items) = (self.host.clone(), settings.adopting);
+            tokio::task::spawn_blocking(move || adopt::finish(&host, &user, &items)).await??;
+        }
+        self.update_settings(|s| s.adopting.clear())
+    }
+
     async fn disconnect(self: &Arc<Self>, remove_local_data: bool) -> Result<DesktopState, Failure> {
         let _op = self.ops.lock().await;
+        if self.is_local() || (self.active().is_none() && self.settings().local) {
+            // There is no server to leave, and the brains are the only
+            // copy: nothing here may remove them in one click.
+            return Err(Failure::new(
+                axum::http::StatusCode::CONFLICT,
+                "error-local-mode",
+                "there is no server to disconnect from in Local mode",
+            ));
+        }
         if let Some(active) = self.deactivate().await {
             // Closing the session on the server is a courtesy: offline, the
             // token is forgotten here all the same.
@@ -464,6 +677,7 @@ impl Core {
         }
         // Syncing stops while folders change place, and resumes after.
         let token = self.deactivate().await.map(|active| active.token.clone());
+        let was_local = self.deactivate_local().await;
         let moved = {
             let _exclusive = self.layout.write().await;
             let (svc, target) = (self.svc.clone(), target.clone());
@@ -502,6 +716,9 @@ impl Core {
         }
         if let Some(token) = token {
             self.activate(token).await.map_err(Failure::internal)?;
+        }
+        if was_local {
+            self.activate_local().await.map_err(Failure::internal)?;
         }
         self.publish();
         moved.map(|_| self.compute_state())
@@ -553,9 +770,13 @@ impl Desktop {
             .with_context(|| format!("cannot open the local data in {}", config.app_data_dir.display()))?,
         );
         let connected = Arc::new(AtomicBool::new(false));
+        let in_local_mode = Arc::new(AtomicBool::new(false));
         let api_state = AppState::new(
             svc.clone(),
-            ApiOptions { desktop: Some(DesktopMode { connected: connected.clone() }), ..Default::default() },
+            ApiOptions {
+                desktop: Some(DesktopMode { connected: connected.clone(), local: in_local_mode.clone() }),
+                ..Default::default()
+            },
         );
         let inner = memex_api::app(api_state);
 
@@ -609,7 +830,10 @@ impl Desktop {
             secrets,
             http,
             active: RwLock::new(None),
+            local: tokio::sync::Mutex::new(None),
+            session: RwLock::new(None),
             connected,
+            in_local_mode,
             state,
             ops: tokio::sync::Mutex::new(()),
             layout: tokio::sync::RwLock::new(()),
@@ -620,12 +844,22 @@ impl Desktop {
 
         // Resume the previous connection; offline, the replicas are usable
         // and syncing starts when the server answers.
-        if core.settings().connected {
-            match core.secrets.get() {
-                Ok(Some(token)) => core.activate(token).await?,
-                Ok(None) => tracing::warn!("no stored token: the app starts disconnected"),
-                Err(e) => tracing::warn!("cannot read the stored token ({e}): the app starts disconnected"),
+        let resumed = core.settings();
+        if resumed.connected {
+            // A hand-over of local brains that was cut short is finished
+            // before anything syncs.
+            match core.finish_adoption().await {
+                Err(e) => tracing::error!("cannot finish moving the local brains to the server: {e}"),
+                Ok(()) => match core.secrets.get() {
+                    Ok(Some(token)) => core.activate(token).await?,
+                    Ok(None) => tracing::warn!("no stored token: the app starts disconnected"),
+                    Err(e) => {
+                        tracing::warn!("cannot read the stored token ({e}): the app starts disconnected")
+                    }
+                },
             }
+        } else if resumed.local {
+            core.activate_local().await?;
         }
 
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -673,6 +907,7 @@ impl Desktop {
     pub async fn shutdown(self) {
         let _op = self.core.ops.lock().await;
         self.core.deactivate().await;
+        self.core.deactivate_local().await;
         let _ = self.stop.send(());
         // Open connections (the interface's event stream) would keep a
         // graceful stop waiting for ever.
@@ -721,6 +956,9 @@ mod tests {
     fn modes_travel_as_snake_case() {
         assert_eq!(serde_json::to_string(&ServerMode::SelfHosted).unwrap(), "\"self_hosted\"");
         assert_eq!(serde_json::from_str::<ServerMode>("\"hosted\"").unwrap(), ServerMode::Hosted);
-        assert!(serde_json::from_str::<ServerMode>("\"local\"").is_err());
+        assert_eq!(serde_json::from_str::<ServerMode>("\"local\"").unwrap(), ServerMode::Local);
+        assert!(serde_json::from_str::<ServerMode>("\"cloud\"").is_err());
+        // An address never stands for Local mode.
+        assert_ne!(ServerMode::of("", OFFICIAL_INSTANCE_URL), ServerMode::Local);
     }
 }

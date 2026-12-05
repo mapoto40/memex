@@ -15,11 +15,31 @@ pub(crate) struct Settings {
     /// place, to tell whether a later connection is the same account.
     pub user: Option<User>,
     pub connected: bool,
+    /// Local mode: the brains of the local instance belong to no server.
+    /// `user` is then the identity of this device and `server_url` is
+    /// empty.
+    #[serde(default)]
+    pub local: bool,
+    /// Local brains being handed to the server in `server_url`, until
+    /// every one of them has become a replica. Finished at the next start
+    /// if the app stopped in the middle.
+    #[serde(default)]
+    pub adopting: Vec<Adoption>,
     /// Where replicas live; `None` means the default folder.
     pub local_folder: Option<PathBuf>,
     /// Stable identifier of this installation in the user's device list.
     #[serde(default)]
     pub device_id: String,
+}
+
+/// A local brain and the brain created for it on a server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Adoption {
+    pub local_id: String,
+    pub local_slug: String,
+    pub remote_id: String,
+    pub remote_slug: String,
+    pub name: String,
 }
 
 impl Settings {

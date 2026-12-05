@@ -141,7 +141,7 @@ const PHONE_INFO = { version: '1.2.3', platform: 'ios', arch: 'aarch64', mobile:
     assert(hosted === BASE, 'the suite stands in for the official instance: ' + hosted);
     const host = new URL(hosted).host;
     const cards = page.locator('[data-choices=mode] .choice');
-    assert((await cards.count()) === 2, 'two ways to name a server, and no mode without one');
+    assert((await cards.count()) === 3, 'two ways to name a server, and Local without one');
     await page.locator('[data-mode=hosted]').click();
     await page.locator('[data-mode=hosted]', { hasText: host }).waitFor();
     assert((await page.locator('input[name=server]').count()) === 0, 'nothing to type for the official instance');

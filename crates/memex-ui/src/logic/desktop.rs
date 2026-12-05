@@ -76,8 +76,8 @@ pub struct DesktopState {
     pub sync: SyncState,
 }
 
-/// Which server the app links to. A server is always needed: the app
-/// mirrors an account that exists on one.
+/// What the app works with: a server it mirrors an account of, or this
+/// device alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerMode {
@@ -85,6 +85,8 @@ pub enum ServerMode {
     Hosted,
     /// A server whose address the user gives.
     SelfHosted,
+    /// No server and no account: the notes stay on this device.
+    Local,
 }
 
 /// A mode this version does not know reads as none, like an absent one.
@@ -98,13 +100,16 @@ impl ServerMode {
         ServerMode::ALL.into_iter().find(|mode| mode.as_str() == text)
     }
 
-    pub const ALL: [ServerMode; 2] = [ServerMode::Hosted, ServerMode::SelfHosted];
+    pub const ALL: [ServerMode; 3] = [ServerMode::Hosted, ServerMode::SelfHosted, ServerMode::Local];
+    /// The modes that link to a server: what Local mode can move to.
+    pub const SERVERS: [ServerMode; 2] = [ServerMode::Hosted, ServerMode::SelfHosted];
 
     /// The value the core expects in `POST /desktop/connect`.
     pub fn as_str(self) -> &'static str {
         match self {
             ServerMode::Hosted => "hosted",
             ServerMode::SelfHosted => "self_hosted",
+            ServerMode::Local => "local",
         }
     }
 
@@ -112,6 +117,7 @@ impl ServerMode {
         match self {
             ServerMode::Hosted => "ui-connect-mode-hosted",
             ServerMode::SelfHosted => "ui-connect-mode-self",
+            ServerMode::Local => "ui-connect-mode-local",
         }
     }
 
@@ -119,6 +125,7 @@ impl ServerMode {
         match self {
             ServerMode::Hosted => "ui-connect-mode-hosted-hint",
             ServerMode::SelfHosted => "ui-connect-mode-self-hint",
+            ServerMode::Local => "ui-connect-mode-local-hint",
         }
     }
 
@@ -126,6 +133,21 @@ impl ServerMode {
     /// instance with a setup key.
     pub fn offers_setup_key(self) -> bool {
         self == ServerMode::SelfHosted
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            ServerMode::Hosted => "globe",
+            ServerMode::SelfHosted => "home",
+            ServerMode::Local => "device",
+        }
+    }
+}
+
+impl DesktopState {
+    /// Local mode: no server, the notes exist on this device only.
+    pub fn is_local(&self) -> bool {
+        self.mode == Some(ServerMode::Local)
     }
 }
 
@@ -144,7 +166,7 @@ pub fn initial_mode(linked_server: &str, hosted_url: &str) -> Option<ServerMode>
 /// and a self-hosted server has a usable address.
 pub fn server_step_ready(mode: Option<ServerMode>, typed: &str) -> bool {
     match mode {
-        Some(ServerMode::Hosted) => true,
+        Some(ServerMode::Hosted) | Some(ServerMode::Local) => true,
         Some(ServerMode::SelfHosted) => parse_server(typed).is_valid(),
         None => false,
     }
@@ -154,6 +176,7 @@ pub fn server_step_ready(mode: Option<ServerMode>, typed: &str) -> bool {
 pub fn server_address(mode: Option<ServerMode>, typed: &str, hosted_url: &str) -> String {
     match mode {
         Some(ServerMode::Hosted) => hosted_url.trim().trim_end_matches('/').to_string(),
+        Some(ServerMode::Local) => String::new(),
         _ => parse_server(typed).url,
     }
 }
@@ -513,7 +536,13 @@ mod tests {
         for mode in ServerMode::ALL {
             assert_eq!(ServerMode::parse(mode.as_str()), Some(mode));
         }
-        assert_eq!(ServerMode::parse("local"), None);
+        assert_eq!(ServerMode::parse("local"), Some(ServerMode::Local));
+        assert_eq!(ServerMode::parse("cloud"), None);
+        // Local mode has no server: nothing to type, no address, no key.
+        assert!(server_step_ready(Some(ServerMode::Local), ""));
+        assert_eq!(server_address(Some(ServerMode::Local), "brain.example.org", "https://x.org"), "");
+        assert!(!ServerMode::Local.offers_setup_key());
+        assert!(!ServerMode::SERVERS.contains(&ServerMode::Local));
         assert!(!ServerMode::Hosted.offers_setup_key());
         assert!(ServerMode::SelfHosted.offers_setup_key());
         assert_eq!(signup_url("https://app.openmemex.dev"), "https://app.openmemex.dev/signup");
@@ -521,9 +550,12 @@ mod tests {
         assert_eq!(signup_url("javascript:alert(1)"), "");
         assert_eq!(signup_url(""), "");
         // A mode this version does not know is no mode, not a broken state.
-        for raw in [r#"{"desktop":true,"mode":"local"}"#, r#"{"desktop":true,"mode":null}"#] {
+        for raw in [r#"{"desktop":true,"mode":"cloud"}"#, r#"{"desktop":true,"mode":null}"#] {
             assert_eq!(serde_json::from_str::<DesktopState>(raw).unwrap().mode, None, "{raw}");
         }
+        let local: DesktopState =
+            serde_json::from_str(r#"{"desktop":true,"connected":false,"mode":"local"}"#).unwrap();
+        assert!(local.is_local() && !local.connected);
         let s: DesktopState = serde_json::from_str(
             r#"{"desktop":true,"connected":true,"mode":"hosted","hosted_url":"https://app.openmemex.dev"}"#,
         )

@@ -30,6 +30,7 @@ impl Lang {
 pub enum Key {
     StatusStarting,
     StatusDisconnected,
+    StatusLocal,
     StatusIdle,
     StatusSyncing,
     StatusOffline,
@@ -64,9 +65,10 @@ pub enum Key {
 
 impl Key {
     #[cfg(test)]
-    const ALL: [Key; 29] = [
+    const ALL: [Key; 30] = [
         Key::StatusStarting,
         Key::StatusDisconnected,
+        Key::StatusLocal,
         Key::StatusIdle,
         Key::StatusSyncing,
         Key::StatusOffline,
@@ -102,6 +104,7 @@ pub fn text(lang: Lang, key: Key) -> &'static str {
     let (en, fr) = match key {
         Key::StatusStarting => ("Starting…", "Démarrage…"),
         Key::StatusDisconnected => ("Not connected to a server", "Non connecté à un serveur"),
+        Key::StatusLocal => ("On this device only — no server", "Sur cet appareil uniquement — sans serveur"),
         Key::StatusIdle => ("Up to date", "À jour"),
         Key::StatusSyncing => ("Syncing…", "Synchronisation…"),
         Key::StatusOffline => {

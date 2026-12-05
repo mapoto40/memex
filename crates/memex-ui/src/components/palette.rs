@@ -103,15 +103,24 @@ fn commands(state: AppState) -> Vec<Item> {
     out.push(command("panel", t("ui-toggle-details"), Action::RightPanel));
     out.push(command("sidebar", t("ui-toggle-explorer"), Action::Explorer));
     out.push(command("settings", t("ui-settings"), Action::Go("/settings/profile".into())));
-    out.push(command("sparkle", t("ui-connected-ais"), Action::Go("/settings/connected".into())));
+    // Local mode: no server, so nobody to share with, no AI to connect
+    // and nothing to sign out of.
+    let local = state.is_local_untracked();
+    if local {
+        out.push(command("brain", t("ui-local-manage-brains"), Action::Go("/admin/brains".into())));
+    } else {
+        out.push(command("sparkle", t("ui-connected-ais"), Action::Go("/settings/connected".into())));
+    }
     let guest = state.me_untracked().map(|m| m.user.is_guest()).unwrap_or(true);
-    if !guest {
+    if !guest && !local {
         out.push(command("users", t("ui-members-sharing"), Action::Go("/admin/members".into())));
     }
     if state.me_untracked().map(|m| m.user.is_admin()).unwrap_or(false) {
         out.push(command("shield", t("ui-administration"), Action::Go("/admin/settings".into())));
     }
-    out.push(command("logout", t("ui-sign-out"), Action::SignOut));
+    if !local {
+        out.push(command("logout", t("ui-sign-out"), Action::SignOut));
+    }
     out
 }
 

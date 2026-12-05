@@ -406,13 +406,24 @@ pub fn Explorer(#[prop(into)] active: Signal<String>) -> impl IntoView {
                 <Show
                     when=move || state.desktop.with(|d| d.as_ref().map(|d| d.connected).unwrap_or(false))
                     fallback=move || view! {
-                        <div class="sync" role="status">
-                            <span class="dot" class:ok=move || state.online.get() class:off=move || !state.online.get()></span>
-                            <span>
-                                {move || if state.online.get() { t("ui-synced") } else { t("ui-offline") }} " · v"
-                                {move || state.seq.get()}
-                            </span>
-                        </div>
+                        <Show
+                            when=move || state.is_local()
+                            fallback=move || view! {
+                                <div class="sync" role="status">
+                                    <span class="dot" class:ok=move || state.online.get() class:off=move || !state.online.get()></span>
+                                    <span>
+                                        {move || if state.online.get() { t("ui-synced") } else { t("ui-offline") }} " · v"
+                                        {move || state.seq.get()}
+                                    </span>
+                                </div>
+                            }
+                        >
+                            // Nothing syncs in Local mode: say where the notes are.
+                            <a class="sync" href="/settings/device" data-local-mode title=tr("ui-local-limits")>
+                                <span class="dot ok"></span>
+                                <span>{tr("ui-local-badge")}</span>
+                            </a>
+                        </Show>
                     }
                 >
                     <crate::components::sync::SyncButton on_click=Callback::new(move |_| state.sync_open.set(true)) />
@@ -549,7 +560,7 @@ pub fn TreeMenu() -> impl IntoView {
                     util::copy_text(&link);
                     state.success(tu("ui-copied"));
                 }))}
-                {(menu.is_dir && owner).then(|| item("share", "ui-share", false, modal(Modal::Share { path: path.clone() })))}
+                {(menu.is_dir && owner && !state.is_local_untracked()).then(|| item("share", "ui-share", false, modal(Modal::Share { path: path.clone() })))}
                 {(write && !is_root).then(|| {
                     view! {
                         <div class="menu-sep"></div>

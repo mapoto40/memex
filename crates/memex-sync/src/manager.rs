@@ -992,6 +992,40 @@ fn watcher(roots: Roots, events: mpsc::UnboundedSender<String>) -> Option<notify
     }
 }
 
+/// A folder watched outside of any sync: dropping it stops the watch.
+pub struct FolderWatch(#[allow(dead_code)] notify::RecommendedWatcher);
+
+/// Watches `root` and everything under it. `on_change` receives the path,
+/// relative to `root`, of each file or folder that was created, changed,
+/// renamed or removed. `None` when the system offers no file watching:
+/// the caller then relies on polling.
+pub fn watch_folder(root: &Path, on_change: impl Fn(&Path) + Send + 'static) -> Option<FolderWatch> {
+    let base = root.to_path_buf();
+    let handler = move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if matches!(event.kind, notify::EventKind::Access(_)) {
+            return;
+        }
+        for path in &event.paths {
+            if let Ok(rel) = path.strip_prefix(&base) {
+                on_change(rel);
+            }
+        }
+    };
+    let mut watcher = match notify::recommended_watcher(handler) {
+        Ok(watcher) => watcher,
+        Err(e) => {
+            tracing::warn!("file watching is unavailable, falling back to polling: {e}");
+            return None;
+        }
+    };
+    if let Err(e) = watcher.watch(root, notify::RecursiveMode::Recursive) {
+        tracing::warn!("cannot watch {}: {e}", root.display());
+        return None;
+    }
+    Some(FolderWatch(watcher))
+}
+
 /// Handle on a running engine.
 pub struct SyncManager {
     tx: mpsc::UnboundedSender<Cmd>,

@@ -21,12 +21,16 @@ pub struct ApiOptions {
     pub desktop: Option<DesktopMode>,
 }
 
-/// How the local instance of the desktop app differs from a server: it has
-/// no accounts of its own, only a connection to a remote server.
-#[derive(Clone)]
+/// How the local instance of the desktop app differs from a server: its
+/// single account mirrors one on a remote server, or belongs to nobody
+/// but this device (Local mode).
+#[derive(Clone, Default)]
 pub struct DesktopMode {
     /// Whether the app is currently connected to an account on a server.
     pub connected: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the app runs in Local mode: no server, notes on this
+    /// device only.
+    pub local: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for ApiOptions {

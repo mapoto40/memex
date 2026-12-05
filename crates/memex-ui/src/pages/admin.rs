@@ -31,11 +31,26 @@ pub const ADMIN_TABS: [(&str, &str, &str); 8] = [
 #[component]
 pub fn Admin(tab: String) -> impl IntoView {
     let state = app();
+    // The mode of the app may be learned after the page opened.
+    let local = Memo::new(move |_| state.is_local());
+    move || view! { <AdminPage tab=tab.clone() local=local.get() /> }
+}
+
+#[component]
+fn AdminPage(tab: String, local: bool) -> impl IntoView {
+    let state = app();
     let is_admin = state.me_untracked().map(|m| m.user.is_admin()).unwrap_or(false);
     let is_guest = state.me_untracked().map(|m| m.user.is_guest()).unwrap_or(true);
-    let tabs: Vec<_> =
-        ADMIN_TABS.iter().filter(|t| is_admin || matches!(t.0, "members" | "invitations")).collect();
-    let current = if tabs.iter().any(|t| t.0 == tab) { tab.clone() } else { "members".to_string() };
+    // Local mode: nobody to invite or to share with; the brains of the
+    // device are all there is to manage.
+    let tabs: Vec<_> = ADMIN_TABS
+        .iter()
+        .filter(
+            |t| if local { t.0 == "brains" } else { is_admin || matches!(t.0, "members" | "invitations") },
+        )
+        .collect();
+    let fallback = if local { "brains" } else { "members" };
+    let current = if tabs.iter().any(|t| t.0 == tab) { tab.clone() } else { fallback.to_string() };
     let body = if is_guest {
         view! { <Empty icon_name="lock" title=Signal::derive(|| t("error-forbidden")) /> }.into_any()
     } else {
@@ -58,7 +73,7 @@ pub fn Admin(tab: String) -> impl IntoView {
                 </div>
             </Show>
             <div class="page-head">
-                <h1>{move || if is_admin { t("ui-administration") } else { t("ui-members-sharing") }}</h1>
+                <h1>{move || if local { t("ui-brains") } else if is_admin { t("ui-administration") } else { t("ui-members-sharing") }}</h1>
             </div>
             <crate::components::ui::NeedsConnection />
             <nav class="subnav" aria-label=tr("ui-administration")>
@@ -720,7 +735,7 @@ fn BrainsAdmin() -> impl IntoView {
         <div class="panel">
             <div class="row">
                 <h2 class="grow">{tr("ui-brains")}</h2>
-                <button class="btn" type="button" on:click=move |_| state.modal.set(Some(Modal::NewBrain))>{icon("plus")}{tr("ui-new-brain")}</button>
+                <button class="btn" type="button" data-action="new-brain" on:click=move |_| state.modal.set(Some(Modal::NewBrain))>{icon("plus")}{tr("ui-new-brain")}</button>
             </div>
             <div class="table-wrap">
                 <table class="table" data-table="brains">
@@ -799,6 +814,9 @@ fn BrainsAdmin() -> impl IntoView {
                     <p class="notice warn">
                         {move || ta("ui-brain-delete-warning", &[("n", &deleting.get().map(|b| b.file_count).unwrap_or(0).to_string())])}
                     </p>
+                    <Show when=move || state.is_local()>
+                        <p class="muted" data-note="local-delete">{tr("ui-local-delete-hint")}</p>
+                    </Show>
                     <label class="field">
                         <span class="field-label">{move || ta("ui-brain-delete-type", &[("name", &deleting.get().map(|b| b.name).unwrap_or_default())])}</span>
                         <input type="text" name="confirm-name" autocomplete="off" bind:value=typed />

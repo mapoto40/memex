@@ -8,6 +8,10 @@
 #
 # The steps that force sync states drive the test double and are skipped
 # here; run.sh covers them.
+#
+# Local mode comes last (local.js), in two runs with a restart of the app
+# in between: what was created without a server must still be there, and
+# is then handed to the server.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -68,6 +72,23 @@ for lang in $LANGS; do
       DESKTOP_NOTES="$work/notes" UI_LANG="$lang" WORK="$work" node "$HERE/desktop.js"; then
     status=1
     tail -n 20 "$work/desktop.log" >&2
+  elif ! BASE="http://127.0.0.1:$port" DESKTOP_BASE="$entry" PHASE=first UI_LANG="$lang" WORK="$work" \
+      node "$HERE/local.js"; then
+    status=1
+    tail -n 20 "$work/desktop.log" >&2
+  else
+    # Quit and start the app again over the same folders.
+    kill "$desktop_pid" 2>/dev/null || true
+    wait "$desktop_pid" 2>/dev/null || true
+    "$DESKTOP" "$work/app" "$work/brains" --allow-insecure --hosted-url "http://127.0.0.1:$port" \
+      > "$work/desktop-2.log" 2>&1 &
+    desktop_pid=$!
+    entry="$(wait_for 'http://127[^ ]*' "$work/desktop-2.log")"
+    if [ -z "$entry" ] || ! BASE="http://127.0.0.1:$port" DESKTOP_BASE="$entry" PHASE=restart UI_LANG="$lang" \
+        WORK="$work" node "$HERE/local.js"; then
+      status=1
+      tail -n 20 "$work/desktop-2.log" >&2
+    fi
   fi
   kill "$server_pid" "$desktop_pid" 2>/dev/null || true
   wait "$server_pid" "$desktop_pid" 2>/dev/null || true

@@ -10,6 +10,10 @@
 //   POST /__double/sync   merge the JSON body into the sync state and announce it
 //   GET  /__double/log    what the UI asked the "device" to do (open-folder…)
 //   DELETE /api/v1/me is answered here too, so no real account is deleted
+//   POST /__double/local-account   {email, password} of the account on the
+//        real server that plays the local instance of Local mode. The UI
+//        never sees it: in Local mode the double presents an identity
+//        without address and refuses what needs a server.
 'use strict';
 const http = require('http');
 const net = require('net');
@@ -26,6 +30,9 @@ function start(upstream, opts = {}) {
     hostedUrl: opts.hostedUrl || upstream,
     hostedDown: false,
     mode: null,
+    // Local mode: no server; `standIn` is the session that plays the local instance.
+    local: false,
+    standIn: '',
     offline: false,
     sync: { status: 'idle', last_sync: null, error: null, brains: [] },
   };
@@ -48,7 +55,7 @@ function start(upstream, opts = {}) {
     desktop: true,
     connected: state.connected,
     server_url: state.connected ? upstream : null,
-    mode: state.connected ? state.mode : null,
+    mode: state.connected ? state.mode : (state.local ? 'local' : null),
     hosted_url: state.hostedUrl,
     user: state.user,
     local_folder: state.localFolder,
@@ -108,6 +115,16 @@ function start(upstream, opts = {}) {
   }
 
   async function connect(body, res) {
+    if (body.mode === 'local') {
+      if (state.connected) return fail(res, 409, 'error-already-connected', 'already connected');
+      if (!state.standIn) return fail(res, 500, 'error-internal', 'the double has no account to play Local mode with');
+      if (!state.local) {
+        state.local = true;
+        state.cookie = state.standIn;
+        state.user = { name: (body.name || '').trim() || 'Local', email: '' };
+      }
+      return json(res, 200, view());
+    }
     const hosted = body.mode === 'hosted';
     if (body.mode && !hosted && body.mode !== 'self_hosted') return fail(res, 400, 'error-invalid', 'unknown mode');
     // The official instance is named by the app; it may not answer.
@@ -140,6 +157,9 @@ function start(upstream, opts = {}) {
     state.user = { name: account.name, email: account.email };
     state.password = body.password;
     state.mode = wanted.origin === new URL(state.hostedUrl).origin ? 'hosted' : 'self_hosted';
+    // From Local mode the real core hands the local brains to the account;
+    // here they already live on the server that plays both parts.
+    state.local = false;
     state.connected = true;
     // The first sync starts right away and takes a moment.
     state.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
@@ -162,10 +182,12 @@ function start(upstream, opts = {}) {
     switch (path) {
       case 'connect': return connect(body, res);
       case 'disconnect':
+        if (state.local) return fail(res, 409, 'error-local-mode', 'There is no server to disconnect from in Local mode.');
         Object.assign(state, { connected: false, cookie: '', user: null, sync: { status: 'idle', last_sync: null, error: null, brains: [] } });
         for (const s of sockets) s.destroy();
         return json(res, 200, view());
       case 'sync':
+        if (state.local) return json(res, 200, view());
         if (!state.connected) return fail(res, 409, 'error-invalid', 'not connected');
         if (!state.offline) {
           state.sync.status = 'syncing';
@@ -191,6 +213,25 @@ function start(upstream, opts = {}) {
   const needsServer = (path) => /^\/api\/v1\/(users|invitations|admin|me\/authorizations|me\/notifications)/.test(path)
     || /^\/api\/v1\/brains\/[^/]+\/grants/.test(path);
 
+  // What Local mode refuses: everything only a server does.
+  const serverOnly = (path, method) => needsServer(path)
+    || /^\/api\/v1\/(invite|oauth|password-reset|me\/password)/.test(path)
+    || /^\/api\/v1\/brains\/[^/]+\/shares/.test(path)
+    || (path === '/api/v1/me' && method === 'DELETE');
+
+  // Local mode: the identity of the device, not the account that plays it.
+  async function localMe(req, res) {
+    if (req.method === 'PATCH') {
+      const body = JSON.parse((await readBody(req)).toString() || '{}');
+      if (typeof body.name === 'string' && body.name.trim()) state.user.name = body.name.trim();
+    }
+    const up = await upstreamFetch('/api/v1/me');
+    const me = await up.json();
+    me.user = { ...me.user, name: state.user.name, email: '', role: 'member' };
+    me.can_create_brain = true;
+    return json(res, 200, req.method === 'PATCH' ? { user: me.user } : me);
+  }
+
   async function proxy(req, res) {
     const body = await readBody(req);
     const headers = { ...req.headers, host: target.host, origin: upstream, cookie: state.cookie };
@@ -205,7 +246,7 @@ function start(upstream, opts = {}) {
         up.on('end', () => {
           let status = {};
           try { status = JSON.parse(Buffer.concat(chunks).toString()); } catch (_) {}
-          json(res, 200, { ...status, desktop: true, connected: state.connected, setup_required: false });
+          json(res, 200, { ...status, desktop: true, connected: state.connected, local: state.local, setup_required: false });
         });
         return;
       }
@@ -237,6 +278,18 @@ function start(upstream, opts = {}) {
         return json(res, 200, view());
       }
       if (path === '/__double/log') return json(res, 200, log);
+      if (path === '/__double/local-account' && req.method === 'POST') {
+        const login = await fetch(upstream + '/api/v1/auth/login', {
+          method: 'POST', headers: { 'content-type': 'application/json', origin: upstream }, body: await readBody(req),
+        });
+        if (!login.ok) return fail(res, 400, 'error-invalid', 'the stand-in account cannot sign in');
+        state.standIn = (login.headers.getSetCookie() || []).map((c) => c.split(';')[0]).join('; ');
+        return json(res, 200, {});
+      }
+      if (state.local && path.startsWith('/api/v1/')) {
+        if (serverOnly(path, req.method)) return fail(res, 409, 'error-local-mode', 'This needs a server: in Local mode the notes exist on this device only.');
+        if (path === '/api/v1/me' && (req.method === 'GET' || req.method === 'PATCH')) return await localMe(req, res);
+      }
       if (path === '/api/v1/me' && req.method === 'DELETE') {
         // Account deletion is only played here: the account on the test server is kept.
         const body = JSON.parse((await readBody(req)).toString() || '{}');
@@ -251,7 +304,7 @@ function start(upstream, opts = {}) {
       }
       if (path.startsWith('/api/v1/desktop/')) return await desktop(req, res, path.slice('/api/v1/desktop/'.length));
       if (path.startsWith('/api/v1/') && path !== '/api/v1/status') {
-        if (!state.connected) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
+        if (!state.connected && !state.local) return fail(res, 401, 'error-unauthorized', 'Please sign in.');
         if (state.offline && needsServer(path)) return fail(res, 503, 'error-network', 'The server cannot be reached.');
       }
       return await proxy(req, res);
@@ -262,7 +315,7 @@ function start(upstream, opts = {}) {
 
   // The event stream: piped to the server, and kept so sync states can be injected.
   server.on('upgrade', (req, socket, head) => {
-    if (!state.connected) return socket.destroy();
+    if (!state.connected && !state.local) return socket.destroy();
     const up = net.connect(Number(target.port), target.hostname, () => {
       const headers = { ...req.headers, host: target.host, origin: upstream, cookie: state.cookie };
       const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), '', ''];

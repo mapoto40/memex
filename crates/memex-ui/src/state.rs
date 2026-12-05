@@ -314,10 +314,11 @@ impl AppState {
     }
 
     pub fn set_desktop(&self, desktop: DesktopState) {
-        let connected = desktop.connected;
+        let (connected, local) = (desktop.connected, desktop.is_local());
         self.status.update(|s| {
             if let Some(s) = s {
                 s.connected = connected;
+                s.local = local;
             }
         });
         if !desktop.sync.is_offline() {
@@ -337,6 +338,16 @@ impl AppState {
 
     pub fn is_desktop(&self) -> bool {
         self.status.with(|s| s.as_ref().map(|s| s.desktop).unwrap_or(false))
+    }
+
+    /// The app runs in Local mode: no server, no account, nothing that
+    /// involves other people or other devices.
+    pub fn is_local(&self) -> bool {
+        self.status.with(|s| s.as_ref().map(|s| s.desktop && s.local).unwrap_or(false))
+    }
+
+    pub fn is_local_untracked(&self) -> bool {
+        self.status.with_untracked(|s| s.as_ref().map(|s| s.desktop && s.local).unwrap_or(false))
     }
 
     pub fn is_desktop_untracked(&self) -> bool {

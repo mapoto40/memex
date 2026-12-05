@@ -44,11 +44,22 @@ const TABS: [(&str, &str, &str); 5] = [
 #[component]
 pub fn Settings(tab: String) -> impl IntoView {
     let state = app();
+    // The mode of the app may be learned after the page opened.
+    let local = Memo::new(move |_| state.is_local());
+    move || view! { <SettingsPage tab=tab.clone() local=local.get() /> }
+}
+
+#[component]
+fn SettingsPage(tab: String, local: bool) -> impl IntoView {
+    let state = app();
     if tab == "more" {
         return view! { <More /> }.into_any();
     }
     let current = tab.clone();
+    // Local mode has no server to notify from or for an AI to connect to.
     let body = match tab.as_str() {
+        "notifications" if local => view! { <NeedsServer what="ui-settings-notifications" /> }.into_any(),
+        "connected" if local => view! { <LocalAi /> }.into_any(),
         "notifications" => view! { <Notifications /> }.into_any(),
         "connected" => view! { <Connected /> }.into_any(),
         "appearance" => view! { <Appearance /> }.into_any(),
@@ -65,7 +76,7 @@ pub fn Settings(tab: String) -> impl IntoView {
             <div class="page-head"><h1>{tr("ui-settings")}</h1></div>
             <crate::components::ui::NeedsConnection />
             <nav class="subnav" aria-label=tr("ui-settings")>
-                {TABS.iter().filter(|t| t.0 != "device" || state.is_desktop_untracked()).map(|(id, label, ico)| {
+                {TABS.iter().filter(|t| t.0 != "device" || state.is_desktop_untracked()).filter(|t| !(local && t.0 == "notifications")).map(|(id, label, ico)| {
                     let active = current == *id || (*id == "profile" && !TABS.iter().any(|t| t.0 == current));
                     view! {
                         <a href=format!("/settings/{id}") class:active=active aria-current=active.then_some("page")>
@@ -78,6 +89,35 @@ pub fn Settings(tab: String) -> impl IntoView {
         </section>
     }
     .into_any()
+}
+
+/// Local mode: a page that only a server can fill says so, and where to
+/// get one.
+#[component]
+pub fn NeedsServer(
+    /// Translation key of what the page is about.
+    what: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="panel" data-panel="needs-server">
+            <h2>{tr(what)}</h2>
+            <p class="muted">{tr("ui-local-needs-server")}</p>
+            <div class="row"><a class="btn" href="/settings/device">{tr("ui-settings-device")}</a></div>
+        </div>
+    }
+}
+
+/// Local mode: what "Connected AIs" can honestly say.
+#[component]
+fn LocalAi() -> impl IntoView {
+    view! {
+        <div class="panel" data-panel="local-ai">
+            <h2>{tr("ui-connected-ais")}</h2>
+            <p>{tr("ui-local-ai")}</p>
+            <p class="muted">{tr("ui-local-ai-why")}</p>
+            <div class="row"><a class="btn" href="/settings/device">{tr("ui-settings-device")}</a></div>
+        </div>
+    }
 }
 
 /// The mobile "More" tab: everything that is not Home or Graph, in grouped lists.
@@ -102,7 +142,7 @@ fn More() -> impl IntoView {
                 {move || view! { <crate::components::ui::Avatar name=state.me().map(|m| m.user.name).unwrap_or_default() /> }}
                 <span class="grow names">
                     <strong>{move || state.me().map(|m| m.user.name).unwrap_or_default()}</strong>
-                    <small>{move || state.me().map(|m| m.user.email).unwrap_or_default()}</small>
+                    <small>{move || if state.is_local() { t("ui-local-badge") } else { state.me().map(|m| m.user.email).unwrap_or_default() }}</small>
                 </span>
                 {icon("chevron-right")}
             </a>
@@ -131,12 +171,13 @@ fn More() -> impl IntoView {
             <div class="list" data-list="tools">
                 {row("/search".into(), "search", "ui-search")}
                 {move || row(format!("{}?view=activity", url_for(&state.slug.get(), "")), "history", "ui-activity")}
-                {row("/settings/connected".into(), "sparkle", "ui-connected-ais")}
-                <Show when=move || !guest() && !state.is_admin()>{row("/admin/members".into(), "users", "ui-members-sharing")}</Show>
+                <Show when=move || !state.is_local()>{row("/settings/connected".into(), "sparkle", "ui-connected-ais")}</Show>
+                <Show when=move || !guest() && !state.is_admin() && !state.is_local()>{row("/admin/members".into(), "users", "ui-members-sharing")}</Show>
+                <Show when=move || state.is_local()>{row("/admin/brains".into(), "brain", "ui-local-manage-brains")}</Show>
             </div>
             <h2 class="section-label">{tr("ui-settings")}</h2>
             <div class="list" data-list="settings">
-                {row("/settings/notifications".into(), "bell", "ui-settings-notifications")}
+                <Show when=move || !state.is_local()>{row("/settings/notifications".into(), "bell", "ui-settings-notifications")}</Show>
                 {row("/settings/appearance".into(), "palette", "ui-settings-appearance")}
                 <Show when=move || state.is_desktop()>{row("/settings/device".into(), "device", "ui-settings-device")}</Show>
                 <button class="list-row" type="button" data-action="toggle-theme" on:click=move |_| state.toggle_theme()>
@@ -176,12 +217,15 @@ fn More() -> impl IntoView {
                     </a>
                 </div>
             })}
+            // Nobody is signed in to anything in Local mode.
+            <Show when=move || !state.is_local()>
             <div class="list">
                 <button class="list-row" type="button" data-action="sign-out" on:click=move |_| state.sign_out()>
                     <span class="row-ico" style="color:var(--danger)">{icon("logout")}</span>
                     <span class="title" style="color:var(--danger)">{tr("ui-sign-out")}</span>
                 </button>
             </div>
+            </Show>
         </section>
     }
 }
@@ -288,19 +332,23 @@ fn Device() -> impl IntoView {
         };
     let self_update = move || state.app_info.with(|i| i.as_ref().map(|i| i.self_update).unwrap_or(true));
 
+    let local = move || state.is_local();
+
     view! {
         <div class="panel" data-panel="device">
             <h2>{tr("ui-settings-device")}</h2>
             <dl class="kv">
-                <dt>{tr("ui-device-server")}</dt>
+                <dt>{move || if local() { t("ui-device-mode") } else { t("ui-device-server") }}</dt>
                 <dd>
                     <span class="mono" data-field="server">{move || desktop().server_url.unwrap_or_default()}</span>
                     {move || desktop().mode.map(|mode| view! {
                         " " <span class="pill neutral" data-field="mode" data-mode=mode.as_str()>{tr(mode.label_key())}</span>
                     })}
                 </dd>
+                <Show when=move || !local()>
                 <dt>{tr("ui-account")}</dt>
                 <dd>{move || crate::components::sync::device_summary(&desktop()).1}</dd>
+                </Show>
                 <Show when=move || state.has_visible_folder()>
                 <dt>{tr("ui-device-folder")}</dt>
                 <dd>
@@ -336,11 +384,30 @@ fn Device() -> impl IntoView {
                 </dd>
             </dl>
         </div>
+        <Show when=local>
+            <div class="panel" data-panel="local-mode">
+                <h2>{tr("ui-local-title")}</h2>
+                <p>{tr("ui-local-explain")}</p>
+                <p>{tr("ui-local-limits")}</p>
+                <p>{tr("ui-local-ai")}</p>
+                <p><strong>{tr("ui-local-backup")}</strong></p>
+            </div>
+            <div class="panel" data-panel="connect-server">
+                <h2>{tr("ui-local-connect-title")}</h2>
+                <p class="muted">{tr("ui-connect-adopt-explain")}</p>
+                <p class="muted">{tr("ui-connect-adopt-history")}</p>
+                <p class="muted">{tr("ui-connect-adopt-refusal")}</p>
+                <div class="row">
+                    <a class="btn" href="/connect" data-action="connect-server">{tr("ui-local-connect")}</a>
+                </div>
+            </div>
+        </Show>
+        <Show when=move || !local()>
         <div class="panel" data-panel="sync">
             <h2>{tr("ui-sync-title")}</h2>
             <crate::components::sync::SyncPanel />
         </div>
-        <div class="panel">
+        <div class="panel" data-panel="disconnect">
             <h2>{tr("ui-device-disconnect")}</h2>
             <p class="muted">{tr("ui-device-disconnect-hint")}</p>
             <p class="muted" data-note="change-server">{tr("ui-device-change-server-hint")}</p>
@@ -353,6 +420,7 @@ fn Device() -> impl IntoView {
                 }>{tr("ui-device-disconnect")}</button>
             </div>
         </div>
+        </Show>
         <Show when=move || disconnecting.get()>
             <crate::components::ui::Dialog title=Signal::derive(|| t("ui-device-disconnect")) on_close=move |_| disconnecting.set(false)>
                 <form class="form" on:submit=disconnect>
@@ -456,10 +524,21 @@ fn Profile() -> impl IntoView {
     view! {
         <form class="panel" on:submit=save>
             <h2>{tr("ui-settings-profile")}</h2>
-            <div class="grid2">
-                <Field label="ui-name" value=name autocomplete="name" name="name" required=true />
-                <Field label="ui-email" value=email kind="email" autocomplete="email" name="email" required=true />
-            </div>
+            <Show
+                when=move || !state.is_local()
+                fallback=move || view! {
+                    // No account in Local mode: a name, and nothing to sign in with.
+                    <div class="grid2">
+                        <Field label="ui-name" value=name autocomplete="name" name="name" required=true />
+                    </div>
+                    <p class="muted" data-note="local-profile">{tr("ui-local-profile-hint")}</p>
+                }
+            >
+                <div class="grid2">
+                    <Field label="ui-name" value=name autocomplete="name" name="name" required=true />
+                    <Field label="ui-email" value=email kind="email" autocomplete="email" name="email" required=true />
+                </div>
+            </Show>
             {move || pending_email.get().map(|address| view! {
                 <p class="notice" role="status" data-note="pending-email">{ta("ui-email-pending", &[("email", &address)])}</p>
             })}
@@ -496,7 +575,8 @@ fn Profile() -> impl IntoView {
             <FormError error=error />
             <div class="row"><button class="btn primary" type="submit" disabled=move || busy.get()>{tr("ui-save")}</button></div>
         </form>
-        <form class="panel" on:submit=change_password>
+        <Show when=move || !state.is_local()>
+        <form class="panel" data-panel="password" on:submit=change_password>
             <h2>{tr("ui-password")}</h2>
             <p class="muted">{tr("ui-password-change-hint")}</p>
             <div class="grid2">
@@ -506,8 +586,9 @@ fn Profile() -> impl IntoView {
             <FormError error=pw_error />
             <div class="row"><button class="btn" type="submit">{tr("ui-password-change")}</button></div>
         </form>
+        </Show>
         <AccountUsage />
-        <DeleteAccount />
+        <Show when=move || !state.is_local()><DeleteAccount /></Show>
     }
 }
 

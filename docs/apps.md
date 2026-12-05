@@ -13,8 +13,9 @@ show them in the same interface as the web app, online or not.
 > signed; the mobile apps are not published on the stores yet
 > ([mobile.md](mobile.md)).
 
-An app needs a Memex server and an account on it (see *Choosing a
-server*). It is one program: a native window (the
+An app is linked to a Memex server and an account on it, or works in
+*Local mode*, with no server at all (see *Choosing a server* and *Local
+mode*). It is one program: a native window (the
 *shell*, `apps/desktop`) around a local Memex instance and the sync
 engine (the *core*, [desktop.md](desktop.md)). Sync behavior, conflicts,
 read-only folders and the security of the local API are described there
@@ -25,13 +26,14 @@ Releasing the apps: [desktop-release.md](desktop-release.md) and
 
 ## Choosing a server
 
-The first screen after the welcome asks which server the app links to.
-There are two answers:
+The first screen after the welcome asks where the notes live. There are
+three answers:
 
 | | What you give | Signing in |
 | --- | --- | --- |
 | **Hosted by OpenMemex** | Nothing: the app knows the address of the official instance, `https://app.openmemex.dev`. | Your e-mail and password, or an invitation link. *Create an account* opens the sign-up page of the instance in your browser; confirm your e-mail address there, then sign in from the app. |
 | **Self-hosted** | The address of your server, or of your team's, as you type it in a browser. An invitation link works too. | Your e-mail and password, an invitation link, or the setup key of a server that was just installed. |
+| **Local** | Nothing, or a name for the history of your notes. | None: there is no server and no account (see *Local mode*). |
 
 The address of the official instance is a single constant in the code
 (`memex_core::OFFICIAL_INSTANCE_URL`). When a server does not answer, the
@@ -44,13 +46,79 @@ which of the two it is. To use another one, disconnect there; the app
 then asks the question again. The notes already on the device are kept
 aside, not mixed with those of the new account (see *Limits*).
 
-**There is no mode without a server.** The app is a local copy of an
-account that exists on a server: creating, renaming and sharing brains,
-accounts and settings are all done by the server, and the local instance
-has no account of its own. What works without a connection is reading,
+## Local mode
+
+In Local mode the app talks to no server. The notes are plain Markdown
+files in the notes folder of the device, one sub-folder per brain, and
+nothing leaves the device.
+
+| | In Local mode |
+| --- | --- |
+| Where the brains live | In the notes folder (see *Where data lives*), `<notes folder>/<brain>`, exactly like the replicas of a connected app. The folder can be moved in *Settings → This device*. |
+| Identity | No account. The app keeps a name (default "Local", changed in *Settings → Profile*) that signs the changes in the history. No e-mail address, no password. |
+| Brains | Created, renamed and deleted on the device. Deleting moves the folder to `.memex-orphaned/` in the notes folder, without its history; nothing is destroyed until you delete it there. |
+| Edits made with other tools | Picked up within seconds (a file watcher, plus a check at startup and every minute), so Obsidian or any editor can work in the same folders. Only the folders of brains created in the app are followed: a folder added by hand next to them is not a brain. |
+| History | Recorded as on a server, in the app data folder of the device. It is not part of the notes folder and is not carried over when you connect to a server. |
+| Search, links, graph, export | Work as usual, offline. |
+| Sharing, members, invitations, other devices | Not available: there is nobody to reach. The interface does not offer them. |
+| AI assistants | Not available (see below). |
+| Notifications, password, account deletion | Not available: there is no account. |
+| Backup | Yours to do: copy the notes folder. Nobody else has a copy. |
+| Disconnecting | Does not exist: there is nothing to disconnect from. Leaving Local mode means connecting to a server. |
+
+**AI assistants in Local mode.** An AI assistant cannot connect to a
+device in Local mode, not even one running on the same machine, and the
+app says so wherever AI connections are normally shown. The local
+instance listens on the loopback interface only, on a port that changes
+at every start, and answers 404 on the MCP and OAuth endpoints. Opening
+it needs three things the app does not have yet:
+
+1. a stable loopback address for the MCP endpoint, declared as the
+   instance's public address so that OAuth discovery works;
+2. a way to approve an AI client from the app: the consent page of a
+   server relies on a browser session with a password, and Local mode has
+   neither;
+3. to reach it from another machine or from a hosted assistant, a tunnel
+   (`cloudflared`, as `memex tunnel` does for a server,
+   [install.md](install.md)): installed with explicit consent, off by
+   default, stopped with the app, with a warning that the device is
+   reachable from the internet while it runs and that a quick tunnel
+   changes address at every start. Not on mobile.
+
+Until then, use an AI assistant with these notes by connecting the device
+to a server.
+
+**Connecting to a server later.** *Settings → This device → Connect to a
+server…* asks the same question as the first run, without the Local
+answer. After you sign in:
+
+- The app first checks that the account may create brains and that its
+  quotas (number of brains, storage) can take what the device holds. If
+  not, it refuses, says why, and the device stays in Local mode exactly
+  as it was.
+- It creates one new brain per local brain on the server, owned by the
+  account. If one cannot be created, those already created are deleted
+  again and the device stays in Local mode.
+- Each folder stays on the device and becomes the replica of its new
+  brain (renamed if the server gave the brain another address); the sync
+  engine uploads the notes. No local brain is quarantined or deleted.
+  Should the app stop half-way, it finishes at the next start.
+- The history recorded in Local mode is dropped: the history of each
+  brain starts again on the server. The notes themselves all are
+  uploaded.
+- If the app is killed between the creation of the brains on the server
+  and the moment it records the link, empty brains may remain on the
+  account; the notes are untouched and still in Local mode. Delete the
+  empty brains on the server and connect again.
+
+**Choosing Local after having used an account.** The replicas of the
+previous account are moved to the quarantine folder, like when changing
+account: Local mode starts with no brain and never takes over the copy of
+somebody else's brains.
+
+Connected to a server, what works without a connection is reading,
 searching and editing the notes already synced; the changes are sent when
-the server is back. Keeping notes on one device only, with no account and
-no sync, is not something the app does today.
+the server is back.
 
 ## Installing
 
@@ -93,10 +161,12 @@ GNOME; plain GNOME needs the *AppIndicator* extension).
 - **Notes** are plain files, one folder per brain. On desktop the folder
   can be changed in *Settings → This device*; the app moves the files.
 - **App data** holds the local database, the local history, the search
-  index, the sync state and `desktop.json` (server address, account).
+  index, the sync state and `desktop.json` (server address, account, or
+  the fact that the app is in Local mode).
   The choice between the official instance and a self-hosted server is
   not stored apart: it is what the server address says.
-  Everything in it can be rebuilt from the server and the notes.
+  Everything in it can be rebuilt from the server and the notes; in
+  Local mode the history exists nowhere else.
 - **The app token** (the only credential kept) is in the system keychain
   on desktop (Keychain, Credential Manager, Secret Service), and falls
   back to the file `credentials` (owner-only) in the app data folder
@@ -123,9 +193,9 @@ menu). The menu:
 
 | Entry | Effect |
 | --- | --- |
-| *(status line)* | Up to date, Syncing…, Offline, Sync problem, Not connected |
+| *(status line)* | Up to date, Syncing…, Offline, Sync problem, Not connected, On this device only (Local mode) |
 | Open Memex | Shows the window (also: click the icon on Windows and Linux, or launch the app again) |
-| Sync now | Runs a sync pass on every brain |
+| Sync now | Runs a sync pass on every brain (disabled while not connected and in Local mode) |
 | Open notes folder | Opens the notes folder in the file manager |
 | Check for updates… | See below |
 | Launch at login | Off by default. Starts the app hidden in the tray when you log in. |
@@ -201,7 +271,10 @@ runs (`xdg-mime`); on the other systems by the installer.
 - **No Linux arm64, no Windows arm64, no 32-bit Android** builds yet.
 - **One account per device user.** Connecting to another server or
   account moves the previous replicas to the quarantine folder
-  ([desktop.md](desktop.md)).
+  ([desktop.md](desktop.md)). Brains made in Local mode are the
+  exception: they are uploaded to the account (see *Local mode*).
+- **No AI assistant in Local mode**, and no tunnel to the device (see
+  *Local mode*).
 - **The tray needs a host** on Linux (see *Installing*). Without one the
   app still runs in the background after its window is closed; launch it
   again to get the window back.

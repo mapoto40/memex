@@ -419,7 +419,7 @@ async fn the_official_instance_needs_no_address() {
     // An unknown mode is refused before anything is contacted.
     let other = Device::start().await;
     let mut unknown = sign_in.clone();
-    unknown["mode"] = json!("local");
+    unknown["mode"] = json!("cloud");
     assert_eq!(other.post("/desktop/connect", unknown).await.0, StatusCode::BAD_REQUEST);
     for device in [typed, hosted, other] {
         let mut device = device;

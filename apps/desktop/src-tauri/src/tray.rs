@@ -3,7 +3,7 @@
 
 use crate::strings::{text, Key, Lang};
 use crate::{commands, updates, window, Shell};
-use memex_desktop::{DesktopState, SyncStatus};
+use memex_desktop::{DesktopState, ServerMode, SyncStatus};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -26,6 +26,8 @@ struct Tray {
 pub enum Status {
     Starting,
     Disconnected,
+    /// Local mode: no server, nothing to sync.
+    Local,
     Idle,
     Syncing,
     Offline,
@@ -34,6 +36,9 @@ pub enum Status {
 
 impl Status {
     pub fn of(state: &DesktopState) -> Status {
+        if state.mode == Some(ServerMode::Local) {
+            return Status::Local;
+        }
         if !state.connected {
             return Status::Disconnected;
         }
@@ -51,6 +56,7 @@ impl Status {
             match self {
                 Status::Starting => Key::StatusStarting,
                 Status::Disconnected => Key::StatusDisconnected,
+                Status::Local => Key::StatusLocal,
                 Status::Idle => Key::StatusIdle,
                 Status::Syncing => Key::StatusSyncing,
                 Status::Offline => Key::StatusOffline,
@@ -66,7 +72,7 @@ impl Status {
             include_bytes!("../icons/tray/template.png")
         } else {
             match self {
-                Status::Starting | Status::Disconnected | Status::Idle => {
+                Status::Starting | Status::Disconnected | Status::Local | Status::Idle => {
                     include_bytes!("../icons/tray/idle.png")
                 }
                 Status::Syncing => include_bytes!("../icons/tray/syncing.png"),
@@ -259,6 +265,8 @@ mod tests {
             desktop: true,
             connected,
             server_url: None,
+            mode: None,
+            hosted_url: String::new(),
             user: None,
             local_folder: "/tmp/Memex".into(),
             version: "0.0.0".into(),
@@ -272,6 +280,8 @@ mod tests {
         assert_eq!(Status::of(&state(false, SyncStatus::Idle)), Status::Disconnected);
         // Before a connection there is nothing to be offline from.
         assert_eq!(Status::of(&state(false, SyncStatus::Offline)), Status::Disconnected);
+        let local = DesktopState { mode: Some(ServerMode::Local), ..state(false, SyncStatus::Idle) };
+        assert_eq!(Status::of(&local), Status::Local);
         assert_eq!(Status::of(&state(true, SyncStatus::Idle)), Status::Idle);
         assert_eq!(Status::of(&state(true, SyncStatus::Syncing)), Status::Syncing);
         assert_eq!(Status::of(&state(true, SyncStatus::Offline)), Status::Offline);
@@ -283,6 +293,7 @@ mod tests {
         for status in [
             Status::Starting,
             Status::Disconnected,
+            Status::Local,
             Status::Idle,
             Status::Syncing,
             Status::Offline,
