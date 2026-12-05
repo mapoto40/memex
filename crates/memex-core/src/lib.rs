@@ -6,6 +6,7 @@
 pub mod error;
 pub mod path;
 pub mod perm;
+pub mod tunnel;
 pub mod types;
 
 pub use error::{Error, ErrorKind, Result};

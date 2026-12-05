@@ -26,6 +26,8 @@ pub enum Page {
     Invite(String),
     Reset(String),
     Consent,
+    /// Desktop app, Local mode: the request of an AI client to answer.
+    AiRequest(String),
     /// Desktop app: link this device to a server.
     Connect,
     Root,
@@ -57,6 +59,7 @@ impl Page {
             "invite" => Page::Invite(seg(1).to_string()),
             "reset-password" => Page::Reset(seg(1).to_string()),
             "oauth" => Page::Consent,
+            "ai" if seg(1) == "request" && !seg(2).is_empty() => Page::AiRequest(seg(2).to_string()),
             "connect" => Page::Connect,
             "search" => Page::Search,
             "graph" => Page::GraphOfLast,
@@ -90,7 +93,7 @@ impl Page {
     }
 
     fn in_shell(&self) -> bool {
-        self.needs_session() && *self != Page::Consent
+        self.needs_session() && !matches!(self, Page::Consent | Page::AiRequest(_))
     }
 }
 
@@ -104,6 +107,7 @@ enum Area {
     Invite(String),
     Reset(String),
     Consent,
+    AiRequest(String),
     Connect,
     Shell,
 }
@@ -151,6 +155,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <Routed />
         </Router>
+        <crate::components::ai::AiRequestsBanner />
         <Toasts />
     }
 }
@@ -230,6 +235,7 @@ fn Routed() -> impl IntoView {
         Page::Invite(token) => Area::Invite(token),
         Page::Reset(token) => Area::Reset(token),
         Page::Consent => Area::Consent,
+        Page::AiRequest(id) => Area::AiRequest(id),
         Page::Connect => Area::Connect,
         _ => Area::Shell,
     });
@@ -243,6 +249,7 @@ fn Routed() -> impl IntoView {
         Area::Invite(token) => view! { <pages::auth::Invite token=token /> }.into_any(),
         Area::Reset(token) => view! { <pages::auth::Reset token=token /> }.into_any(),
         Area::Consent if signed_in.get() => view! { <pages::consent::Consent /> }.into_any(),
+        Area::AiRequest(id) if signed_in.get() => view! { <pages::consent::LocalConsent id=id /> }.into_any(),
         Area::Connect => view! { <pages::connect::Connect /> }.into_any(),
         Area::Shell if signed_in.get() => view! { <pages::shell::Shell /> }.into_any(),
         _ => view! { <BootScreen /> }.into_any(),

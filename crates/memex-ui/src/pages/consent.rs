@@ -1,5 +1,9 @@
 //! The OAuth consent screen (`/oauth/authorize?…`): which folders an AI
 //! client may touch, and at which level.
+//!
+//! In the desktop app in Local mode the same screen answers a request the
+//! app holds (`/ai/request/<id>`): the AI client's browser waits on a page
+//! of its own, and the decision made here never leaves the app.
 
 use crate::api;
 use crate::components::ui::{FormError, Skeleton};
@@ -35,7 +39,26 @@ fn params() -> Map<String, Value> {
 
 #[component]
 pub fn Consent() -> impl IntoView {
+    view! { <ConsentScreen request=None /> }
+}
+
+/// Desktop app, Local mode: the consent for a request waiting in the app.
+#[component]
+pub fn LocalConsent(id: String) -> impl IntoView {
+    view! { <ConsentScreen request=Some(id) /> }
+}
+
+#[component]
+fn ConsentScreen(
+    /// Local mode: the request held by the app. `None`: the request is in
+    /// the address of the page.
+    request: Option<String>,
+) -> impl IntoView {
     let state = app();
+    let local = request.is_some();
+    let request = StoredValue::new(request);
+    // Local mode: the answer given (`approved`, `refused`).
+    let done = RwSignal::new(None::<String>);
     let info = RwSignal::new(None::<Result<ConsentInfo, String>>);
     let rows = StoredValue::new(Vec::<RowSpec>::new());
     let busy = RwSignal::new(false);
@@ -43,8 +66,11 @@ pub fn Consent() -> impl IntoView {
     let create_brains = RwSignal::new(false);
 
     spawn_local(async move {
-        let query = util::location_search();
-        match api::get::<ConsentInfo>(&format!("/oauth/consent?{query}")).await {
+        let source = match request.get_value() {
+            Some(id) => format!("/desktop/ai/requests/{}", util::encode_query(&id)),
+            None => format!("/oauth/consent?{}", util::location_search()),
+        };
+        match api::get::<ConsentInfo>(&source).await {
             Ok(c) => {
                 if c.error.is_none() && c.client.is_some() {
                     let single_small = c.brains.len() == 1 && c.brains[0].folders.len() <= 8;
@@ -109,18 +135,31 @@ pub fn Consent() -> impl IntoView {
         } else {
             Vec::new()
         };
-        let body = json!({
-            "params": params(),
-            "approve": approve,
-            "restrictions": restrictions,
-            "create_brains": approve && create_brains.get_untracked(),
-        });
+        let create = approve && create_brains.get_untracked();
+        let (target, body) = match request.get_value() {
+            Some(id) => (
+                format!("/desktop/ai/requests/{}", util::encode_query(&id)),
+                json!({ "approve": approve, "restrictions": restrictions, "create_brains": create }),
+            ),
+            None => (
+                "/oauth/consent".to_string(),
+                json!({ "params": params(), "approve": approve, "restrictions": restrictions, "create_brains": create }),
+            ),
+        };
         spawn_local(async move {
-            match api::send::<_, ConsentInfo>("POST", "/oauth/consent", &body).await {
+            match api::send::<_, ConsentInfo>("POST", &target, &body).await {
                 Ok(res) => {
                     if let Some(url) = res.redirect {
                         // The decision is made: go back to the client.
                         util::assign(&url);
+                        return;
+                    }
+                    if let Some(decision) = res.decision {
+                        // The browser of the client carries on by itself.
+                        done.set(Some(decision));
+                        state.auth_rev.update(|r| *r += 1);
+                        state.load_ai().await;
+                        busy.set(false);
                         return;
                     }
                     // A protocol error: show it, never leave on our own.
@@ -175,12 +214,25 @@ pub fn Consent() -> impl IntoView {
             {move || match info.get() {
                 None => view! { <Skeleton lines=5 /> }.into_any(),
                 Some(Err(message)) => view! {
-                    <div class="form consent">
+                    <div class="form consent" data-consent="error">
                         <h1>{tr("ui-consent-error-title")}</h1>
                         <p class="form-error" role="alert">{message}</p>
+                        {local.then(|| view! { <a class="btn block" href="/">{tr("ui-ai-back")}</a> })}
                     </div>
                 }
                     .into_any(),
+                Some(Ok(c)) if done.get().is_some() => {
+                    let approved = done.get().as_deref() == Some("approved");
+                    let name = c.client.map(|client| client.name).filter(|n| !n.is_empty()).unwrap_or_else(|| t("ui-consent-unknown-client"));
+                    view! {
+                        <div class="form consent" data-consent="done" data-decision=done.get().unwrap_or_default()>
+                            <h1>{tr(if approved { "ui-ai-approved-title" } else { "ui-ai-refused-title" })}</h1>
+                            <p>{move || ta(if approved { "ui-ai-approved" } else { "ui-ai-refused" }, &[("client", &name)])}</p>
+                            <a class="btn block primary" data-action="back" href="/">{tr("ui-ai-back")}</a>
+                        </div>
+                    }
+                        .into_any()
+                }
                 Some(Ok(c)) if c.error.is_some() || c.client.is_none() => {
                     let err = c.error.clone().unwrap_or_default();
                     let back = c.return_url.clone().filter(|u| !u.is_empty());
@@ -190,7 +242,8 @@ pub fn Consent() -> impl IntoView {
                             <p class="form-error" role="alert">{err.message.clone()} {(!err.code.is_empty()).then(|| view! { " " <span class="mono">"(" {err.code.clone()} ")"</span> })}</p>
                             <p class="muted">{tr("ui-consent-error-hint")}</p>
                             // Never automatic: the user chooses to go back to the client.
-                            {back.map(|url| {
+                            {local.then(|| view! { <a class="btn block" href="/">{tr("ui-ai-back")}</a> })}
+                            {back.filter(|_| !local).map(|url| {
                                 let host = host_of(&url).to_string();
                                 view! {
                                     <button class="btn block" type="button" on:click=move |_| util::assign(&url)>
@@ -223,10 +276,23 @@ pub fn Consent() -> impl IntoView {
                                     ta("ui-consent-title", &[("client", &n1), ("brain", &brain_title)])
                                 }}
                             </h1>
-                            <p class="muted" style="margin-top:-8px">
-                                {move || ta("ui-consent-signed-in", &[("name", &user.name)])} " · "
-                                <button class="link-btn" type="button" on:click=switch_account>{tr("ui-consent-change")}</button>
-                            </p>
+                            {match c.request.clone() {
+                                // Local mode: no account to change; where the
+                                // request comes from, and the code to compare.
+                                Some(asked) => view! {
+                                    <p class="muted" style="margin-top:-8px" data-field="request-origin" data-code=asked.code.clone() data-remote=asked.remote.to_string()>
+                                        {crate::components::ai::request_origin(&asked)}
+                                    </p>
+                                }
+                                    .into_any(),
+                                None => view! {
+                                    <p class="muted" style="margin-top:-8px">
+                                        {move || ta("ui-consent-signed-in", &[("name", &user.name)])} " · "
+                                        <button class="link-btn" type="button" on:click=switch_account>{tr("ui-consent-change")}</button>
+                                    </p>
+                                }
+                                    .into_any(),
+                            }}
                             {empty.then(|| view! { <p class="notice">{tr("ui-consent-nothing")}</p> })}
                             {c.brains.iter().map(|b| {
                                 let mine: Vec<RowSpec> = specs.iter().filter(|s| s.brain_id == b.id).cloned().collect();

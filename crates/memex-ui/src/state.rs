@@ -2,7 +2,7 @@
 
 use crate::api::{self, ApiError};
 use crate::i18n;
-use crate::logic::desktop::{self, AppInfo, DesktopState};
+use crate::logic::desktop::{self, AiState, AppInfo, DesktopState};
 use crate::logic::paths;
 use crate::logic::search::Mode as SearchMode;
 use crate::logic::tree;
@@ -122,6 +122,9 @@ pub struct AppState {
     pub auth_rev: RwSignal<u32>,
     /// Desktop app: state of the local instance (`None` on a plain server).
     pub desktop: RwSignal<Option<DesktopState>>,
+    /// Desktop app, Local mode: access for AI assistants and the requests
+    /// waiting for an answer (`None` anywhere else).
+    pub ai: RwSignal<Option<AiState>>,
     /// Desktop app: a screen asked the server for something while offline.
     pub needs_connection: RwSignal<bool>,
     /// Whether the server offers semantic search (unknown until a search answered).
@@ -201,6 +204,7 @@ pub fn init() -> AppState {
         route: RwSignal::new((util::location_path(), util::location_search())),
         auth_rev: RwSignal::new(0),
         desktop: RwSignal::new(None),
+        ai: RwSignal::new(None),
         needs_connection: RwSignal::new(false),
         semantic: RwSignal::new(None),
         search_mode: RwSignal::new(SearchMode::parse(&util::store_get(K_SEARCH_MODE).unwrap_or_default())),
@@ -309,7 +313,22 @@ impl AppState {
     /// answers 404, which simply leaves the desktop features off.
     pub async fn load_desktop(&self) {
         if let Ok(state) = api::get::<DesktopState>("/desktop/state").await {
+            let local = state.is_local();
             self.set_desktop(state);
+            if local {
+                self.load_ai().await;
+            } else {
+                self.ai.set(None);
+            }
+        }
+    }
+
+    /// Local mode: reads what the core says about AI access. An older
+    /// core answers 404, which leaves the feature off.
+    pub async fn load_ai(&self) {
+        let fresh = api::get::<AiState>("/desktop/ai").await.ok();
+        if self.ai.with_untracked(|current| *current != fresh) {
+            self.ai.set(fresh);
         }
     }
 

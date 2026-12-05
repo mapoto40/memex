@@ -15,6 +15,10 @@
 //!    as the single local user. In Local mode there is no remote server:
 //!    brains and the profile are handled here, and what only a server can
 //!    do is refused.
+//!
+//! AI clients never come through here: in Local mode they have a listener
+//! of their own (`ai.rs`), and this one answers them 404. What the app
+//! window decides about them goes through `desktop/ai`.
 
 use crate::remote::Failure;
 use crate::{ConnectRequest, Core, SyncStatus};
@@ -145,7 +149,7 @@ enum Target {
     /// Local mode: deleting a brain that exists nowhere else.
     LocalDelete,
     /// Local mode: something only a server does (sharing, accounts,
-    /// administration, connected AIs, notifications).
+    /// administration, notifications).
     NeedsServer,
     /// Meaningless in the desktop app.
     Absent,
@@ -157,8 +161,13 @@ fn local_target(method: &Method, segments: &[&str]) -> Option<Target> {
         ["me"] if *method == Method::PATCH => Some(Target::LocalProfile),
         ["brains", _] if *method == Method::DELETE => Some(Target::LocalDelete),
         // Creating, renaming, measuring and exporting brains needs nobody
-        // else.
-        ["brains"] | ["brains", _] | ["me", "usage"] | ["brains", _, "export"] => Some(Target::Local),
+        // else; nor does listing and revoking the AI clients of this
+        // device.
+        ["brains"]
+        | ["brains", _]
+        | ["me", "usage"]
+        | ["brains", _, "export"]
+        | ["me", "authorizations", ..] => Some(Target::Local),
         _ => None,
     }
 }
@@ -202,8 +211,8 @@ fn target(method: &Method, segments: &[&str], local_mode: bool) -> Target {
 async fn route(core: Arc<Core>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     let Some(rest) = path.strip_prefix("/api/v1/") else {
-        // Endpoints for third-party clients of a server (MCP, OAuth
-        // protocol): the local instance is not one.
+        // Endpoints for third-party clients (MCP, OAuth protocol): never
+        // on the app's private API.
         let protocol = path == "/mcp"
             || path.starts_with("/mcp/")
             || path.starts_with("/.well-known/")
@@ -215,6 +224,9 @@ async fn route(core: Arc<Core>, req: Request) -> Response {
     };
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     match target(req.method(), &segments, core.is_local()) {
+        Target::Desktop if segments.get(1) == Some(&"ai") => {
+            crate::ai::private(core, req, &segments[2..]).await.unwrap_or_else(IntoResponse::into_response)
+        }
         Target::Desktop => desktop(core, req, segments.get(1).copied().unwrap_or_default()).await,
         Target::Events => events(core, req).await,
         Target::Remote => relay(core, req, &segments).await,
@@ -290,7 +302,7 @@ async fn local(core: Arc<Core>, mut req: Request, written: Option<String>) -> Re
     response
 }
 
-async fn read_json<T: DeserializeOwned>(req: Request) -> Result<T, Failure> {
+pub(crate) async fn read_json<T: DeserializeOwned>(req: Request) -> Result<T, Failure> {
     let bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024).await.map_err(|_| {
         Failure::new(StatusCode::PAYLOAD_TOO_LARGE, "error-too-large", "request body too large")
     })?;
@@ -497,6 +509,10 @@ fn visible(core: &Core, event: Event) -> Option<Event> {
     }
 }
 
+fn ai_message(core: &Core) -> String {
+    json!({ "type": "ai", "ai": core.ai_state() }).to_string()
+}
+
 fn sync_message(core: &Core) -> String {
     json!({ "type": "sync_state", "sync": core.compute_state().sync }).to_string()
 }
@@ -506,6 +522,7 @@ fn sync_message(core: &Core) -> String {
 async fn stream(core: Arc<Core>, mut socket: WebSocket) {
     let mut events = core.svc.subscribe();
     let mut state = core.state.subscribe();
+    let mut ai = core.ai.subscribe();
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     let mut last = sync_message(&core);
     if socket.send(Message::Text(last.clone().into())).await.is_err() {
@@ -535,6 +552,14 @@ async fn stream(core: Arc<Core>, mut socket: WebSocket) {
                 }
                 last = message.clone();
                 message
+            }
+            // A request of an AI client waits, was answered, or AI access
+            // changed.
+            changed = ai.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                ai_message(&core)
             }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -582,6 +607,9 @@ mod tests {
             (Method::PATCH, "brains/b1"),
             (Method::GET, "me/usage"),
             (Method::GET, "brains/b1/export"),
+            // The AI clients of this device are listed and revoked here.
+            (Method::GET, "me/authorizations"),
+            (Method::DELETE, "me/authorizations/a1"),
         ] {
             assert_eq!(local(method.clone(), path), Target::Local, "{method} {path}");
         }
@@ -595,17 +623,19 @@ mod tests {
             (Method::GET, "admin/settings"),
             (Method::DELETE, "me"),
             (Method::POST, "me/password"),
-            (Method::GET, "me/authorizations"),
             (Method::PUT, "me/notifications"),
             (Method::GET, "brains/b1/grants"),
             (Method::PUT, "brains/b1/grants"),
             (Method::GET, "brains/b1/shares"),
+            // The consent of an AI client goes through `desktop/ai`.
             (Method::GET, "oauth/consent"),
+            (Method::POST, "oauth/consent"),
             (Method::POST, "password-reset"),
         ] {
             assert_eq!(local(method.clone(), path), Target::NeedsServer, "{method} {path}");
         }
         assert_eq!(local(Method::GET, "desktop/state"), Target::Desktop);
+        assert_eq!(local(Method::POST, "desktop/ai/requests/r1"), Target::Desktop);
         assert_eq!(local(Method::GET, "events"), Target::Events);
         assert_eq!(local(Method::POST, "auth/login"), Target::Absent);
         assert_eq!(local(Method::GET, "sync/b1/snapshot"), Target::Absent);

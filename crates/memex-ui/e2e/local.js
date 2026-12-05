@@ -9,12 +9,17 @@
 //   PHASE=restart  everything is still there, then Local → server
 // The double plays both in one run; it cannot show edits made on disk, a
 // restart, or the hand-over of the brains (the core's own tests and the
-// real instance cover those).
+// real instance cover those). AI access: the double only plays what the
+// app window is told; with a real instance an MCP client goes through the
+// endpoint of the device, and a stand-in for cloudflared plays the tunnel
+// (no test opens a real one).
 'use strict';
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { chromium } = require('playwright');
-const { suite, assert, eventually, LANG, PASSWORD } = require('./lib');
+const { suite, assert, eventually, listen, LANG, WORK, PASSWORD } = require('./lib');
 const double = require('./desktop-double');
 
 const BASE = process.env.BASE;
@@ -24,9 +29,79 @@ const BRAIN = 'Carnet local';
 const SLUG = 'carnet-local';
 
 const T = {
-  en: { badge: 'On this device only', nothing: 'Nothing leaves it', backup: 'back up the notes folder yourself', ai: 'AI assistants cannot connect in Local mode', needs: 'This needs a Memex server', uploaded: 'uploaded to the account', stays: 'stays in Local mode' },
-  fr: { badge: 'Sur cet appareil uniquement', nothing: 'Rien n’en sort', backup: 'sauvegarde toi-même le dossier des notes', ai: 'Les assistants IA ne peuvent pas se connecter en mode local', needs: 'Ceci demande un serveur Memex', uploaded: 'envoyés sur le compte', stays: 'reste en mode local' },
+  en: { badge: 'On this device only', nothing: 'Nothing leaves it', backup: 'back up the notes folder yourself', ai: 'AI assistants running on this device can connect', elsewhere: 'only if you open a tunnel', deviceOnly: 'Reachable only from this device', fromInternet: 'reachable from the internet', warned: 'can be reached from the internet', temporary: 'changes every time the tunnel starts', needs: 'This needs a Memex server', uploaded: 'uploaded to the account', stays: 'stays in Local mode' },
+  fr: { badge: 'Sur cet appareil uniquement', nothing: 'Rien n’en sort', backup: 'sauvegarde toi-même le dossier des notes', ai: 'Les assistants IA qui tournent sur cet appareil peuvent se connecter', elsewhere: 'seulement si tu ouvres un tunnel', deviceOnly: 'Joignable uniquement depuis cet appareil', fromInternet: 'joignable depuis Internet', warned: 'joignable depuis Internet', temporary: 'change à chaque démarrage du tunnel', needs: 'Ceci demande un serveur Memex', uploaded: 'envoyés sur le compte', stays: 'reste en mode local' },
 }[LANG];
+
+// What the real instance remembers from one phase to the next.
+const KEPT = path.join(WORK, 'local-ai.json');
+
+// An MCP client running on this device: a program without cookies, at the
+// endpoint for AI assistants.
+function assistant(endpoint, redirect) {
+  const call = (p, init = {}) => fetch(endpoint + p, { redirect: 'manual', ...init });
+  const rpc = (token, method, params) => call('/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  return {
+    rpc,
+    // Discovery from the 401 challenge, then dynamic registration.
+    async register(name) {
+      const challenge = await rpc(null, 'tools/list', {});
+      assert(challenge.status === 401, 'without a token: ' + challenge.status);
+      const metadata = /resource_metadata="([^"]+)"/.exec(challenge.headers.get('www-authenticate'))[1];
+      assert(metadata.startsWith(endpoint + '/'), 'the challenge names this endpoint: ' + metadata);
+      const resource = await (await fetch(metadata)).json();
+      assert(resource.resource === endpoint + '/mcp' && resource.authorization_servers[0] === endpoint, 'resource: ' + JSON.stringify(resource));
+      const server = await (await call('/.well-known/oauth-authorization-server')).json();
+      assert(server.issuer === endpoint, 'issuer: ' + server.issuer);
+      const res = await fetch(server.registration_endpoint, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_name: name, redirect_uris: [redirect], grant_types: ['authorization_code', 'refresh_token'], token_endpoint_auth_method: 'none' }),
+      });
+      assert(res.status === 201, 'registration: ' + res.status);
+      return { server, id: (await res.json()).client_id };
+    },
+    // Where the client sends the browser of the user.
+    authorization(client, verifier) {
+      const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+      return `${client.server.authorization_endpoint}?${new URLSearchParams({
+        response_type: 'code', client_id: client.id, redirect_uri: redirect, code_challenge: challenge,
+        code_challenge_method: 'S256', state: 'st4te', scope: 'brain:read brain:write', resource: endpoint + '/mcp',
+      })}`;
+    },
+    async tokens(client, code, verifier) {
+      const res = await fetch(client.server.token_endpoint, {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, client_id: client.id, code_verifier: verifier, resource: endpoint + '/mcp' }),
+      });
+      return { status: res.status, ...(await res.json().catch(() => ({}))) };
+    },
+    async tool(token, name, args) {
+      const res = await rpc(token, 'tools/call', { name, arguments: args });
+      assert(res.status === 200, `${name}: ${res.status}`);
+      const answer = (await res.json()).result;
+      return { text: (answer.content[0] || {}).text || '', failed: answer.isError === true };
+    },
+  };
+}
+
+// A request at the endpoint under another name than its own, as it arrives
+// through a tunnel or from a page that was pointed at this device.
+function named(endpoint, host, p) {
+  const at = new URL(endpoint);
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: at.hostname, port: at.port, path: p, headers: { host } }, (res) => {
+      let body = '';
+      res.on('data', (d) => (body += d));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 (async () => {
   const browser = await chromium.launch();
@@ -94,7 +169,7 @@ const T = {
       const notice = page.locator('[data-notice=local]');
       await notice.waitFor();
       const text = await notice.innerText();
-      for (const said of [T.nothing, T.backup, T.ai]) assert(text.includes(said), `the choice says: ${said}\n${text}`);
+      for (const said of [T.nothing, T.backup, T.ai, T.elsewhere]) assert(text.includes(said), `the choice says: ${said}\n${text}`);
       assert((await page.locator('input[name=server], input[name=email], input[name=password]').count()) === 0, 'no address, no account, no password');
       await page.fill('input[name=local_name]', 'Ada');
       await shot(page, 'connect-local');
@@ -153,7 +228,8 @@ const T = {
       await page.locator('[data-field=account-line]', { hasText: T.badge }).waitFor();
       const menu = page.locator('.menu');
       assert((await menu.locator('a[href="/admin/brains"]').count()) === 1, 'brains are managed from the menu');
-      assert((await menu.locator('a[href="/settings/connected"], a[href="/admin/members"], a[href="/admin/settings"], [data-action=sign-out]').count()) === 0, 'no connected AIs, members, administration or sign-out in the menu');
+      assert((await menu.locator('a[href="/settings/connected"]').count()) === 1, 'the AIs connected to this device are listed from the menu');
+      assert((await menu.locator('a[href="/admin/members"], a[href="/admin/settings"], [data-action=sign-out]').count()) === 0, 'no members, administration or sign-out in the menu');
       await page.keyboard.press('Escape');
 
       await page.goto(url + '/settings/profile');
@@ -164,14 +240,17 @@ const T = {
       await page.goto(url + '/settings/notifications');
       await page.locator('[data-panel=needs-server]', { hasText: T.needs }).waitFor();
       await page.goto(url + '/settings/connected');
-      await page.locator('[data-panel=local-ai]', { hasText: T.ai }).waitFor();
+      // AI assistants: possible on this device, and off until asked for.
+      await page.locator('[data-panel=local-ai][data-enabled=false]', { hasText: T.ai }).waitFor();
+      await page.locator('[data-panel=local-ai] [data-note=ai-off]').waitFor();
+      await page.locator('[data-empty=ais]').waitFor();
 
       await page.goto(url + '/settings/device');
       const device = page.locator('[data-panel=device]');
       await device.locator('[data-field=mode][data-mode=local]').waitFor();
       assert((await device.locator('[data-field=server]').innerText()) === '', 'no server to name');
       const explained = await page.locator('[data-panel=local-mode]').innerText();
-      for (const said of [T.nothing, T.backup, T.ai]) assert(explained.includes(said), `"This device" says: ${said}`);
+      for (const said of [T.nothing, T.backup, T.ai, T.elsewhere]) assert(explained.includes(said), `"This device" says: ${said}`);
       assert((await page.locator('[data-action=disconnect], [data-panel=sync]').count()) === 0, 'nothing to disconnect from, nothing to sync');
       await page.locator('[data-action=connect-server]').waitFor();
       await shot(page, 'device-local');
@@ -190,7 +269,7 @@ const T = {
       await page.keyboard.press('Escape');
 
       // What only a server does is refused by the app itself, not relayed.
-      for (const p of ['/users', '/invitations', '/me/authorizations', '/me/notifications', `/brains/${SLUG}/grants`]) {
+      for (const p of ['/users', '/invitations', '/me/notifications', `/brains/${SLUG}/grants`]) {
         assert(await refused(p), `${p} is refused in Local mode`);
       }
       const res = await ctx.request.post(url + '/api/v1/desktop/disconnect', { data: { remove_local_data: true }, headers: { origin: url } });
@@ -203,13 +282,184 @@ const T = {
       await mp.addInitScript((l) => localStorage.setItem('memex.lang', l), LANG);
       await mp.goto(url + '/settings/more');
       await mp.locator('[data-list=tools] a[href="/admin/brains"]').waitFor();
-      assert((await mp.locator('a[href="/settings/connected"], a[href="/settings/notifications"], a[href="/admin/members"], [data-action=sign-out]').count()) === 0, 'the same on a phone');
+      await mp.locator('a[href="/settings/connected"]').waitFor();
+      assert((await mp.locator('a[href="/settings/notifications"], a[href="/admin/members"], [data-action=sign-out]').count()) === 0, 'the same on a phone');
       await mp.locator('[data-list=settings] a[href="/settings/device"]').tap();
       await mp.locator('[data-panel=local-mode]').waitFor();
       assert(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'fits the screen');
       await shot(mp, 'mobile-device-local');
       await phone.close();
       unwatch(mp);
+      assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
+    });
+
+    await test('local: AI access is off until turned on, then says it only answers this device', async () => {
+      const before = await D.get('/desktop/ai');
+      assert(before.available && !before.enabled && !before.listening && before.url === null, 'off: ' + JSON.stringify(before));
+      await page.goto(url + '/settings/device');
+      const panel = page.locator('[data-panel=ai-access]');
+      await panel.locator('[data-note=ai-off]').waitFor();
+      assert(!(await panel.locator('[data-action=ai-toggle]').isChecked()), 'the switch is off');
+      assert((await page.locator('[data-field=ai-url], [data-panel=ai-tunnel]').count()) === 0, 'no address, no tunnel to open');
+      await panel.locator('[data-action=ai-toggle]').check();
+      await panel.locator('[data-note=ai-device-only]', { hasText: T.deviceOnly }).waitFor();
+      const address = await panel.locator('[data-field=ai-url] input').inputValue();
+      assert(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(address), 'a loopback address: ' + address);
+      const ai = await D.get('/desktop/ai');
+      assert(ai.enabled && ai.listening && ai.url === address && ai.tunnel.status === 'off', 'on, no tunnel: ' + JSON.stringify(ai));
+      await page.locator('[data-panel=ai-tunnel][data-status=off]').waitFor();
+      await shot(page, 'device-local-ai');
+      if (real) {
+        const endpoint = address.replace(/\/mcp$/, '');
+        assert(endpoint !== url, 'the endpoint is not the address of the app');
+        // Nothing of the app is served there, even with the secret of the app.
+        for (const p of ['/api/v1/desktop/state', '/api/v1/brains', '/api/v1/desktop/ai', '/settings/device']) {
+          const res = await fetch(endpoint + p, { headers: { cookie: `memex_desktop=${secret}` } });
+          assert(res.status === 404, `${p} at the endpoint: ${res.status}`);
+        }
+        // A page of another site, or the endpoint under another name.
+        const foreign = await fetch(endpoint + '/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{}' });
+        assert(foreign.status === 403, 'a foreign origin is refused: ' + foreign.status);
+        assert((await named(endpoint, 'evil.example', '/.well-known/oauth-authorization-server')).status === 403, 'a foreign host name is refused');
+      }
+      await page.goto(url + '/settings/connected');
+      await page.locator('[data-panel=local-ai][data-enabled=true] [data-note=ai-device-only]').waitFor();
+      const shown = await page.locator('.copy-field input').first().inputValue();
+      assert(shown === address, 'the same address where the AIs are listed: ' + shown);
+    });
+
+    await test('local: an AI client asks in a browser, the answer is given in the app', async () => {
+      const callback = await listen((req, res) => res.end('ok'));
+      const redirect = `http://127.0.0.1:${callback.port}/callback`;
+      const endpoint = (await D.get('/desktop/ai')).url.replace(/\/mcp$/, '');
+      const client = real ? assistant(endpoint, redirect) : null;
+      // The browser of the user, sent there by the client: another profile
+      // than the app's, without anything of it.
+      const outside = await newContext(browser);
+      const tab = await outside.newPage();
+      const ask = async (name) => {
+        if (!real) {
+          const res = await fetch(url + '/__double/ai-request', { method: 'POST', body: JSON.stringify({ client_name: name }) });
+          assert(res.ok, 'the double takes the request');
+          return { code: (await res.json()).code };
+        }
+        const registered = await client.register(name);
+        const verifier = crypto.randomBytes(32).toString('base64url');
+        await tab.goto(client.authorization(registered, verifier));
+        await tab.waitForURL('**/oauth/authorize/wait?request=*');
+        assert((await tab.locator('body').innerText()).includes(name), 'the browser page names the client');
+        assert((await tab.locator('button, input, form, script').count()) === 0, 'and offers nothing to press');
+        assert((await outside.cookies()).length === 0, 'the browser gets no session');
+        return { registered, verifier, code: await tab.locator('[data-code]').getAttribute('data-code') };
+      };
+
+      await page.goto(`${url}/b/${SLUG}`);
+      const asked = await ask('Assistant de test');
+      // Wherever the user is in the app, the request shows up.
+      const banner = page.locator('[data-ai-request]');
+      await banner.waitFor({ timeout: 15000 });
+      assert((await banner.innerText()).includes('Assistant de test') && (await banner.innerText()).includes(asked.code), 'the app names the client and shows the code of the page: ' + (await banner.innerText()));
+      await shot(page, 'local-ai-request');
+      await banner.locator('[data-action=review-request]').click();
+      await page.waitForURL('**/ai/request/*');
+      const form = page.locator('[data-consent=form]');
+      await form.waitFor();
+      assert((await form.locator('h1').innerText()).startsWith('Assistant de test'), 'the consent screen of a server, in the app');
+      const origin = form.locator('[data-field=request-origin]');
+      assert((await origin.getAttribute('data-code')) === asked.code && (await origin.getAttribute('data-remote')) === 'false', 'asked from this device, same code');
+      assert((await form.locator('[data-redirect-host]').getAttribute('data-redirect-host')) === '127.0.0.1', 'where the client is sent back');
+      const rowOf = (p) => form.locator(`.consent-row[data-path="${p}"]`);
+      assert(!(await rowOf('').locator('input[type=checkbox]').isChecked()), 'the whole brain is not pre-ticked');
+      assert(await rowOf('Projets').locator('input[type=checkbox]').isChecked(), 'its folder is');
+      await form.locator('[data-option=create-brains]').waitFor();
+      assert((await page.locator('[data-ai-request]').count()) === 0, 'no banner over the request being reviewed');
+      await shot(page, 'local-ai-consent');
+      await form.locator('[data-action=approve]').click();
+      await page.locator('[data-consent=done][data-decision=approved]').waitFor();
+      assert((await D.get('/desktop/ai')).requests.length === 0, 'nothing waits any more');
+
+      if (real) {
+        // The browser page goes on by itself, back to the client.
+        await tab.waitForURL(`${redirect}?*`, { timeout: 30000 });
+        const back = new URL(tab.url());
+        assert(back.searchParams.get('state') === 'st4te' && back.searchParams.get('code'), 'the client gets its code: ' + back.search);
+        const tokens = await client.tokens(asked.registered, back.searchParams.get('code'), asked.verifier);
+        assert(tokens.status === 200 && tokens.access_token, 'tokens: ' + JSON.stringify(tokens));
+        const token = tokens.access_token;
+        const brains = await client.tool(token, 'list_brains', {});
+        assert(!brains.failed && brains.text.includes(BRAIN), 'list_brains: ' + brains.text);
+        const found = await client.tool(token, 'search', { brain: SLUG, query: 'Plan' });
+        assert(!found.failed && found.text.includes('Projets/Plan.md'), 'search: ' + found.text);
+        const outsideFolder = await client.tool(token, 'read_note', { brain: SLUG, path: 'Idées.md' });
+        assert(outsideFolder.failed, 'a note outside the granted folder stays out of reach: ' + outsideFolder.text);
+        const written = await client.tool(token, 'write_note', { brain: SLUG, path: 'Projets/Depuis une IA.md', content: 'écrit par un assistant\n' });
+        assert(!written.failed, 'write_note: ' + written.text);
+        await eventually(async () => (await D.read(SLUG, 'Projets/Depuis une IA.md')).includes('écrit par un assistant'), 'the note is in the brain');
+        const folder = (await D.get('/desktop/state')).local_folder;
+        await eventually(async () => fs.existsSync(path.join(folder, SLUG, 'Projets', 'Depuis une IA.md')), 'and in the notes folder');
+        fs.writeFileSync(KEPT, JSON.stringify({ endpoint, token }));
+        await page.goto(url + '/settings/connected');
+        const line = page.locator('.grant-row[data-client="Assistant de test"]');
+        await line.getByText('Projets').waitFor();
+        await shot(page, 'local-ai-connected');
+      } else {
+        const decision = (await (await fetch(url + '/__double/log')).json()).filter((l) => l.call === 'ai-decision').pop();
+        assert(decision && decision.body.approve === true && decision.body.restrictions.length === 1 && decision.body.restrictions[0].path === 'Projets', 'the app sent the choice: ' + JSON.stringify(decision));
+      }
+
+      // A second client is refused.
+      await page.goto(`${url}/b/${SLUG}`);
+      const other = await ask('Autre assistant');
+      await page.locator('[data-ai-request] [data-action=review-request]').click();
+      await page.locator('[data-consent=form] [data-action=deny]').click();
+      await page.locator('[data-consent=done][data-decision=refused]').waitFor();
+      if (real) {
+        await tab.waitForURL(`${redirect}?*error=access_denied*`, { timeout: 30000 });
+        const refusedTokens = await client.tokens(other.registered, 'no-code', other.verifier);
+        assert(refusedTokens.status === 400, 'no token for the refused client: ' + refusedTokens.status);
+        await page.goto(url + '/settings/connected');
+        await page.locator('.grant-row[data-client="Assistant de test"]').waitFor();
+        assert((await page.locator('.grant-row[data-client="Autre assistant"]').count()) === 0, 'the refused client is not connected');
+      }
+      await outside.close();
+      callback.server.close();
+    });
+
+    await test('local: a tunnel is opened on request, says what it exposes, and closes', async () => {
+      await page.goto(url + '/settings/device');
+      const tunnel = page.locator('[data-panel=ai-tunnel]');
+      await tunnel.locator('[data-note=tunnel-warning]', { hasText: T.warned }).waitFor();
+      assert((await D.get('/desktop/ai')).tunnel.status === 'off', 'closed until asked for');
+      // A permanent tunnel needs its public name and its token.
+      await tunnel.locator('input[name=tunnel-kind][value=named]').check();
+      await tunnel.locator('input[name=tunnel-hostname]').fill('');
+      await tunnel.locator('[data-action=tunnel-open]').click();
+      await page.locator('[data-panel=ai-access] .form-error').waitFor();
+      assert((await D.get('/desktop/ai')).tunnel.status === 'off', 'still closed');
+      await tunnel.locator('input[name=tunnel-kind][value=quick]').check();
+      await tunnel.locator('[data-action=tunnel-open]').click();
+      await tunnel.locator('[data-note=tunnel-on]', { hasText: T.fromInternet }).waitFor();
+      const address = await tunnel.locator('[data-field=tunnel-url] input').inputValue({ timeout: 15000 });
+      assert(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/mcp$/.test(address), 'a public address: ' + address);
+      await tunnel.locator('[data-note=tunnel-temporary]', { hasText: T.temporary }).waitFor();
+      assert((await page.locator('[data-note=ai-device-only]').count()) === 0, 'no longer said to be reachable from this device only');
+      await page.locator('[data-field=ai-url] input').waitFor();
+      await shot(page, 'device-local-tunnel');
+      const endpoint = (await D.get('/desktop/ai')).url.replace(/\/mcp$/, '');
+      const host = new URL(address).host;
+      if (real) {
+        const metadata = await named(endpoint, host, '/.well-known/oauth-authorization-server');
+        assert(metadata.status === 200 && JSON.parse(metadata.body).issuer === `https://${host}`, 'through the tunnel the instance goes by its public name: ' + metadata.body);
+        assert((await named(endpoint, host, '/api/v1/desktop/state')).status === 404, 'the app itself is not exposed');
+        assert((await named(endpoint, 'another.trycloudflare.com', '/')).status === 403, 'another public name is not ours');
+      }
+      await page.goto(url + '/settings/connected');
+      await page.locator('[data-panel=local-ai] [data-note=tunnel-on]').waitFor();
+      await page.goto(url + '/settings/device');
+      await page.locator('[data-panel=ai-tunnel] [data-action=tunnel-close]').click();
+      await page.locator('[data-panel=ai-tunnel][data-status=off]').waitFor();
+      await page.locator('[data-panel=ai-access] [data-note=ai-device-only]').waitFor();
+      if (real) assert((await named(endpoint, host, '/.well-known/oauth-authorization-server')).status === 403, 'closed: the public name is refused again');
       assert(consoleErrors.length === 0, 'console errors:\n' + consoleErrors.join('\n'));
     });
   }
@@ -227,6 +477,24 @@ const T = {
         // Written while the app was closed.
         fs.writeFileSync(path.join(state.local_folder, SLUG, 'Pendant la pause.md'), 'écrit application fermée\n');
         await row(page, 'Pendant la pause.md').waitFor({ timeout: 15000 });
+      });
+
+      await test('restart: AI access is back at the same address, the tunnel is not', async () => {
+        const kept = JSON.parse(fs.readFileSync(KEPT, 'utf8'));
+        const ai = await D.get('/desktop/ai');
+        assert(ai.enabled && ai.listening && ai.url === kept.endpoint + '/mcp', 'the same address: ' + JSON.stringify([ai.url, kept.endpoint]));
+        assert(ai.tunnel.status === 'off' && ai.tunnel.url === null, 'a tunnel never starts by itself: ' + JSON.stringify(ai.tunnel));
+        const client = assistant(kept.endpoint, '');
+        assert(!(await client.tool(kept.token, 'list_brains', {})).failed, 'the assistant approved before still works');
+        // Revoked where the AIs are listed.
+        await page.goto(url + '/settings/connected');
+        const line = page.locator('.grant-row[data-client="Assistant de test"]');
+        await line.waitFor();
+        page.__accept = true;
+        await line.locator('.btn.danger').click();
+        await page.locator('[data-empty=ais]').waitFor();
+        page.__accept = false;
+        assert((await client.rpc(kept.token, 'tools/list', {})).status === 401, 'a revoked assistant is refused');
       });
     } else {
       skip('restart: Local mode, the brain and every note are still there', 'the test double has no restart; run-desktop.sh covers it');
@@ -266,6 +534,14 @@ const T = {
       await page.locator('[data-field=account-line]', { hasText: EMAIL }).waitFor();
       assert((await page.locator('.menu a[href="/settings/connected"]').count()) === 1, 'an ordinary connected app again');
       await page.keyboard.press('Escape');
+      // AI access belonged to Local mode: the server is where AIs connect now.
+      const ai = await D.get('/desktop/ai');
+      assert(!ai.available && !ai.enabled && !ai.listening, 'no endpoint on a linked device: ' + JSON.stringify(ai));
+      if (real) {
+        const kept = JSON.parse(fs.readFileSync(KEPT, 'utf8'));
+        const answered = await fetch(kept.endpoint + '/mcp', { method: 'POST' }).then(() => true).catch(() => false);
+        assert(!answered, 'nothing listens at the endpoint any more');
+      }
     });
 
     if (real) {

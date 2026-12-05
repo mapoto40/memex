@@ -45,6 +45,13 @@ pub fn start_timers() {
                     state.presence.update(|p| p.retain(|_, v| v.at >= cutoff));
                 }
             }
+            // Local mode: a request of an AI client must not be missed, and
+            // goes away when its time is up.
+            if state.ai.with_untracked(|ai| ai.as_ref().map(|ai| ai.enabled).unwrap_or(false)) {
+                spawn_local(async move {
+                    state.load_ai().await;
+                });
+            }
             // Polling fallback: every ~15 s while the socket is down.
             let signed_in = matches!(state.session.get_untracked(), Session::SignedIn(_));
             if ticks.is_multiple_of(3) && signed_in && !state.online.get_untracked() {
@@ -204,6 +211,11 @@ fn handle(state: AppState, event: ServerEvent) {
             // A finished sync may have brought brains or files we have not been told about.
             if finished {
                 resync(state);
+            }
+        }
+        ServerEvent::Ai { ai } => {
+            if state.is_local_untracked() {
+                state.ai.set(Some(ai));
             }
         }
         ServerEvent::Unknown => {}

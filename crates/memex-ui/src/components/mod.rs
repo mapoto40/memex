@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod dialogs;
 pub mod diffview;
 pub mod editor;

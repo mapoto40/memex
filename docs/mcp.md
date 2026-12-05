@@ -17,6 +17,9 @@ https://<host>/mcp
   You never copy a token by hand.
 - Use the URL without a trailing slash.
 
+The desktop app in Local mode has an endpoint of its own, described
+[below](#the-desktop-app-in-local-mode).
+
 ## Connecting a client
 
 In every case the flow is the same: you give the client the URL, it opens a browser window
@@ -63,6 +66,27 @@ Cursor shows a **Needs login** button next to the server; it opens the consent s
 
 Any client that supports streamable HTTP with OAuth works the same way. Clients limited to
 stdio servers can go through a bridge such as `mcp-remote`.
+
+### The desktop app in Local mode
+
+A device without a server serves MCP itself, on a computer, once *AI
+assistants* is turned on in *Settings → This device*
+([apps.md](apps.md)). The address is shown there:
+
+```
+http://127.0.0.1:<port>/mcp
+```
+
+It answers programs running on the same computer only. Give it to the
+client as above (`claude mcp add --transport http memex
+http://127.0.0.1:47821/mcp`, or the `url` of Cursor's configuration).
+The flow is the standard one, with one difference: the browser page says
+to approve in the Memex app, and the consent screen is in the app
+window. The page returns to the client once you have answered.
+
+For an assistant that does not run on the computer (claude.ai, another
+machine), open a tunnel in the same panel and give the public address it
+shows instead. A temporary address changes every time the tunnel starts.
 
 ## Tools
 

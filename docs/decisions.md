@@ -233,12 +233,30 @@ Add an entry when a change settles a question a future reader would ask.
 - **A brain deleted in Local mode goes to the quarantine folder**, not to
   a trash inside the app data: the user's files stay where the user can
   see them.
-- **No AI access in Local mode yet.** The local instance listens on an
-  ephemeral loopback port behind a per-launch secret and has no password
-  to approve an OAuth client with. A loopback MCP endpoint, and a tunnel
-  on top of it, need a stable listener and an approval step made in the
-  app; rather than ship a switch that half works, the app states that AI
-  assistants need a server.
+- **AI access in Local mode is a listener of its own.** The private API
+  sits on an ephemeral port behind a per-launch secret; AI clients need a
+  stable address and must never get near that API. A second loopback
+  listener, on a kept port, serves the OAuth and MCP endpoints and
+  nothing else.
+- **Approval in the app window, not in the browser.** Local mode has no
+  password, so a browser cannot prove it is the user: any page of any
+  site can reach a loopback address. The standard flow is kept (dynamic
+  registration, PKCE, consent), but the browser only waits; the decision
+  travels through the private API, which only the app window holds. A
+  short code shown on both sides ties the request seen in the app to the
+  page seen in the browser.
+- **The issuer follows the name the client used.** The same listener is
+  `http://127.0.0.1:<port>` for the device and `https://<host>` through
+  the tunnel, at the same time, so opening a tunnel does not break the
+  assistants already connected locally. Names other than these are
+  refused, which is also what stops DNS rebinding.
+- **The desktop app does not download cloudflared.** The server's
+  `memex tunnel` fetches the latest release without a published checksum
+  to compare with; that is acceptable for an administrator at a
+  terminal, not for a switch in an app. The app uses an installed
+  `cloudflared` and says so when there is none.
+- **A tunnel is never remembered as open.** Exposure to the internet is
+  a decision for the session: it ends with the app and is asked again.
 
 ## Web UI
 

@@ -111,6 +111,69 @@ Memex is its own OAuth 2.1 authorization server.
 - Connections are listed under *Settings → Connected AIs* and can be revoked
   there; revocation is immediate.
 
+## AI access on a device in Local mode
+
+The desktop app in Local mode can serve MCP itself
+([desktop.md](desktop.md)). There is no password to protect the consent,
+so the design rests on where a decision can come from.
+
+What is exposed, and to whom:
+
+- **Off by default.** Nothing listens until the user turns AI access on.
+  The tunnel is a second, separate decision, never remembered.
+- **Loopback only.** The listener binds `127.0.0.1` and `::1`. Another
+  machine on the network cannot connect to it.
+- **Only the protocol.** It serves OAuth discovery, registration, token,
+  revocation, `/mcp` and two pages without script. The app's private API,
+  its interface and its secret cookie live on another port and are not
+  reachable through it, tunnel included.
+
+What stops a web page in the user's browser:
+
+- **No ambient authority.** The browser gets no cookie and no session
+  from the listener, and no request to the listener can approve
+  anything. Approval is a call to the private API, which needs the
+  per-launch secret that only the app window holds.
+- **`Host` is checked** on every request against the listener's own
+  names. A page that points its own domain at `127.0.0.1` (DNS rebinding)
+  sends that domain as `Host` and gets 403.
+- **`Origin` and `Sec-Fetch-Site` are checked** on requests to the
+  loopback name. A page of another site cannot register a client,
+  exchange a code or call `/mcp`. It can only navigate the browser to the
+  authorization page, which is what every client does, and which grants
+  nothing.
+- **Tokens are bound** to the address they were issued for (RFC 8707),
+  with PKCE, as on a server.
+
+What stops someone on the internet while a tunnel is open:
+
+- They reach the same protocol endpoints and nothing else. They can
+  register a client and ask for access; the request then waits in the
+  app, marked as coming from the internet, and expires after five
+  minutes. Without the user's approval in the app window no token exists.
+- Requests through the tunnel are limited to eight waiting at a time and
+  counted apart from those of the device, so a flood cannot hide or block
+  a local request. Registration is rate limited as on a server, in a
+  single bucket for the whole device.
+- The tunnel's hostname is accepted only while the tunnel is open.
+
+What remains the user's judgement:
+
+- **Approving is granting.** A request shows the name the client gave
+  itself and the host it will be redirected to; both are chosen by the
+  client. A page can send the browser to the authorization page with a
+  client of its own, hoping the user approves it. The code shown in the
+  browser and in the app, the origin (this device or the internet) and
+  the redirect host are there to recognise a request one did not start;
+  an unexpected request should be refused.
+- **Other programs of the same user** can read the notes folder directly;
+  the listener protects against browsers and the network, not against
+  software already running with the user's rights. On a computer shared
+  by several accounts, another account can reach the loopback port and
+  ask for access, and waits for the same approval.
+- While a tunnel is open, the address is public and Cloudflare carries
+  the traffic and terminates TLS, as for `memex tunnel` on a server.
+
 ## Web application
 
 - CSRF: cookies are `SameSite=Lax`, and a state-changing request carrying an

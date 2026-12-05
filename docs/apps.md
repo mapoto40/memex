@@ -61,32 +61,56 @@ nothing leaves the device.
 | History | Recorded as on a server, in the app data folder of the device. It is not part of the notes folder and is not carried over when you connect to a server. |
 | Search, links, graph, export | Work as usual, offline. |
 | Sharing, members, invitations, other devices | Not available: there is nobody to reach. The interface does not offer them. |
-| AI assistants | Not available (see below). |
+| AI assistants | On a computer: those running on the device, once AI access is turned on; from elsewhere only through a tunnel you open (see below). |
 | Notifications, password, account deletion | Not available: there is no account. |
 | Backup | Yours to do: copy the notes folder. Nobody else has a copy. |
 | Disconnecting | Does not exist: there is nothing to disconnect from. Leaving Local mode means connecting to a server. |
 
-**AI assistants in Local mode.** An AI assistant cannot connect to a
-device in Local mode, not even one running on the same machine, and the
-app says so wherever AI connections are normally shown. The local
-instance listens on the loopback interface only, on a port that changes
-at every start, and answers 404 on the MCP and OAuth endpoints. Opening
-it needs three things the app does not have yet:
+**AI assistants in Local mode.** On a computer, AI assistants can use
+the brains of the device through MCP ([mcp.md](mcp.md)). It is off until
+you turn on *Settings → This device → AI assistants*; the choice is
+remembered.
 
-1. a stable loopback address for the MCP endpoint, declared as the
-   instance's public address so that OAuth discovery works;
-2. a way to approve an AI client from the app: the consent page of a
-   server relies on a browser session with a password, and Local mode has
-   neither;
-3. to reach it from another machine or from a hosted assistant, a tunnel
-   (`cloudflared`, as `memex tunnel` does for a server,
-   [install.md](install.md)): installed with explicit consent, off by
-   default, stopped with the app, with a warning that the device is
-   reachable from the internet while it runs and that a quick tunnel
-   changes address at every start. Not on mobile.
+- **On this device.** The app then shows an address,
+  `http://127.0.0.1:<port>/mcp`, to give to an assistant running on the
+  same computer (Claude Code, Cursor, Claude Desktop…). It answers this
+  device only, and the app says so. The port is kept from one start to
+  the next (47821 unless it is taken; the app then keeps the one it
+  found).
+- **Approval happens in the app.** There is no password in Local mode.
+  The assistant opens a page in your browser that only says "approve in
+  the Memex app" and shows a short code. The app shows the request, with
+  the same code, on whatever screen you are on. *Review* opens the same
+  consent screen as on a server: the name of the client, the folders it
+  may use, reading or writing, whether it may create brains. Nothing is
+  granted before you approve there, and a request left unanswered expires
+  after five minutes. The browser page then returns to the assistant by
+  itself.
+- **Connected AIs** lists the assistants of the device and revokes them,
+  as on a server.
+- **From the internet, through a tunnel.** Closed unless you open it, in
+  the same panel. *Temporary* gives a random `trycloudflare.com` address
+  without a Cloudflare account; it changes every time the tunnel starts,
+  and the assistant must then be given the new one. *Permanent* uses a
+  Cloudflare tunnel of yours: you give its token and its public hostname,
+  and point that hostname at `http://127.0.0.1:<port>` in Cloudflare.
+  While the tunnel is open the app states that the device is reachable
+  from the internet and shows the address to give. Only the endpoint for
+  AI assistants is exposed, never the app; approval still happens in the
+  app window only. The tunnel stops when you close it, when AI access is
+  turned off and when the app quits. It never starts by itself, not even
+  at the next start of the app.
+- **cloudflared is not downloaded by the app.** The tunnel needs
+  `cloudflared` installed on the computer (on the `PATH`, or in the usual
+  places of Homebrew and of the Cloudflare installer); without it the
+  panel says so and links to Cloudflare's download page.
+- **Not on a phone or a tablet.** No assistant runs next to the app there
+  and the system suspends it in the background: the app says that AI
+  assistants need a computer, or a server.
 
-Until then, use an AI assistant with these notes by connecting the device
-to a server.
+Connecting the device to a server ends AI access on the device: the
+endpoint closes, the assistants approved in Local mode are revoked and
+the saved tunnel token is erased. Assistants then connect to the server.
 
 **Connecting to a server later.** *Settings → This device → Connect to a
 server…* asks the same question as the first run, without the Local
@@ -273,8 +297,10 @@ runs (`xdg-mime`); on the other systems by the installer.
   account moves the previous replicas to the quarantine folder
   ([desktop.md](desktop.md)). Brains made in Local mode are the
   exception: they are uploaded to the account (see *Local mode*).
-- **No AI assistant in Local mode**, and no tunnel to the device (see
-  *Local mode*).
+- **AI assistants in Local mode: computers only**, and the tunnel needs
+  `cloudflared` already installed. A web page of another site (an
+  assistant running in a browser tab) cannot use the loopback address; it
+  goes through the tunnel (see *Local mode*).
 - **The tray needs a host** on Linux (see *Installing*). Without one the
   app still runs in the background after its window is closed; launch it
   again to get the window back.

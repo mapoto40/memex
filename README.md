@@ -179,6 +179,7 @@ Tests:
 ```bash
 cargo test --workspace                    # unit and end-to-end API tests
 tests/mcp-interop/run.sh                  # MCP + OAuth against the official MCP SDK
+tests/mcp-interop/run-local.sh            # the same against the desktop app in Local mode
 crates/memex-ui/e2e/run.sh                # browser tests (Playwright)
 crates/memex-ui/e2e/run-desktop.sh        # the app's screens against a real local instance
 ```

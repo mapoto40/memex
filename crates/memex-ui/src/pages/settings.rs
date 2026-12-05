@@ -56,7 +56,8 @@ fn SettingsPage(tab: String, local: bool) -> impl IntoView {
         return view! { <More /> }.into_any();
     }
     let current = tab.clone();
-    // Local mode has no server to notify from or for an AI to connect to.
+    // Local mode has no server to notify from; AI assistants connect to
+    // the device itself.
     let body = match tab.as_str() {
         "notifications" if local => view! { <NeedsServer what="ui-settings-notifications" /> }.into_any(),
         "connected" if local => view! { <LocalAi /> }.into_any(),
@@ -107,16 +108,39 @@ pub fn NeedsServer(
     }
 }
 
-/// Local mode: what "Connected AIs" can honestly say.
+/// Local mode: AI assistants connect to this device. Says whether they
+/// can right now, shows who is asking, then the usual list.
 #[component]
 fn LocalAi() -> impl IntoView {
+    let state = app();
+    spawn_local(async move { state.load_ai().await });
+    let ai = move || state.ai.get().unwrap_or_default();
     view! {
-        <div class="panel" data-panel="local-ai">
-            <h2>{tr("ui-connected-ais")}</h2>
-            <p>{tr("ui-local-ai")}</p>
-            <p class="muted">{tr("ui-local-ai-why")}</p>
-            <div class="row"><a class="btn" href="/settings/device">{tr("ui-settings-device")}</a></div>
+        <div class="panel" data-panel="local-ai" data-enabled=move || ai().enabled.to_string()>
+            <h2>{tr("ui-ai-title")}</h2>
+            <Show when=move || !ai().available>
+                <p data-note="ai-unavailable">{tr("ui-ai-mobile")}</p>
+            </Show>
+            <Show when=move || ai().available>
+                <p>{tr("ui-local-ai")}</p>
+                <Show when=move || !ai().enabled>
+                    <p class="muted" data-note="ai-off">{tr("ui-ai-off")} " " {tr("ui-ai-off-hint")}</p>
+                </Show>
+                <Show when=move || ai().listening>
+                    <Show
+                        when=move || ai().tunnel.is_off()
+                        fallback=|| view! { <p class="notice warn" data-note="tunnel-on">{tr("ui-ai-tunnel-on")}</p> }
+                    >
+                        <p class="notice" data-note="ai-device-only">{tr("ui-ai-device-only")}</p>
+                    </Show>
+                </Show>
+                <crate::components::ai::AiWaiting />
+                <div class="row"><a class="btn" href="/settings/device" data-action="ai-settings">{tr("ui-settings-device")}</a></div>
+            </Show>
         </div>
+        <Show when=move || ai().available>
+            <Connected />
+        </Show>
     }
 }
 
@@ -171,7 +195,7 @@ fn More() -> impl IntoView {
             <div class="list" data-list="tools">
                 {row("/search".into(), "search", "ui-search")}
                 {move || row(format!("{}?view=activity", url_for(&state.slug.get(), "")), "history", "ui-activity")}
-                <Show when=move || !state.is_local()>{row("/settings/connected".into(), "sparkle", "ui-connected-ais")}</Show>
+                {row("/settings/connected".into(), "sparkle", "ui-connected-ais")}
                 <Show when=move || !guest() && !state.is_admin() && !state.is_local()>{row("/admin/members".into(), "users", "ui-members-sharing")}</Show>
                 <Show when=move || state.is_local()>{row("/admin/brains".into(), "brain", "ui-local-manage-brains")}</Show>
             </div>
@@ -392,6 +416,7 @@ fn Device() -> impl IntoView {
                 <p>{tr("ui-local-ai")}</p>
                 <p><strong>{tr("ui-local-backup")}</strong></p>
             </div>
+            <crate::components::ai::AiAccess />
             <div class="panel" data-panel="connect-server">
                 <h2>{tr("ui-local-connect-title")}</h2>
                 <p class="muted">{tr("ui-connect-adopt-explain")}</p>
@@ -899,7 +924,17 @@ fn Connected() -> impl IntoView {
             .with(|b| b.iter().find(|x| x.id == id).map(|x| x.name.clone()))
             .unwrap_or_else(|| id.to_string())
     };
-    let mcp_url = move || format!("{}/mcp", state.server_address().trim_end_matches('/'));
+    // Local mode: the device itself is what AI clients connect to, at its
+    // loopback address and, while a tunnel is open, at the tunnel's.
+    let local_urls = move || {
+        state.ai.with(|ai| {
+            ai.as_ref().map(|ai| ai.url.iter().chain(ai.tunnel.url.iter()).cloned().collect::<Vec<_>>())
+        })
+    };
+    let mcp_urls = move || match local_urls() {
+        Some(urls) if state.is_local() => urls,
+        _ => vec![format!("{}/mcp", state.server_address().trim_end_matches('/'))],
+    };
 
     view! {
         <div class="panel">
@@ -907,7 +942,10 @@ fn Connected() -> impl IntoView {
             <p class="muted">{tr("ui-ais-explain")}</p>
             {move || match list.get() {
                 None => view! { <Skeleton lines=3 /> }.into_any(),
-                Some(l) if l.is_empty() => view! { <p class="info-empty" data-empty="ais">{tr("ui-ais-none")}</p> }.into_any(),
+                Some(l) if l.is_empty() => view! {
+                    <p class="info-empty" data-empty="ais">{move || if state.is_local() { t("ui-ais-none-local") } else { t("ui-ais-none") }}</p>
+                }
+                    .into_any(),
                 Some(l) => view! {
                     <div>
                         {l.into_iter().map(|a| {
@@ -960,8 +998,8 @@ fn Connected() -> impl IntoView {
         </div>
         <div class="panel">
             <h2>{tr("ui-ais-how")}</h2>
-            <p class="muted">{tr("ui-ais-how-text")}</p>
-            {move || view! { <CopyField value=mcp_url() /> }}
+            <p class="muted">{move || if state.is_local() { t("ui-ai-how") } else { t("ui-ais-how-text") }}</p>
+            {move || mcp_urls().into_iter().map(|url| view! { <CopyField value=url /> }).collect_view()}
         </div>
     }
 }

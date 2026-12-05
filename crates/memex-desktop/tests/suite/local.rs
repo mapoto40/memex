@@ -125,7 +125,6 @@ async fn local_mode_refuses_what_needs_a_server() {
         (Method::GET, "/users"),
         (Method::POST, "/invitations"),
         (Method::GET, "/admin/settings"),
-        (Method::GET, "/me/authorizations"),
         (Method::PUT, "/me/notifications"),
         (Method::POST, "/me/password"),
         (Method::DELETE, "/me"),
@@ -137,7 +136,10 @@ async fn local_mode_refuses_what_needs_a_server() {
         assert_eq!(status, StatusCode::CONFLICT, "{method} {path}: {body}");
         assert_eq!(body["error"]["code"], "error-local-mode", "{method} {path}");
     }
-    // AI clients have nothing to connect to.
+    // The AI clients of this device are listed here: there are none, and
+    // nothing serves them until AI access is turned on (see `ai.rs`).
+    let (status, listed) = device.get("/me/authorizations").await;
+    assert_eq!((status, &listed["authorizations"]), (StatusCode::OK, &json!([])));
     for path in ["/mcp", "/.well-known/oauth-protected-resource", "/oauth/register"] {
         let res = device.http.post(format!("{}{path}", device.origin())).send().await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");

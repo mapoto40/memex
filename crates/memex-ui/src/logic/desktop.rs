@@ -76,6 +76,86 @@ pub struct DesktopState {
     pub sync: SyncState,
 }
 
+/// A request of an AI client waiting for the user's decision in the app.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct AiRequest {
+    #[serde(default)]
+    pub id: String,
+    /// Also shown on the page in the browser, to tell requests apart.
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub redirect_host: String,
+    /// Came through the tunnel rather than from this device.
+    #[serde(default)]
+    pub remote: bool,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+/// The tunnel that makes the device reachable from the internet.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct AiTunnel {
+    /// Tunnels exist on this kind of device (not on phones).
+    #[serde(default)]
+    pub available: bool,
+    /// `cloudflared` is installed on the device.
+    #[serde(default)]
+    pub cloudflared: bool,
+    /// `off`, `quick` or `named`.
+    #[serde(default)]
+    pub mode: String,
+    /// `off`, `starting` or `on`.
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub has_token: bool,
+    #[serde(default)]
+    pub retrying: bool,
+}
+
+impl AiTunnel {
+    pub fn is_off(&self) -> bool {
+        self.status.is_empty() || self.status == "off"
+    }
+}
+
+/// Local mode: access for AI assistants (`GET /desktop/ai`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct AiState {
+    /// AI access exists here: Local mode, on a computer.
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub listening: bool,
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// The address for an assistant running on this device.
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub tunnel: AiTunnel,
+    #[serde(default)]
+    pub requests: Vec<AiRequest>,
+}
+
+impl AiState {
+    /// The requests the user can still answer at `now`.
+    pub fn waiting(&self, now: i64) -> Vec<AiRequest> {
+        self.requests.iter().filter(|r| r.expires_at == 0 || r.expires_at > now).cloned().collect()
+    }
+}
+
 /// What the app works with: a server it mirrors an account of, or this
 /// device alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -664,6 +744,23 @@ mod tests {
         assert_eq!((s.brains.len(), s.pending()), (2, 7));
         assert_eq!(s.conflicts().len(), 1);
         assert_eq!(s.conflicts()[0].0, "b");
+        // AI access: a core that says nothing about it has none.
+        let ai: AiState = serde_json::from_str("{}").unwrap();
+        assert!(!ai.available && !ai.enabled && ai.tunnel.is_off() && ai.requests.is_empty());
+        let ai: AiState = serde_json::from_str(
+            r#"{"available":true,"enabled":true,"listening":true,"port":47821,"url":"http://127.0.0.1:47821/mcp","error":null,
+                "tunnel":{"available":true,"cloudflared":true,"mode":"quick","status":"on","url":"https://x.trycloudflare.com/mcp","hostname":null,"has_token":false,"retrying":false,"later":1},
+                "requests":[{"id":"r1","code":"ABC-123","client_name":"Claude","redirect_host":"127.0.0.1","remote":false,"created_at":10,"expires_at":310},
+                            {"id":"r2","code":"DEF-456","client_name":"Other","redirect_host":"x.example","remote":true,"created_at":0,"expires_at":300}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ai.url.as_deref(), Some("http://127.0.0.1:47821/mcp"));
+        assert!(!ai.tunnel.is_off() && ai.tunnel.url.is_some());
+        // Requests whose time is up are no longer offered.
+        assert_eq!(ai.waiting(100).len(), 2);
+        assert_eq!(ai.waiting(300).iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1"]);
+        assert!(ai.waiting(310).is_empty());
+
         // Disconnected: an idle state without brains really means none.
         s.apply(SyncState { status: "idle".into(), ..Default::default() });
         assert!(s.brains.is_empty());

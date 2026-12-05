@@ -33,7 +33,12 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn new(app_data_dir: &Path) -> FileStore {
-        FileStore { path: app_data_dir.join("credentials") }
+        FileStore::named(app_data_dir, "credentials")
+    }
+
+    /// Another secret of the app, in a file of its own.
+    pub(crate) fn named(app_data_dir: &Path, file: &str) -> FileStore {
+        FileStore { path: app_data_dir.join(file) }
     }
 }
 

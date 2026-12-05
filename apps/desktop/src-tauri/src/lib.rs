@@ -383,6 +383,8 @@ async fn start_core(app: &AppHandle) -> anyhow::Result<()> {
         secret_store: if cfg!(mobile) { SecretStoreKind::File } else { SecretStoreKind::Keychain },
         app_version: app.package_info().version.to_string(),
         hosted_url: memex_desktop::OFFICIAL_INSTANCE_URL.to_string(),
+        // A tunnel uses the cloudflared installed on the device.
+        cloudflared: None,
     })
     .await?;
     let addr = desktop.local_addr();

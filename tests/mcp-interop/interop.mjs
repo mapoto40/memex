@@ -6,25 +6,36 @@
 // screen calls.
 //
 // Usage: node interop.mjs <base url> <admin setup key>
+//        node interop.mjs --local <entry address of the desktop core>
+//
+// With --local the instance is the desktop app in Local mode: the client
+// connects to the device's endpoint for AI assistants, and the "user"
+// approves in the app (its private API) instead of in the browser.
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import assert from "node:assert/strict";
 
-const [base, key] = process.argv.slice(2);
-if (!base || !key) {
-  console.error("usage: node interop.mjs <base url> <admin setup key>");
+const [first, second] = process.argv.slice(2);
+if (!first || !second) {
+  console.error("usage: node interop.mjs <base url> <admin setup key>\n       node interop.mjs --local <entry address of the desktop core>");
   process.exit(2);
 }
+const local = first === "--local";
+const key = local ? "" : second;
+// Where the first-party session talks: the server, or the app's own address.
+const app = local ? new URL(second).origin : first;
+// Where the MCP client connects. In Local mode, known once AI access is on.
+let base = local ? "" : first;
 const REDIRECT = "http://127.0.0.1:53999/callback";
 
 // ----- a minimal first-party session (what the web UI does) ---------------
-let cookie = "";
+let cookie = local ? `memex_desktop=${new URL(second).searchParams.get("secret")}` : "";
 async function api(method, path, body, raw) {
-  const res = await fetch(`${base}/api/v1${path}`, {
+  const res = await fetch(`${app}/api/v1${path}`, {
     method,
-    headers: { cookie, ...(raw ? {} : { "content-type": "application/json" }) },
+    headers: { cookie, origin: app, ...(raw ? {} : { "content-type": "application/json" }) },
     body: raw ? body : body ? JSON.stringify(body) : undefined,
   });
   const set = res.headers.get("set-cookie");
@@ -34,7 +45,16 @@ async function api(method, path, body, raw) {
   return text ? JSON.parse(text) : null;
 }
 
-await api("POST", "/auth/bootstrap", { key, email: "admin@example.test", name: "Ada", password: "a-long-password" });
+if (local) {
+  await api("POST", "/desktop/connect", { mode: "local", name: "Ada" });
+  const off = await fetch(`${app}/mcp`, { method: "POST", headers: { cookie } });
+  assert.equal(off.status, 404, "the app's own address never serves MCP");
+  const ai = await api("POST", "/desktop/ai", { enabled: true });
+  assert.match(ai.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+  base = ai.url.replace(/\/mcp$/, "");
+} else {
+  await api("POST", "/auth/bootstrap", { key, email: "admin@example.test", name: "Ada", password: "a-long-password" });
+}
 const { brain } = await api("POST", "/brains", { name: "Agency" });
 await api("PUT", `/brains/${brain.id}/files/Clients/brief.md`, "# Brief\n\nSee [[contract]].\n", true);
 await api("PUT", `/brains/${brain.id}/files/Clients/contract.md`, "# Contract\n\nSigned.\n", true);
@@ -66,17 +86,41 @@ const provider = {
     assert.equal(url.pathname, "/oauth/authorize");
     const params = Object.fromEntries(url.searchParams);
     assert.equal(params.code_challenge_method, "S256");
-    const info = await api("GET", `/oauth/consent?${url.searchParams}`);
-    assert.equal(info.client.name, "Interop Test Host");
-    assert.equal(info.client.redirect_host, "127.0.0.1");
-    const decision = await api("POST", "/oauth/consent", { params, approve: true, restrictions: consentRestrictions });
-    const back = new URL(decision.redirect);
+    const back = new URL(local ? await approveInTheApp(url) : await approveInTheBrowser(url, params));
     assert.equal(back.origin + back.pathname, REDIRECT);
     assert.equal(back.searchParams.get("state") ?? "", params.state ?? "");
     store.code = back.searchParams.get("code");
     assert.ok(store.code, "authorization code expected");
   },
 };
+
+async function approveInTheBrowser(url, params) {
+  const info = await api("GET", `/oauth/consent?${url.searchParams}`);
+  assert.equal(info.client.name, "Interop Test Host");
+  assert.equal(info.client.redirect_host, "127.0.0.1");
+  const decision = await api("POST", "/oauth/consent", { params, approve: true, restrictions: consentRestrictions });
+  return decision.redirect;
+}
+
+// Local mode: the browser only waits; the request is approved in the app,
+// and the browser page then leads back to the client.
+async function approveInTheApp(url) {
+  const sent = await fetch(url, { redirect: "manual" });
+  assert.equal(sent.status, 303);
+  const waiting = sent.headers.get("location");
+  assert.match(waiting, /^\/oauth\/authorize\/wait\?request=/);
+  assert.equal(sent.headers.get("set-cookie"), null, "the browser gets no session");
+  const { requests } = await api("GET", "/desktop/ai");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].client_name, "Interop Test Host");
+  const info = await api("GET", `/desktop/ai/requests/${requests[0].id}`);
+  assert.equal(info.client.redirect_host, "127.0.0.1");
+  const decision = await api("POST", `/desktop/ai/requests/${requests[0].id}`, { approve: true, restrictions: consentRestrictions });
+  assert.equal(decision.decision, "approved");
+  const collected = await fetch(`${base}${waiting}&held=1`, { redirect: "manual" });
+  assert.equal(collected.status, 303);
+  return collected.headers.get("location");
+}
 
 async function connect() {
   const client = new Client({ name: "interop", version: "1.0.0" });
@@ -190,4 +234,4 @@ step("revoking the connection kills its tokens");
 
 await client.close().catch(() => {});
 await client2.close().catch(() => {});
-console.log("\nMCP interoperability: all checks passed");
+console.log(`\nMCP interoperability${local ? " (desktop app, Local mode)" : ""}: all checks passed`);

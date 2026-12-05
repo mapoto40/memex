@@ -4,6 +4,7 @@
 
 mod common;
 
+mod ai;
 mod convergence;
 mod crash;
 mod local;

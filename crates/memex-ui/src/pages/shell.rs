@@ -441,9 +441,7 @@ pub fn UserMenu() -> impl IntoView {
         </div>
         <div class="menu-sep"></div>
         <a class="menu-item" role="menuitem" href="/settings/profile">{icon("settings")}{tr("ui-settings")}</a>
-        <Show when=move || !state.is_local()>
-            <a class="menu-item" role="menuitem" href="/settings/connected">{icon("sparkle")}{tr("ui-connected-ais")}</a>
-        </Show>
+        <a class="menu-item" role="menuitem" href="/settings/connected">{icon("sparkle")}{tr("ui-connected-ais")}</a>
         <Show when=move || state.is_local()>
             <a class="menu-item" role="menuitem" href="/admin/brains">{icon("brain")}{tr("ui-local-manage-brains")}</a>
         </Show>

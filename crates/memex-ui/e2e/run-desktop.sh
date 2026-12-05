@@ -11,7 +11,9 @@
 #
 # Local mode comes last (local.js), in two runs with a restart of the app
 # in between: what was created without a server must still be there, and
-# is then handed to the server.
+# is then handed to the server. There an MCP client goes through the
+# device's endpoint for AI assistants; the tunnel is played by a stand-in
+# for cloudflared, so nothing here reaches the internet.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -52,8 +54,17 @@ for lang in $LANGS; do
   # The test server is plain HTTP on loopback, hence --allow-insecure. It
   # also stands in for the official instance ("Hosted by OpenMemex"), which
   # no test may depend on.
+  # A stand-in for cloudflared: no test opens a real tunnel.
+  mkdir -p "$work/tools"
+  cat > "$work/tools/cloudflared" <<'FAKE'
+#!/bin/sh
+echo "INF |  https://fake-$$.trycloudflare.com  |" >&2
+echo "INF Registered tunnel connection connIndex=0" >&2
+exec sleep 600
+FAKE
+  chmod +x "$work/tools/cloudflared"
   "$DESKTOP" "$work/app" "$work/brains" --allow-insecure --hosted-url "http://127.0.0.1:$port" \
-    > "$work/desktop.log" 2>&1 &
+    --cloudflared "$work/tools/cloudflared" > "$work/desktop.log" 2>&1 &
   desktop_pid=$!
   key="$(wait_for 'setup?key=[A-Za-z0-9_-]*' "$work/server.log" | cut -d= -f2)"
   entry="$(wait_for 'http://127[^ ]*' "$work/desktop.log")"
@@ -81,7 +92,7 @@ for lang in $LANGS; do
     kill "$desktop_pid" 2>/dev/null || true
     wait "$desktop_pid" 2>/dev/null || true
     "$DESKTOP" "$work/app" "$work/brains" --allow-insecure --hosted-url "http://127.0.0.1:$port" \
-      > "$work/desktop-2.log" 2>&1 &
+      --cloudflared "$work/tools/cloudflared" > "$work/desktop-2.log" 2>&1 &
     desktop_pid=$!
     entry="$(wait_for 'http://127[^ ]*' "$work/desktop-2.log")"
     if [ -z "$entry" ] || ! BASE="http://127.0.0.1:$port" DESKTOP_BASE="$entry" PHASE=restart UI_LANG="$lang" \

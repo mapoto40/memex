@@ -338,6 +338,9 @@ pub struct Device {
     pub hosted: String,
     /// A client that has entered: it holds the secret cookie.
     pub http: Client,
+    /// Where a test may put a stand-in for `cloudflared`: on a file
+    /// system that runs programs, which the scratch folder may not be.
+    pub tools: tempfile::TempDir,
 }
 
 impl Device {
@@ -350,6 +353,8 @@ impl Device {
             app_version: "9.9.9-test".into(),
             // Nothing listens there: no test may reach the real instance.
             hosted_url: HOSTED.into(),
+            // No test may run a real cloudflared: nothing is at this place.
+            cloudflared: Some(dir.join("no-cloudflared")),
         }
     }
 
@@ -358,8 +363,14 @@ impl Device {
     }
 
     pub async fn start_trusting(roots: Vec<Vec<u8>>) -> Device {
-        let mut device =
-            Device { dir: scratch(), roots, desktop: None, hosted: HOSTED.into(), http: client() };
+        let mut device = Device {
+            dir: scratch(),
+            roots,
+            desktop: None,
+            hosted: HOSTED.into(),
+            http: client(),
+            tools: tempfile::tempdir().unwrap(),
+        };
         device.boot().await;
         device
     }
@@ -372,6 +383,7 @@ impl Device {
             desktop: None,
             hosted: hosted.into(),
             http: client(),
+            tools: tempfile::tempdir().unwrap(),
         };
         device.boot().await;
         device
@@ -385,7 +397,12 @@ impl Device {
             .with_test_writer()
             .try_init();
         let tuning = Tuning { extra_roots: self.roots.clone(), ..tuning() };
-        let config = DesktopConfig { hosted_url: self.hosted.clone(), ..Device::config(self.dir.path()) };
+        let config = DesktopConfig {
+            hosted_url: self.hosted.clone(),
+            // Only what a test puts there is ever run as cloudflared.
+            cloudflared: Some(self.tools.path().join("cloudflared")),
+            ..Device::config(self.dir.path())
+        };
         let desktop = Desktop::start_with(config, tuning).await.unwrap();
         self.http = client();
         let res = self.http.get(desktop.entry_url()).send().await.unwrap();

@@ -199,7 +199,7 @@ pub fn AisCard() -> impl IntoView {
             {move || match list.get() {
                 None => view! { <div class="skeleton"><div class="skeleton-line" style="width:50%"></div></div> }.into_any(),
                 Some(l) if l.is_empty() => view! {
-                    <p class="info-empty">{tr("ui-ais-none")}</p>
+                    <p class="info-empty">{move || if state.is_local() { t("ui-ais-none-local") } else { t("ui-ais-none") }}</p>
                     <a class="info-more" href="/settings/connected">{tr("ui-ais-how")}</a>
                 }
                     .into_any(),

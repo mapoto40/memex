@@ -54,6 +54,10 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           SKIP_BUILD=1 PROFILE=debug crates/memex-ui/e2e/run.sh
+      - name: MCP interoperability, desktop app in Local mode
+        run: |
+          cargo build -p memex-desktop --example desktop-headless
+          tests/mcp-interop/run-local.sh
       - name: Browser tests against a real local instance
         run: |
           cargo build -p memex-desktop --example desktop-headless

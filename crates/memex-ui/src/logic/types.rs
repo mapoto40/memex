@@ -848,6 +848,13 @@ pub struct ConsentInfo {
     /// Only in the answer to the decision (POST).
     #[serde(default)]
     pub redirect: Option<String>,
+    /// Desktop app, Local mode: the request as the app holds it.
+    #[serde(default)]
+    pub request: Option<super::desktop::AiRequest>,
+    /// Desktop app, Local mode: the answer to the decision, `approved` or
+    /// `refused`. The way back to the client is the browser's, not ours.
+    #[serde(default)]
+    pub decision: Option<String>,
 }
 
 // ----- real-time events ------------------------------------------------------
@@ -871,6 +878,11 @@ pub enum ServerEvent {
     /// Desktop app only: the state of the sync with the server changed.
     SyncState {
         sync: super::desktop::SyncState,
+    },
+    /// Desktop app, Local mode: AI access changed, or a request of an AI
+    /// client waits for an answer.
+    Ai {
+        ai: super::desktop::AiState,
     },
     #[serde(other)]
     Unknown,
@@ -915,6 +927,14 @@ mod tests {
             serde_json::from_str::<ServerEvent>(r#"{"type":"new_thing","x":1}"#).unwrap(),
             ServerEvent::Unknown
         );
+        match serde_json::from_str::<ServerEvent>(
+            r#"{"type":"ai","ai":{"enabled":true,"requests":[{"id":"r1"}]}}"#,
+        )
+        .unwrap()
+        {
+            ServerEvent::Ai { ai } => assert!(ai.enabled && ai.requests.len() == 1),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

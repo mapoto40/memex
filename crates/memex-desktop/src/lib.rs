@@ -15,18 +15,22 @@
 //! In Local mode there is no server and no sync engine: the brains of the
 //! local instance are the only copy, and a watcher records what other
 //! programs change in their folders. Connecting to a server later hands
-//! those brains to it (see [`adopt`]).
+//! those brains to it (see [`adopt`]). AI assistants reach them through a
+//! separate loopback endpoint, off until the user turns it on (see [`ai`]).
 //!
 //! The shell (window, tray icon) only uses [`Desktop`]. See
 //! `docs/desktop.md`.
 
 mod adopt;
+mod ai;
+mod approvals;
 mod front;
 mod host;
 mod local;
 mod remote;
 pub mod secrets;
 mod settings;
+mod tunnel;
 
 pub use memex_core::OFFICIAL_INSTANCE_URL;
 pub use memex_sync::manager::{BrainSync, SyncOverview, SyncStatus, Tuning};
@@ -68,6 +72,9 @@ pub struct DesktopConfig {
     /// The instance offered as "Hosted by OpenMemex":
     /// [`OFFICIAL_INSTANCE_URL`], except in tests.
     pub hosted_url: String,
+    /// The `cloudflared` to run for a tunnel, and no other. `None`: the
+    /// one installed on the device (`PATH` and the usual places).
+    pub cloudflared: Option<PathBuf>,
 }
 
 /// What the app works with: the official instance, a server whose address
@@ -186,6 +193,8 @@ pub(crate) struct Core {
     /// Per-launch secret every request to the local API must carry.
     secret: String,
     addr: SocketAddr,
+    /// Local mode: the endpoint for AI clients.
+    ai: Arc<ai::Ai>,
 }
 
 /// Body of `POST /api/v1/desktop/connect`.
@@ -357,6 +366,8 @@ impl Core {
         *self.local.lock().await = Some(watch);
         *self.session.write().unwrap_or_else(|p| p.into_inner()) = Some(session);
         self.in_local_mode.store(true, Ordering::Relaxed);
+        // AI access comes back as the user left it; a tunnel never does.
+        self.ai_start().await;
         self.publish();
         Ok(())
     }
@@ -364,6 +375,7 @@ impl Core {
     /// Stops the loop of Local mode. Settings and brains are untouched.
     async fn deactivate_local(&self) -> bool {
         let Some(watch) = self.local.lock().await.take() else { return false };
+        self.ai_stop().await;
         self.in_local_mode.store(false, Ordering::Relaxed);
         *self.session.write().unwrap_or_else(|p| p.into_inner()) = None;
         watch.shutdown().await;
@@ -569,6 +581,8 @@ impl Core {
                     return Err(refusal);
                 }
             }
+            // What AI clients were given concerned this device alone.
+            self.ai_forget().await.map_err(Failure::internal)?;
             self.deactivate_local().await;
         } else if !resuming {
             // Replicas left by another account or another server are not
@@ -779,6 +793,18 @@ impl Desktop {
             },
         );
         let inner = memex_api::app(api_state);
+        // The same instance as AI clients see it: its public address is
+        // the one each request was addressed to, which the endpoint for
+        // AI clients states in the forwarding headers it sets itself.
+        let surface = memex_api::app(AppState::new(
+            svc.clone(),
+            ApiOptions {
+                trusted_proxy: true,
+                desktop: Some(DesktopMode { connected: connected.clone(), local: in_local_mode.clone() }),
+                ..Default::default()
+            },
+        ));
+        let ai = Arc::new(ai::Ai::new(surface, &config.app_data_dir));
 
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
@@ -839,6 +865,7 @@ impl Desktop {
             layout: tokio::sync::RwLock::new(()),
             secret: hex::encode(rand::random::<[u8; 32]>()),
             addr,
+            ai,
         });
         let _ = core_slot.set(Arc::downgrade(&core));
 

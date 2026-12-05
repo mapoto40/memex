@@ -10,6 +10,10 @@
 //   POST /__double/sync   merge the JSON body into the sync state and announce it
 //   GET  /__double/log    what the UI asked the "device" to do (open-folder…)
 //   DELETE /api/v1/me is answered here too, so no real account is deleted
+//   POST /__double/ai-request   {client_name, remote} a request of an AI
+//        client appears in the app, as if its browser had been sent to the
+//        device's endpoint. The double has no such endpoint and runs no
+//        tunnel: it only plays what the app window is told.
 //   POST /__double/local-account   {email, password} of the account on the
 //        real server that plays the local instance of Local mode. The UI
 //        never sees it: in Local mode the double presents an identity
@@ -35,6 +39,8 @@ function start(upstream, opts = {}) {
     standIn: '',
     offline: false,
     sync: { status: 'idle', last_sync: null, error: null, brains: [] },
+    // Local mode: AI access, as the app window is told about it.
+    ai: { enabled: false, tunnel: 'off', hostname: null, hasToken: false, requests: [] },
   };
   const log = [];
   const sockets = new Set();
@@ -75,6 +81,78 @@ function start(upstream, opts = {}) {
     const message = frame(JSON.stringify({ type: 'sync_state', sync: state.sync }));
     for (const s of sockets) { try { s.write(message); } catch (_) {} }
   };
+  const AI_PORT = 47821;
+  const aiView = () => {
+    const on = state.local && state.ai.enabled;
+    const tunnel = on ? state.ai.tunnel : 'off';
+    const host = tunnel === 'named' ? state.ai.hostname : 'double-tunnel.trycloudflare.com';
+    return {
+      available: state.local,
+      enabled: state.ai.enabled,
+      listening: on,
+      port: state.ai.enabled ? AI_PORT : null,
+      url: on ? `http://127.0.0.1:${AI_PORT}/mcp` : null,
+      error: null,
+      tunnel: {
+        available: true, cloudflared: true, mode: tunnel, status: tunnel === 'off' ? 'off' : 'on',
+        url: tunnel === 'off' ? null : `https://${host}/mcp`,
+        hostname: state.ai.hostname, has_token: state.ai.hasToken, retrying: false,
+      },
+      requests: on ? state.ai.requests.filter((r) => r.expires_at > now()) : [],
+    };
+  };
+  const announceAi = () => {
+    const message = frame(JSON.stringify({ type: 'ai', ai: aiView() }));
+    for (const s of sockets) { try { s.write(message); } catch (_) {} }
+  };
+  // The app's side of AI access in Local mode.
+  async function ai(req, res, rest, body) {
+    if (req.method === 'GET' && rest === '') return json(res, 200, aiView());
+    if (req.method === 'POST' && rest === '') {
+      if (!state.local) return fail(res, 409, 'error-ai-unavailable', 'AI access is for Local mode on a computer');
+      state.ai.enabled = !!body.enabled;
+      if (!state.ai.enabled) Object.assign(state.ai, { tunnel: 'off', requests: [] });
+      return json(res, 200, aiView());
+    }
+    if (req.method === 'POST' && rest === 'tunnel') {
+      if (!state.ai.enabled) return fail(res, 409, 'error-ai-off', 'turn AI access on before opening a tunnel');
+      if (body.mode === 'named') {
+        const hostname = (body.hostname || state.ai.hostname || '').trim();
+        if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(hostname)) return fail(res, 400, 'error-tunnel-hostname', 'the public host name of the tunnel is required');
+        if (!(body.token || '').trim() && !state.ai.hasToken) return fail(res, 400, 'error-tunnel-token', 'the token of the tunnel is required');
+        Object.assign(state.ai, { hostname, hasToken: true });
+      }
+      state.ai.tunnel = body.mode;
+      return json(res, 200, aiView());
+    }
+    const asked = /^requests\/([^/]+)$/.exec(rest);
+    const request = asked && aiView().requests.find((r) => r.id === asked[1]);
+    if (asked && !request) return fail(res, 404, 'error-not-found', 'request not found');
+    if (request && req.method === 'GET') {
+      // The consent of the real core comes from the local instance; here
+      // it is put together from the brains of the stand-in account.
+      const brains = [];
+      for (const b of (await (await upstreamFetch('/api/v1/brains')).json()).brains) {
+        const tree = await (await upstreamFetch(`/api/v1/brains/${b.id}/tree`)).json();
+        const folders = (tree.entries || []).filter((e) => e.is_dir && !e.path.includes('/'))
+          .map((e) => ({ path: e.path, level: 'editor', partial: false }));
+        brains.push({ id: b.id, name: b.name, slug: b.slug, root_level: 'editor', folders });
+      }
+      return json(res, 200, {
+        client: { id: 'mcp_double', name: request.client_name, kind: 'dcr', redirect_host: request.redirect_host },
+        scope: 'brain:read brain:write', can_write: true, can_create_brains: true,
+        user: { name: state.user.name, email: '' }, brains, request,
+      });
+    }
+    if (request && req.method === 'POST') {
+      state.ai.requests = state.ai.requests.filter((r) => r.id !== request.id);
+      log.push({ call: 'ai-decision', body: { ...body, client_name: request.client_name } });
+      announceAi();
+      return json(res, 200, { decision: body.approve ? 'approved' : 'refused' });
+    }
+    return fail(res, 404, 'error-not-found', 'endpoint');
+  }
+
   const upstreamFetch = (path, init = {}) => fetch(upstream + path, {
     ...init,
     headers: { ...(init.headers || {}), cookie: state.cookie, origin: upstream },
@@ -160,6 +238,7 @@ function start(upstream, opts = {}) {
     // From Local mode the real core hands the local brains to the account;
     // here they already live on the server that plays both parts.
     state.local = false;
+    state.ai = { enabled: false, tunnel: 'off', hostname: null, hasToken: false, requests: [] };
     state.connected = true;
     // The first sync starts right away and takes a moment.
     state.sync = { status: 'syncing', last_sync: null, error: null, brains: [] };
@@ -177,6 +256,7 @@ function start(upstream, opts = {}) {
       await prune();
       return json(res, 200, view());
     }
+    if (path === 'ai' || path.startsWith('ai/')) return ai(req, res, path.slice(3), body);
     if (req.method !== 'POST') return fail(res, 404, 'error-not-found', 'endpoint');
     log.push({ call: path, body });
     switch (path) {
@@ -213,8 +293,9 @@ function start(upstream, opts = {}) {
   const needsServer = (path) => /^\/api\/v1\/(users|invitations|admin|me\/authorizations|me\/notifications)/.test(path)
     || /^\/api\/v1\/brains\/[^/]+\/grants/.test(path);
 
-  // What Local mode refuses: everything only a server does.
-  const serverOnly = (path, method) => needsServer(path)
+  // What Local mode refuses: everything only a server does. The AI
+  // clients of the device are its own to list and revoke.
+  const serverOnly = (path, method) => (needsServer(path) && !path.startsWith('/api/v1/me/authorizations'))
     || /^\/api\/v1\/(invite|oauth|password-reset|me\/password)/.test(path)
     || /^\/api\/v1\/brains\/[^/]+\/shares/.test(path)
     || (path === '/api/v1/me' && method === 'DELETE');
@@ -278,6 +359,19 @@ function start(upstream, opts = {}) {
         return json(res, 200, view());
       }
       if (path === '/__double/log') return json(res, 200, log);
+      if (path === '/__double/ai-request' && req.method === 'POST') {
+        const asked = JSON.parse((await readBody(req)).toString() || '{}');
+        const n = state.ai.requests.length + 1;
+        const request = {
+          id: `double-request-${Date.now()}-${n}`, code: `DBL-00${n}`, client_name: asked.client_name || 'Assistant',
+          redirect_host: asked.remote ? 'assistant.example' : '127.0.0.1', remote: !!asked.remote,
+          created_at: now(), expires_at: now() + 300,
+        };
+        if (!state.local || !state.ai.enabled) return fail(res, 409, 'error-ai-off', 'AI access is off');
+        state.ai.requests.push(request);
+        announceAi();
+        return json(res, 200, request);
+      }
       if (path === '/__double/local-account' && req.method === 'POST') {
         const login = await fetch(upstream + '/api/v1/auth/login', {
           method: 'POST', headers: { 'content-type': 'application/json', origin: upstream }, body: await readBody(req),

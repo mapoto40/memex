@@ -134,12 +134,14 @@ redirect from another site) would not carry it afterwards.
 To run the core without a window (tests of the interface, debugging):
 
 ```sh
-cargo run -p memex-desktop --example desktop-headless -- <app-data-dir> <brains-dir> [--allow-insecure] [--hosted-url <address>]
+cargo run -p memex-desktop --example desktop-headless -- <app-data-dir> <brains-dir> [--allow-insecure] [--hosted-url <address>] [--cloudflared <path>]
 ```
 
 It prints the entry URL and runs until interrupted. `--hosted-url` puts
 another address in place of the official instance, so that tests never
-depend on it.
+depend on it. `--cloudflared` (`DesktopConfig.cloudflared`) names the
+program run for a tunnel instead of the installed one; tests give a
+stand-in.
 
 ## Local API
 
@@ -167,14 +169,15 @@ In Local mode nothing is relayed:
 | `POST /brains`, `PATCH /brains/{b}`, `GET /brains/{b}/export`, `GET /me/usage` | local instance |
 | `PATCH /me` (`name`, `locale`) | the front: updates the identity of the device |
 | `DELETE /brains/{b}` | the front: retires the brain to the quarantine |
+| `/me/authorizations…` | local instance: the AI clients approved on the device |
 | everything else relayed to a server when connected | nobody: 409 `error-local-mode` |
 
 Outside `/api/v1`, the interface's own files are served locally; `/mcp`,
 `/.well-known/…` and the OAuth protocol endpoints (`/oauth/token`,
-`/oauth/register`, `/oauth/revoke`) answer 404 — AI clients connect to the
-server, not to a desktop. That holds in Local mode too: no AI client can
-connect to a device without a server ([apps.md](apps.md) lists what it
-would take).
+`/oauth/register`, `/oauth/revoke`) answer 404 on this address, in every
+mode. A connected app sends AI clients to its server. In Local mode they
+connect to a listener of their own (see *AI access in Local mode*), never
+to the private API.
 
 Requests relayed to the remote server carry the user's app token. When the
 server cannot be reached they answer **503** with error code
@@ -267,6 +270,74 @@ All under `/api/v1/desktop/`. Errors use the usual
 `scope_changed`, `brains_changed`, `resync`) and, whenever the sync state
 changes — and once on connection —
 `{"type": "sync_state", "sync": {…same shape as in state…}}`.
+
+## AI access in Local mode
+
+What the user sees is in [apps.md](apps.md); the threat model is in
+[security.md](security.md).
+
+**The listener.** While AI access is on (Local mode, not on Android or
+iOS), the core listens on `127.0.0.1` and `::1`, never on another
+interface, on the port kept in `desktop.json` (`ai.port`). The first time
+it tries 47821, then the twenty ports after it, then any free one, and
+keeps what it got. A kept port that is taken at a later start gives way
+the same way; the address shown in the app is always the current one.
+
+It serves a second instance of the API router over the same local
+service, and lets through only:
+
+| Request | Answer |
+|---|---|
+| `GET /.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]` | metadata, with the address the client used as issuer |
+| `POST /oauth/register`, `/oauth/token`, `/oauth/revoke` | local instance |
+| `/mcp` | local instance (bearer token) |
+| `GET /oauth/authorize` | checks the request, keeps it, redirects (303) to the waiting page |
+| `GET /oauth/authorize/wait?request=<id>` | a page without script that reloads until the decision, then redirects to the client |
+| `GET /` | one sentence saying what this address is |
+| anything else, `/api/v1/…` and the interface included | 404 |
+
+Every request is first checked against the names the listener goes by:
+`Host` must be `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>`,
+or the public hostname of the tunnel while one is open; anything else is
+403. The issuer of the OAuth metadata, of the 401 challenge and of the
+tokens' resource follows that name: `http://127.0.0.1:<port>` on the
+device, `https://<tunnel host>` through the tunnel. A request addressed
+to the loopback name is refused (403) when a browser says it comes from
+another origin (`Origin` different from the issuer, or `Sec-Fetch-Site`
+other than `same-origin` or `none`), with one exception: a top-level
+navigation to `/oauth/authorize`, which is how any client starts the
+flow.
+
+**Approval.** The browser never holds a session and nothing on the
+listener decides anything. A validated authorization request is kept in
+memory under an unguessable identifier with a six-character code; at most
+eight wait at a time from the device and eight from the tunnel; one
+expires after 5 minutes. The decision comes through the private API:
+
+| Endpoint | Effect |
+|---|---|
+| `GET desktop/ai` | `{available, enabled, listening, port, url, error, tunnel: {available, cloudflared, mode, status, url, hostname, has_token, retrying}, requests: [{id, code, client_name, redirect_host, remote, created_at, expires_at}]}` |
+| `POST desktop/ai` `{enabled, port?}` | turns the listener on or off (off also closes the tunnel and drops waiting requests) |
+| `POST desktop/ai/tunnel` `{mode, token?, hostname?}` | opens (`mode`: `quick` or `named`) or closes (`off`) the tunnel |
+| `GET desktop/ai/requests/{id}` | what the consent screen of a server gets (`GET oauth/consent`), plus `request` |
+| `POST desktop/ai/requests/{id}` `{approve, restrictions, create_brains}` | records the decision: `{decision}`, `approved` or `refused`; 410 `error-ai-request-expired`, 409 `error-ai-request-decided` |
+
+A decision is taken once; its outcome (the redirect carrying the code, or
+`access_denied`) is handed once to the waiting page and forgotten after
+100 seconds. The event stream sends `{"type":"ai","ai":…}` whenever the
+state changes. Codes, tokens, restrictions and revocation are those of
+`memex-auth`, unchanged.
+
+**Tunnel.** `cloudflared` is run as a child process
+(`tunnel --no-autoupdate --url http://127.0.0.1:<port>` for a temporary
+tunnel, `tunnel --no-autoupdate run` with the token in `TUNNEL_TOKEN` for
+a permanent one), restarted with a growing delay if it stops, and killed
+when the tunnel is closed, AI access is turned off, Local mode ends or
+the core shuts down. The program is looked up on the `PATH` and in the
+usual installation folders; the core downloads nothing. That a tunnel is
+open is never written to disk: only the hostname of a permanent tunnel
+(`desktop.json`) and its token (an owner-only file, `tunnel-token`, in
+the app data folder) are kept, to be offered again.
 
 ## Security of the local API
 
@@ -442,7 +513,14 @@ user do; each has tests.
 - Empty folders are not synced (folders exist through their files).
 - The history recorded in Local mode is not uploaded when the device
   connects to a server; it is dropped with the local brain.
-- Local mode has no MCP endpoint and no tunnel.
+- AI access in Local mode exists on computers only. The tunnel needs an
+  installed `cloudflared`; the app does not download it. A tunnel is not
+  reopened after a restart of the app or a move of the notes folder.
+- If the app is killed rather than quit, `cloudflared` can outlive it
+  and must be stopped by hand. The app does not answer to its hostname
+  again until the tunnel is opened anew.
+- The token of a permanent tunnel is kept in a file, not in the system
+  keychain.
 - 50 MB per file; larger files stay local and are reported
   (`error-too-large`).
 - Files are not chunked or resumed; there is no end-to-end encryption.

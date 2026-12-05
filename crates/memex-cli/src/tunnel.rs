@@ -232,31 +232,7 @@ async fn forward_lines(stream: impl AsyncRead + Unpin, tx: mpsc::UnboundedSender
     }
 }
 
-/// Extracts the public URL of a quick tunnel from a line of `cloudflared`
-/// output, e.g. `… INF |  https://calm-river-1234.trycloudflare.com  |`.
-pub fn parse_quick_url(line: &str) -> Option<String> {
-    const SUFFIX: &str = ".trycloudflare.com";
-    let mut rest = line;
-    while let Some(start) = rest.find("https://") {
-        let candidate = &rest[start..];
-        let host_len = candidate["https://".len()..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'))
-            .unwrap_or(candidate.len() - "https://".len());
-        let after = &candidate["https://".len() + host_len..];
-        // A sentence may end right after the URL.
-        let host = candidate["https://".len()..][..host_len].trim_end_matches('.').to_ascii_lowercase();
-        if let Some(sub) = host.strip_suffix(SUFFIX) {
-            // `api.trycloudflare.com` is the provisioning endpoint and shows
-            // up in error messages; a URL with a path is not the banner either.
-            let is_banner = !sub.is_empty() && !sub.contains('.') && sub != "api" && !after.starts_with('/');
-            if is_banner {
-                return Some(format!("https://{host}"));
-            }
-        }
-        rest = &candidate["https://".len()..];
-    }
-    None
-}
+pub use memex_core::tunnel::parse_quick_url;
 
 #[cfg(test)]
 mod tests {

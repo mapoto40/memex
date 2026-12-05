@@ -70,6 +70,7 @@ If you touched MCP or OAuth:
 
 ```bash
 tests/mcp-interop/run.sh
+cargo build -p memex-desktop --example desktop-headless && tests/mcp-interop/run-local.sh
 ```
 
 CI runs all of the above.
