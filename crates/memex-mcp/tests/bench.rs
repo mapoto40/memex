@@ -266,6 +266,7 @@ async fn setup(notes: usize, calls: usize) -> (Bench, Vocabulary, Rng) {
         restrictions: None,
         authorization: None,
         can_write: true,
+        keys: None,
     };
     let brain = service.create_brain(&admin, "Bench").unwrap();
 

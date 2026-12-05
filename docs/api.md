@@ -36,17 +36,26 @@ Base path: `/api/v1`. JSON in, JSON out, unless stated otherwise.
 | POST | `/auth/register` | `{email, name, password, locale?, accept_terms?}` → 202. Open registration (see below). |
 | POST | `/auth/verify/{token}` | → `{email}`. Confirms an e-mail address; signs nobody in. |
 | POST | `/auth/verify/resend` | `{email}` → 204 always. Sends the confirmation link again. |
-| GET | `/me` | → `{user, can_create_brain, delegated, pending_email, brains_private}`. `brains_private`: sign-ups are open, so the administrator role opens no brain ([hosting](hosting.md)). |
+| GET | `/me` | → `{user, can_create_brain, delegated, pending_email, brains_private, encryption?}`. `brains_private`: sign-ups are open, so the administrator role opens no brain ([hosting](hosting.md)). |
 | PATCH | `/me` | `{name?, email?, locale?, current_password?}` → `{user, pending_email?}`. Changing `email` requires `current_password`. |
 | DELETE | `/me` | `{password}` → 204. Deletes the caller's own account (see below). |
 | GET | `/me/usage` | → `{usage: {brains, max_brains, storage_bytes, max_storage_bytes, owned: [{id, slug, name, bytes}]}}`. A limit of `0` means none. |
-| POST | `/me/password` | `{current, new}` → `{user}` (other sessions are closed) |
+| POST | `/me/password` | `{current, new}` → `{user}` (other sessions are closed). The account key is wrapped again under the new password: encrypted brains are kept. |
+| POST | `/me/recovery-key` | `{password}` → `{recovery_key}`. Makes the recovery key of the account, shown once; it replaces any earlier one. Needs a session that carries the account key (403 `error-brain-locked` otherwise). |
+| POST | `/me/recovery-key/confirm` | → 204. The person says they saved the key; encrypted brains can be created from then on. |
 | GET | `/me/authorizations` | → `{authorizations: [{id, client_id, client_name, scope, created_at, last_used, restrictions: [{brain_id, path, level}]}]}` — the "Connected AIs" |
 | DELETE | `/me/authorizations/{id}` | → 204, revokes every token of that client |
 | GET | `/me/notifications` | → `{events: [{event, label_key}], channels: [{id, name, kind, address_kind}], contacts: {email?, phone?, telegram?}, prefs: [{event, channel_id}], customized}` |
 | PUT | `/me/notifications` | `{contacts: {kind: address}, prefs: [{event, channel_id}]}` → 204 |
 
 `user` is `{id, email, name, role, locale, disabled, created_at}`.
+
+`encryption` is present where the instance offers [encrypted brains](encryption.md)
+or the account has some: `{mode, unlocked, recovery_key_saved, encrypted_brains}`.
+`mode` is the instance setting (`off`, `optional`, `default`); `unlocked`
+says that this session can open encrypted brains (it was opened with the
+password after the account got its keys); `encrypted_brains` counts those
+the account holds a key for.
 
 `DELETE /me` needs the current password (wrong → 403 `error-credentials`)
 and a first-party session. The account goes with its sessions, AI
@@ -94,8 +103,8 @@ not limited.
 | POST | `/invitations` | `{role, grants: [{brain_id, path, level}], email?, ttl_hours?, max_uses?, send?}` → `{invitation, url, sent}`. The URL is only returned here. |
 | DELETE | `/invitations/{id}` | → 204 |
 | POST | `/password-reset` | `{email}` → 204 always |
-| GET | `/password-reset/{token}` | → `{email, name}` |
-| POST | `/password-reset/{token}` | `{password}` → `{user}` + cookie |
+| GET | `/password-reset/{token}` | → `{email, name, encrypted_brains?}`. `encrypted_brains`: how many encrypted brains the account would lose by resetting without its recovery key. |
+| POST | `/password-reset/{token}` | `{password, recovery_key?, forfeit_encrypted?}` → `{user}` + cookie. For an account with encrypted brains, either `recovery_key` (kept; wrong → 403 `error-recovery-key-invalid`, the link is not consumed) or `forfeit_encrypted: true` (access to them is lost); neither → 409 `error-recovery-key-needed`. |
 
 A member may only attach grants on folders it owns; only admins can invite admins; guests cannot invite.
 While sign-ups are open, a member can only invite guests, and accepting an
@@ -115,8 +124,8 @@ invitation that was not sent by an administrator answers 409
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET | `/brains` | → `{brains: [{id, slug, name, created_by, created_at, seq, level, file_count}]}` |
-| POST | `/brains` | `{name}` → `{brain}` |
+| GET | `/brains` | → `{brains: [{id, slug, name, created_by, created_at, seq, level, file_count, encrypted?, locked?, converting?}]}`. See [Encrypted brains](#encrypted-brains). |
+| POST | `/brains` | `{name, encrypted?}` → `{brain}` |
 | GET / PATCH / DELETE | `/brains/{brain}` | PATCH `{name}`. Owner of the root only. An administrator may DELETE any brain, including one they cannot open. |
 | GET | `/brains/{brain}/tree` | → `{entries: [{path, is_dir, size, hash, updated_at, updated_by, level, restricted}], seq}` — the whole visible tree, sorted by path |
 | GET | `/brains/{brain}/files/{path}` | raw content. Headers: `X-Memex-Hash`, `X-Memex-Seq`, `X-Memex-Updated-At`. `?seq=N` reads an old version, `?download=1` forces a download. |
@@ -134,7 +143,51 @@ invitation that was not sent by an administrator answers 409
 | DELETE | `/brains/{brain}/grants?path=&user_id=` | → 204 |
 | GET | `/brains/{brain}/shares` | → `{shares: [{id, path, email, level, created_at, expires_at}]}`: shares that wait for an account, on folders the caller owns |
 | DELETE | `/brains/{brain}/shares/{id}` | → 204, cancels a waiting share |
+| POST | `/brains/{brain}/encrypt` | → `{brain}`. Owner of the root only. Encrypts an existing brain; see [Encrypted brains](#encrypted-brains). |
 | GET | `/brains/{brain}/export` | → a `.tar.gz` archive of the files the caller can read, under a folder named after the brain |
+
+### Encrypted brains
+
+See [encryption](encryption.md) for the model. Every route works the same
+on an encrypted brain once it is open for the caller; content travels in
+clear over TLS. In `GET /brains`:
+
+- `encrypted: true` marks an encrypted brain;
+- `locked` is set when the caller is a member but cannot open the brain
+  now, and holds the reason as an error code; `level` and `file_count`
+  are then not meaningful;
+- `converting: true` marks a brain whose encryption was started and not
+  finished.
+
+A request on an encrypted brain the caller cannot open answers 403 with
+one of:
+
+| Code | Meaning |
+|---|---|
+| `error-brain-locked` | The session does not carry the account key: sign in again with the password. |
+| `error-brain-reconnect` | An AI client approved before it could be given the key of this brain: disconnect and connect it again. |
+| `error-brain-key-pending` | The brain was shared with the caller; their copy of the key is made when a member who holds it next uses the brain. |
+| `error-brain-key-lost` | The account lost its copy of the key (password reset without the recovery key). |
+
+Someone who is not a member gets 404, administrators included.
+`error-decrypt` (500) means stored data did not decrypt with the right
+key: it is damaged or was moved. Nothing is rebuilt or overwritten in
+answer to it. A file or folder name over 175 bytes is refused with 400
+`error-name-too-long`.
+
+`POST /brains` with `encrypted: true` answers 403
+`error-encryption-disabled` when the instance does not offer it, 403
+`error-brain-locked` without the account key, and 403
+`error-recovery-key-required` until the caller confirmed their recovery
+key. A connected AI cannot create an encrypted brain.
+
+`POST /brains/{brain}/encrypt` has the same refusals, plus 400
+`error-already-encrypted`. It returns when the brain is encrypted. Past
+versions are not kept (the list of changes is). If the brain changed
+while the copy was made the call answers 409
+`error-conversion-out-of-date` and nothing was switched: call again. An
+interrupted call leaves the brain readable, with `converting: true`;
+calling again resumes.
 
 ### Sharing by e-mail
 
@@ -199,7 +252,7 @@ The web editor saves with `mode=merge&base=<hash it loaded>`.
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, registration, max_accounts, max_brains_per_member, max_storage_mb_per_member, terms_url, privacy_url, email_channel, public_url, public_url_is_configured}`; PATCH all but the last three. `registration: "open"` without an e-mail channel → 409 `error-registration-no-email`. See [hosting](hosting.md). |
+| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, registration, max_accounts, max_brains_per_member, max_storage_mb_per_member, brain_encryption, terms_url, privacy_url, email_channel, public_url, public_url_is_configured}`; PATCH all but the last three. `registration: "open"` without an e-mail channel → 409 `error-registration-no-email`. See [hosting](hosting.md). |
 | GET | `/admin/audit?before=&limit=` | → `{entries: [{id, at, user_id, actor, client, action, target, detail}]}`. While sign-ups are open, `target` and `detail` are empty on entries about other people's brains, grants and shares. |
 | GET | `/admin/notify/providers` | → `{providers: [{kind, label_key, address, fields: [{name, label_key, secret, required, placeholder, kind, options}]}]}` |
 | GET / POST | `/admin/notify/channels` | POST `{kind, name, config, enabled?}` → `{channel}` |

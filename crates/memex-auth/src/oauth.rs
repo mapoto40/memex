@@ -12,7 +12,7 @@
 //! user; every token issued from it is capped by them.
 
 use crate::crypto::{hash_token, new_token, pkce_challenge};
-use memex_core::{new_id, now, Level, Principal, Restriction, User, Via};
+use memex_core::{new_id, now, KeyHandle, Level, Principal, Restriction, User, Via};
 use memex_store::{AuditEntry, OAuthAuthorization, OAuthClient, OAuthCode, Store};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -515,6 +515,21 @@ pub fn approve(
     restrictions: Vec<Restriction>,
     create_brains: bool,
 ) -> Result<String, OAuthError> {
+    approve_with_keys(store, user, req, restrictions, create_brains, None)
+}
+
+/// Like [`approve`]. `keys` holds the keys of the encrypted brains the
+/// consent covers: they travel with the code, then with each token,
+/// encrypted under it, and are never stored in a form the server can read
+/// on its own.
+pub fn approve_with_keys(
+    store: &Store,
+    user: &User,
+    req: &AuthorizeRequest,
+    restrictions: Vec<Restriction>,
+    create_brains: bool,
+    keys: Option<&KeyHandle>,
+) -> Result<String, OAuthError> {
     let restrictions: Vec<Restriction> = restrictions
         .into_iter()
         .filter(|r| r.level >= Level::Read)
@@ -545,6 +560,9 @@ pub fn approve(
             expires_at: now() + CODE_TTL,
         },
     )?;
+    if let Some(keys) = keys {
+        store.set_oauth_code_handle(&hash_token(&code), Some(&keys.wrap_for_token(code.as_bytes())))?;
+    }
     let _ = store.audit(&AuditEntry {
         user_id: Some(user.id.clone()),
         actor: user.name.clone(),
@@ -582,7 +600,11 @@ pub struct TokenForm {
     pub resource: Option<String>,
 }
 
-fn issue(store: &Store, authorization: &OAuthAuthorization) -> Result<Value, OAuthError> {
+fn issue(
+    store: &Store,
+    authorization: &OAuthAuthorization,
+    keys: Option<KeyHandle>,
+) -> Result<Value, OAuthError> {
     let (access, refresh) = (new_token(), new_token());
     store.create_oauth_token(
         &new_id(),
@@ -592,6 +614,13 @@ fn issue(store: &Store, authorization: &OAuthAuthorization) -> Result<Value, OAu
         now() + ACCESS_TTL,
         now() + REFRESH_TTL,
     )?;
+    if let Some(keys) = keys {
+        store.set_oauth_token_handles(
+            &hash_token(&access),
+            &keys.wrap_for_token(access.as_bytes()),
+            &keys.wrap_for_token(refresh.as_bytes()),
+        )?;
+    }
     Ok(json!({
         "access_token": access,
         "token_type": "Bearer",
@@ -621,8 +650,10 @@ pub fn token(store: &Store, form: &TokenForm, issuer: &str) -> Result<Value, OAu
                 .client_id
                 .as_deref()
                 .ok_or_else(|| OAuthError::new("invalid_request", "client_id is missing"))?;
+            let carried = store.oauth_code_handle(&hash_token(code))?;
             let stored =
                 store.take_oauth_code(&hash_token(code))?.ok_or_else(|| grant("invalid or expired code"))?;
+            store.set_oauth_code_handle(&hash_token(code), None)?;
             let revoke = |why: &str| {
                 let _ = store.revoke_oauth_authorization(&stored.authorization_id);
                 grant(why)
@@ -650,13 +681,14 @@ pub fn token(store: &Store, form: &TokenForm, issuer: &str) -> Result<Value, OAu
                 .get_oauth_authorization(&stored.authorization_id)?
                 .filter(|a| !a.revoked)
                 .ok_or_else(|| grant("authorization was revoked"))?;
-            issue(store, &authorization)
+            issue(store, &authorization, carried_keys(code, carried))
         }
         Some("refresh_token") => {
             let refresh = form
                 .refresh_token
                 .as_deref()
                 .ok_or_else(|| OAuthError::new("invalid_request", "refresh_token is missing"))?;
+            let carried = store.oauth_refresh_handle(&hash_token(refresh))?;
             let tok = store
                 .get_oauth_token_by_refresh(&hash_token(refresh))?
                 .ok_or_else(|| grant("invalid refresh token"))?;
@@ -683,10 +715,15 @@ pub fn token(store: &Store, form: &TokenForm, issuer: &str) -> Result<Value, OAu
                 store.revoke_oauth_authorization(&authorization.id)?;
                 return Err(grant("account is disabled"));
             }
-            issue(store, &authorization)
+            issue(store, &authorization, carried_keys(refresh, carried))
         }
         _ => Err(OAuthError::new("unsupported_grant_type", "use authorization_code or refresh_token")),
     }
+}
+
+/// The keys a code or a token carries, opened with the code or token.
+fn carried_keys(token: &str, wrapped: Option<Vec<u8>>) -> Option<KeyHandle> {
+    KeyHandle::unwrap_with_token(token.as_bytes(), &wrapped?).ok()
 }
 
 /// Revocation endpoint (RFC 7009). Revoking either token ends the whole
@@ -723,6 +760,7 @@ pub fn bearer(store: &Store, access_token: &str) -> memex_core::Result<Option<De
     };
     let Some(user) = store.get_user(&authorization.user_id)?.filter(|u| !u.disabled) else { return Ok(None) };
     store.touch_oauth_authorization(&authorization.id)?;
+    let keys = carried_keys(access_token, store.oauth_access_handle(&hash_token(access_token))?);
     let principal = Principal {
         user_id: user.id.clone(),
         user_name: user.name.clone(),
@@ -730,6 +768,7 @@ pub fn bearer(store: &Store, access_token: &str) -> memex_core::Result<Option<De
         via: Via::Mcp,
         client: Some(authorization.client_name.clone()),
         can_write: authorization.scope.split_whitespace().any(|s| s == SCOPE_WRITE),
+        keys,
         restrictions: Some(authorization.restrictions),
         authorization: Some(authorization.id.clone()),
     };

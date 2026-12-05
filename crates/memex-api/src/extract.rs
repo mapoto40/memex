@@ -5,7 +5,7 @@ use crate::state::AppState;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method};
-use memex_auth::{accounts, oauth};
+use memex_auth::{accounts, keys, oauth};
 use memex_core::{Error, Principal, Role, User, Via};
 
 pub const SESSION_COOKIE: &str = "memex_session";
@@ -103,7 +103,8 @@ pub fn authenticate(state: &AppState, method: &Method, headers: &HeaderMap) -> R
     if let Some(token) = bearer(headers) {
         if let Some(session) = token.strip_prefix(APP_TOKEN_PREFIX) {
             if let Some(user) = accounts::session_user(store, session)? {
-                let principal = accounts::first_party(&user, via);
+                let mut principal = accounts::first_party(&user, via);
+                principal.keys = keys::session_keys(store, session)?;
                 return Ok(Caller { user, principal, session: Some(session.to_string()) });
             }
         } else if let Some(d) = oauth::bearer(store, &token)? {
@@ -117,7 +118,8 @@ pub fn authenticate(state: &AppState, method: &Method, headers: &HeaderMap) -> R
             if !safe && !same_origin(state, headers) {
                 return Err(ApiError(Error::forbidden()));
             }
-            let principal = accounts::first_party(&user, via);
+            let mut principal = accounts::first_party(&user, via);
+            principal.keys = keys::session_keys(store, &session)?;
             return Ok(Caller { user, principal, session: Some(session) });
         }
     }

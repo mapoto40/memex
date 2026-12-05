@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 memex-core.workspace = true
 memex-store.workspace = true
+memex-crypt.workspace = true
 memex-vault.workspace = true
 memex-search.workspace = true
 memex-embed.workspace = true

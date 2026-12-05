@@ -304,6 +304,101 @@ Add an entry when a change settles a question a future reader would ask.
   account, although their address changes at every restart and MCP clients
   must then be reconnected. Named tunnels are the stable option.
 
+## Encryption at rest
+
+See [encryption.md](encryption.md) for the feature and
+[security.md](security.md) for the threat model.
+
+- **Off by default (`brain_encryption = off`).** An encrypted brain can be
+  lost for good by forgetting a password, and it makes the operator unable
+  to help. An operator has to decide that and tell their users; an update
+  must not start offering it on its own.
+- **Encryption at rest, keys held by members, server-side crypto.** The
+  server encrypts and decrypts, with keys it only holds while it serves a
+  member. Doing it in the clients instead would take search, semantic
+  search, merges, MCP and the web UI away from the server, which is the
+  product. The documentation never calls this anything stronger than
+  encryption at rest.
+- **Keys derive from the account password; no second secret to type.**
+  Argon2id runs once at sign-in and yields both the verifier that is
+  stored and the key that wraps the account's X25519 secret key. A
+  session carries that secret wrapped under its own token, so the
+  database alone opens nothing.
+- **The recovery key is mandatory before the first encrypted brain**, and
+  the person confirms having saved it. A reset without it replaces the
+  key pair and drops the sealed brain keys: access is lost, data is never
+  touched.
+- **Translation at the store and vault boundary.** Paths, hashes and
+  contents are encrypted where they are written and decrypted where they
+  are read; the service above works on clear values. A brain whose key is
+  not open is refused as a whole (`error-brain-locked`), so no code path
+  can see ciphertext as if it were content, or an unreadable brain as an
+  empty one.
+- **A fingerprint of the brain key is stored** (`brains.key_check`, HKDF
+  output). A key that does not match is refused before anything is read
+  or written with it.
+- **Names are encrypted deterministically (AES-SIV)**, one path component
+  at a time, so that the tree keeps its shape on disk, lookups by path
+  work, and git can still store the history. The cost: equal names in
+  the same brain give equal ciphertexts, and names are limited to 175
+  bytes.
+- **One key per brain.** Folder rights stay enforced by the server. A key
+  per folder would make moving a folder, sharing a sub-folder and search
+  across the brain each a re-encryption or a multi-key operation.
+- **No key rotation when a member is removed.** Their sealed copy is
+  deleted. Replacing the key would mean re-encrypting the brain and its
+  history; the threat it answers (a former member who extracted the key
+  from server memory and later obtains the disk) was judged out of scope
+  for a first version.
+- **Open keys are evicted after 15 minutes without a request**
+  (`ENCRYPTED_IDLE_SECS`), with the vault, index, link and vector caches
+  of the brain. Shorter makes the first request after a pause pay the
+  reopening often; longer widens the window in which a memory dump
+  yields the key.
+- **Background work never holds a key.** Reindexing, reconciliation and
+  semantic indexing of an encrypted brain run only while a member has it
+  open; `memex reindex` and `memex restore` mark it and the work is done
+  at the next unlock.
+- **Sharing with an account that has no key pair is deferred**, not
+  refused: a request is recorded and any member holding the key completes
+  it on their next request to the brain.
+- **AI tokens carry brain keys, not the account key.** The authorization
+  code, access token and refresh token each wrap the keys of the brains
+  of the consent. An AI client can therefore never open more than what
+  was ticked, and cannot create encrypted brains (it has no account key
+  to seal a new one with).
+- **Conversion starts a fresh history.** Rewriting every past commit
+  encrypted would take time proportional to the whole history while
+  writers wait, and would have to be resumable commit by commit. The
+  conversion keeps the list of changes (encrypted paths, no contents) and
+  one encrypted commit of the current files. The dialog says so.
+- **Conversion is copy, verify, switch, delete.** The encrypted copy is
+  built beside the brain, read back and compared by hash; the database
+  rows are switched in one transaction; the clear files are removed only
+  after. Every step can be repeated, and an interruption before the
+  switch leaves the clear brain in service.
+- **No "decrypt this brain".** Export and import cover the need, and it
+  removes a path that would write clear text back to a disk the owner
+  chose to keep it off.
+- **The hand-composed sealing was kept, not replaced by the `hpke`
+  crate.** `hpke` has no XChaCha20-Poly1305 suite, the AEAD used
+  everywhere else here: adopting it would add a second AEAD and a new
+  dependency for one function, not drop in. The sealing
+  is ephemeral X25519, HKDF-SHA256 bound to both public keys and the
+  brain id, then XChaCha20-Poly1305, with known-answer tests.
+- **Metadata stays clear**: brain name and slug (the slug is the folder
+  name and the URL), members, authors, times, sizes. Hiding them would
+  need the listing of brains itself to require keys.
+- **Measured cost** (5,000 notes, release build, 4 cores; plain versus
+  encrypted, through the service layer): p95 of a small read
+  0.34 → 0.56 ms, a small write 48 → 34 ms (p50 12 → 17 ms), keyword
+  search 9.6 → 11.3 ms, hybrid search 22 → 27 ms, tree 26 → 41 ms, graph
+  230 → 326 ms, sync change list unchanged within 0.3 ms, first request
+  of a cold process +15 ms. The largest addition to the p95 of a request
+  was 96 ms (graph); the budget was 400 ms. The history takes about a
+  third more disk. The benchmark is
+  `crates/memex-service/tests/encryption_bench.rs`.
+
 ## License and contributions
 
 - **License: Functional Source License, `FSL-1.1-ALv2`.** Memex is

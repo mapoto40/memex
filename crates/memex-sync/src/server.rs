@@ -40,10 +40,16 @@ fn access_entries(
     access: &memex_core::perm::Access,
 ) -> Result<Vec<AccessEntry>> {
     let mut paths = std::collections::BTreeSet::from([String::new()]);
-    if !svc.admin_reads_all(p) {
-        paths.extend(svc.store.user_grants(brain_id, &p.user_id)?.into_iter().map(|(path, _)| path));
+    // Grants and restrictions name folders as they are stored.
+    let encrypted = svc.store.brain_encrypted(brain_id)?;
+    if encrypted || !svc.admin_reads_all(p) {
+        for (path, _) in svc.store.user_grants(brain_id, &p.user_id)? {
+            paths.insert(svc.plain_path(brain_id, path)?);
+        }
     }
-    paths.extend(p.restrictions.iter().flatten().filter(|r| r.brain_id == brain_id).map(|r| r.path.clone()));
+    for r in p.restrictions.iter().flatten().filter(|r| r.brain_id == brain_id) {
+        paths.insert(svc.plain_path(brain_id, r.path.clone())?);
+    }
     Ok(paths.into_iter().map(|path| AccessEntry { level: access.level(&path), path }).collect())
 }
 

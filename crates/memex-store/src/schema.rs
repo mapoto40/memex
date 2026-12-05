@@ -278,4 +278,57 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX brains_creator ON brains(created_by);
     "#,
+    // 6 — encryption at rest, chosen per brain
+    r#"
+    -- The key pair of an account. The private key is stored twice, each
+    -- time encrypted: under a key derived from the password (`key_salt` is
+    -- the salt of that derivation) and, once the person has been shown
+    -- their recovery key, under that key.
+    ALTER TABLE users ADD COLUMN public_key BLOB;
+    ALTER TABLE users ADD COLUMN key_salt BLOB;
+    ALTER TABLE users ADD COLUMN wrapped_key BLOB;
+    ALTER TABLE users ADD COLUMN recovery_wrapped_key BLOB;
+    -- 1 once the person confirmed having saved their recovery key.
+    ALTER TABLE users ADD COLUMN recovery_confirmed INTEGER NOT NULL DEFAULT 0;
+
+    -- What lets a session open encrypted brains, encrypted under the
+    -- session token (of which only the hash is stored).
+    ALTER TABLE sessions ADD COLUMN key_handle BLOB;
+    -- The same for AI connections, under the code and each token.
+    ALTER TABLE oauth_codes ADD COLUMN key_handle BLOB;
+    ALTER TABLE oauth_tokens ADD COLUMN access_handle BLOB;
+    ALTER TABLE oauth_tokens ADD COLUMN refresh_handle BLOB;
+
+    -- '' for a brain stored in clear, 'encrypted' for an encrypted one,
+    -- 'converting' while an encrypted copy of a clear brain is being made.
+    ALTER TABLE brains ADD COLUMN enc_state TEXT NOT NULL DEFAULT '';
+    ALTER TABLE brains ADD COLUMN key_check BLOB;
+
+    -- The key of an encrypted brain, sealed for each member who can open it.
+    CREATE TABLE brain_keys (
+        brain_id TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        sealed   BLOB NOT NULL,
+        PRIMARY KEY (brain_id, user_id)
+    );
+    CREATE INDEX brain_keys_user ON brain_keys(user_id);
+
+    -- Members an encrypted brain was shared with who have no sealed copy of
+    -- its key yet. A member who holds the key makes it at their next request.
+    CREATE TABLE brain_key_requests (
+        brain_id   TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (brain_id, user_id)
+    );
+
+    -- Outgoing links of the notes of encrypted brains: one encrypted list
+    -- per note, in place of the rows of `links`.
+    CREATE TABLE sealed_links (
+        brain_id TEXT NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+        src_path TEXT NOT NULL,
+        targets  BLOB NOT NULL,
+        PRIMARY KEY (brain_id, src_path)
+    );
+    "#,
 ];

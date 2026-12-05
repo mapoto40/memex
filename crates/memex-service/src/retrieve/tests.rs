@@ -39,6 +39,7 @@ fn env() -> Env {
         restrictions: None,
         authorization: None,
         can_write: true,
+        keys: None,
     };
     let brain = svc.create_brain(&admin, "Agency").unwrap();
     Env { _dir: dir, svc, admin, brain }

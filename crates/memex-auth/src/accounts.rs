@@ -2,6 +2,7 @@
 //! password resets.
 
 use crate::crypto::{check_password_strength, hash_password, hash_token, new_token, verify_password};
+use crate::keys::{self, ResetKeys};
 use memex_core::{new_id, now, Error, Grant, Principal, Result, Role, User, Via};
 use memex_store::{AuditEntry, Invitation, InvitationGrant, Store};
 
@@ -128,6 +129,21 @@ pub fn open_session(store: &Store, user: &User, user_agent: &str) -> Result<Stri
     Ok(token)
 }
 
+/// Opens a session for someone whose password was just given: besides
+/// signing them in, it carries what opens their encrypted brains.
+pub fn open_session_with_password(
+    store: &Store,
+    user: &User,
+    password: &str,
+    user_agent: &str,
+) -> Result<String> {
+    let token = open_session(store, user, user_agent)?;
+    if let Some(handle) = keys::unlock(store, user, password)? {
+        keys::bind_session(store, &token, &handle)?;
+    }
+    Ok(token)
+}
+
 pub fn login(store: &Store, email: &str, password: &str, user_agent: &str) -> Result<(User, String)> {
     let bad =
         || Error::new(memex_core::ErrorKind::Unauthorized, "error-credentials", "wrong e-mail or password");
@@ -145,7 +161,7 @@ pub fn login(store: &Store, email: &str, password: &str, user_agent: &str) -> Re
                     "confirm your e-mail address with the link you received before signing in",
                 ));
             }
-            let token = open_session(store, &user, user_agent)?;
+            let token = open_session_with_password(store, &user, password, user_agent)?;
             audit(store, &user, "auth.login", "");
             Ok((user, token))
         }
@@ -176,7 +192,17 @@ pub fn first_party(user: &User, via: Via) -> Principal {
         restrictions: None,
         authorization: None,
         can_write: true,
+        keys: None,
     }
+}
+
+/// Refuses anyone who does not know the password of `user`.
+pub fn check_password(store: &Store, user: &User, password: &str) -> Result<()> {
+    let hash = store.get_password_hash(&user.id)?.ok_or_else(|| Error::not_found("user"))?;
+    if !verify_password(password, &hash) {
+        return Err(Error::new(memex_core::ErrorKind::Forbidden, "error-credentials", "wrong password"));
+    }
+    Ok(())
 }
 
 /// Changes a password after checking the current one. Every session of the
@@ -186,12 +212,17 @@ pub fn change_password(store: &Store, user: &User, current: &str, new: &str) -> 
     if !verify_password(current, &hash) {
         return Err(Error::new(memex_core::ErrorKind::Forbidden, "error-credentials", "wrong password"));
     }
-    set_password(store, user, new)
+    check_password_strength(new)?;
+    let hash = hash_password(new)?;
+    // The account key follows the password, in the same write.
+    match keys::rewrapped(store, user, current, new)? {
+        Some(rewrapped) => store.set_password_and_keys(&user.id, &hash, &rewrapped)?,
+        None => store.set_password(&user.id, &hash)?,
+    }
+    password_was_set(store, user)
 }
 
-fn set_password(store: &Store, user: &User, new: &str) -> Result<()> {
-    check_password_strength(new)?;
-    store.set_password(&user.id, &hash_password(new)?)?;
+fn password_was_set(store: &Store, user: &User) -> Result<()> {
     store.delete_user_sessions(&user.id)?;
     audit(store, user, "auth.password_changed", "");
     Ok(())
@@ -438,8 +469,9 @@ pub fn confirm_email(store: &Store, token: &str) -> Result<User> {
 
 /// Whether the role of `user` alone makes them owner of every folder: true
 /// for an administrator, except where anyone can sign up.
-fn owns_as_admin(store: &Store, user: &User) -> bool {
-    user.role == Role::Admin && !store.registration_open()
+fn owns_as_admin(store: &Store, user: &User, brain_id: &str) -> bool {
+    // The role opens no encrypted brain: only a grant does.
+    user.role == Role::Admin && !store.registration_open() && !store.brain_encrypted(brain_id).unwrap_or(true)
 }
 
 /// Turns the shares that waited for the address `user` just confirmed into
@@ -449,7 +481,7 @@ fn owns_as_admin(store: &Store, user: &User) -> bool {
 fn apply_pending_shares(store: &Store, user: &User) -> Result<()> {
     for share in store.take_pending_shares(&user.email)? {
         let Some(author) = store.get_user(&share.created_by)?.filter(|u| !u.disabled) else { continue };
-        let still_owner = owns_as_admin(store, &author) || {
+        let still_owner = owns_as_admin(store, &author, &share.brain_id) || {
             let grants = store.user_grants(&share.brain_id, &author.id)?;
             memex_core::perm::resolve(grants.iter().map(|(p, l)| (p.as_str(), *l)), &share.path)
                 >= memex_core::Level::Owner
@@ -602,7 +634,7 @@ pub fn accept_invitation(
     for g in &inv.grants {
         // The brain may have been deleted since the invitation was created,
         // and the author may no longer own the folder.
-        let still_owner = owns_as_admin(store, &creator) || {
+        let still_owner = owns_as_admin(store, &creator, &g.brain_id) || {
             let grants = store.user_grants(&g.brain_id, &creator.id)?;
             memex_core::perm::resolve(grants.iter().map(|(p, l)| (p.as_str(), *l)), &g.path)
                 >= memex_core::Level::Owner
@@ -638,12 +670,31 @@ pub fn peek_password_reset(store: &Store, token: &str) -> Result<User> {
 }
 
 pub fn reset_password(store: &Store, token: &str, new: &str) -> Result<User> {
+    reset_password_with(store, token, new, &ResetKeys::Unspecified)
+}
+
+/// What the person behind a reset link stands to lose: the number of
+/// encrypted brains their account holds the key of.
+pub fn reset_stakes(store: &Store, user: &User) -> Result<i64> {
+    store.count_brain_keys(&user.id)
+}
+
+/// Resets a password, saying what becomes of the account key. An account
+/// that holds the keys of encrypted brains keeps them only with its
+/// recovery key; without it the reset must say that losing them is
+/// accepted, and is refused, the link still valid, otherwise.
+pub fn reset_password_with(store: &Store, token: &str, new: &str, account_key: &ResetKeys) -> Result<User> {
     check_password_strength(new)?;
     let invalid =
         || Error::new(memex_core::ErrorKind::NotFound, "error-token-invalid", "this link is no longer valid");
+    // Looked at before the link is consumed: a mistyped recovery key must
+    // not cost the link.
+    let candidate = peek_password_reset(store, token)?;
+    keys::check_reset(store, &candidate, account_key)?;
     let id = store.take_password_reset(&hash_token(token.trim()))?.ok_or_else(invalid)?;
     let user = store.get_user(&id)?.ok_or_else(invalid)?;
-    set_password(store, &user, new)?;
+    keys::reset(store, &user, new, &hash_password(new)?, account_key)?;
+    password_was_set(store, &user)?;
     // The link was sent to the account's address, or handed over by an
     // administrator: either way the account is vouched for.
     if !store.is_verified(&user.id)? {

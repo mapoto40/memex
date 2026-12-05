@@ -35,6 +35,7 @@ enum Main {
     Loading,
     NoBrains,
     MissingBrain,
+    LockedBrain(String),
     Folder(String),
     File(String),
     Missing(String),
@@ -85,6 +86,8 @@ pub fn Shell() -> impl IntoView {
         Page::Brain { path, .. } => {
             if state.tree_missing.get() {
                 Main::MissingBrain
+            } else if let Some(why) = state.tree_locked.get() {
+                Main::LockedBrain(why)
             } else if !state.tree_ready() {
                 Main::Loading
             } else if path.is_empty() {
@@ -170,6 +173,14 @@ pub fn Shell() -> impl IntoView {
             <Empty icon_name="brain" title=Signal::derive(|| t("ui-brain-missing")) hint=Signal::derive(|| t("ui-brain-missing-hint"))>
                 <a class="btn" href="/">{tr("ui-go-home")}</a>
             </Empty>
+        }
+            .into_any(),
+        Main::LockedBrain(why) => view! {
+            <div data-state="brain-locked">
+                <Empty icon_name="lock" title=Signal::derive(|| t("ui-brain-locked")) hint=Signal::derive(move || why.clone())>
+                    <a class="btn" href="/settings">{tr("ui-settings")}</a>
+                </Empty>
+            </div>
         }
             .into_any(),
         Main::Folder(path) => view! { <pages::folder::FolderView dir=path /> }.into_any(),

@@ -32,6 +32,8 @@ pub fn ModalHost() -> impl IntoView {
             Modal::Delete { path } => view! { <Delete path=path /> }.into_any(),
             Modal::Share { path } => view! { <ShareDialog path=path /> }.into_any(),
             Modal::NewBrain => view! { <NewBrain /> }.into_any(),
+            Modal::EncryptBrain { slug, name } => view! { <EncryptBrain slug=slug name=name /> }.into_any(),
+            Modal::RecoveryKey => view! { <RecoveryKeyDialog /> }.into_any(),
         })
     }
 }
@@ -326,22 +328,118 @@ fn Delete(path: String) -> impl IntoView {
     }
 }
 
+/// Shows the recovery key of the account, once, and records that it was
+/// saved. The password is asked again: a session left open must not be
+/// enough to replace the key that recovers an account.
+#[component]
+fn RecoveryKeySetup(on_done: Callback<()>) -> impl IntoView {
+    let state = app();
+    let password = RwSignal::new(String::new());
+    let key = RwSignal::new(None::<String>);
+    let saved = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+
+    let show = move |e: SubmitEvent| {
+        e.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let body = json!({ "password": password.get_untracked() });
+        spawn_local(async move {
+            match api::send::<_, RecoveryKey>("POST", "/me/recovery-key", &body).await {
+                Ok(res) => key.set(Some(res.recovery_key)),
+                Err(e) => error.set(Some(e.text())),
+            }
+            busy.set(false);
+        });
+    };
+    let confirm = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match api::exec("POST", "/me/recovery-key/confirm", None::<&serde_json::Value>).await {
+                Ok(()) => {
+                    state.load_me().await;
+                    on_done.run(());
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        {move || match key.get() {
+            None => view! {
+                <form class="form" data-form="recovery-password" on:submit=show>
+                    <p class="muted">{tr("ui-recovery-intro")}</p>
+                    <Field label="ui-current-password" value=password kind="password" autocomplete="current-password" name="recovery-password" required=true />
+                    <FormError error=error />
+                    <div class="dialog-actions">
+                        <button class="btn" type="button" on:click=move |_| close()>{tr("ui-cancel")}</button>
+                        <button class="btn primary" type="submit" disabled=move || busy.get()>{tr("ui-recovery-show")}</button>
+                    </div>
+                </form>
+            }
+                .into_any(),
+            Some(shown) => view! {
+                <div class="form" data-form="recovery-key">
+                    <p class="notice warn">{tr("ui-recovery-warning")}</p>
+                    <pre class="mono" data-recovery-key="" style="user-select:all;white-space:pre-wrap;word-break:break-all;font-size:15px">{shown}</pre>
+                    <label class="check">
+                        <input type="checkbox" name="recovery-saved" bind:checked=saved />
+                        <span>{tr("ui-recovery-saved")}</span>
+                    </label>
+                    <FormError error=error />
+                    <div class="dialog-actions">
+                        <button class="btn primary" type="button" data-action="recovery-confirm" disabled=move || !saved.get() || busy.get() on:click=confirm>{tr("ui-continue")}</button>
+                    </div>
+                </div>
+            }
+                .into_any(),
+        }}
+    }
+}
+
+/// A new recovery key for the account, from the settings.
+#[component]
+fn RecoveryKeyDialog() -> impl IntoView {
+    let state = app();
+    let done = Callback::new(move |_| {
+        state.success(tu("ui-recovery-done"));
+        close();
+    });
+    view! {
+        <Dialog title=Signal::derive(|| t("ui-recovery-title")) on_close=move |_| close()>
+            <RecoveryKeySetup on_done=done />
+        </Dialog>
+    }
+}
+
 #[component]
 fn NewBrain() -> impl IntoView {
     let state = app();
     let name = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    let encryption = state.me_untracked().and_then(|m| m.encryption).filter(|e| e.offered());
+    let offered = encryption.is_some();
+    let unlocked = encryption.as_ref().is_some_and(|e| e.unlocked);
+    let encrypted = RwSignal::new(unlocked && encryption.as_ref().is_some_and(|e| e.mode == "default"));
+    // The recovery key comes first, the first time.
+    let recovery = RwSignal::new(false);
 
-    let submit = move |e: SubmitEvent| {
-        e.prevent_default();
+    let create = move || {
         let typed = name.get_untracked().trim().to_string();
-        if typed.is_empty() || busy.get_untracked() {
-            return;
-        }
         busy.set(true);
+        let body = json!({ "name": typed, "encrypted": encrypted.get_untracked() });
         spawn_local(async move {
-            match api::send::<_, BrainEnvelope>("POST", "/brains", &json!({ "name": typed })).await {
+            match api::send::<_, BrainEnvelope>("POST", "/brains", &body).await {
                 Ok(res) => {
                     state.load_brains().await;
                     close();
@@ -352,18 +450,122 @@ fn NewBrain() -> impl IntoView {
             busy.set(false);
         });
     };
+    let submit = move |e: SubmitEvent| {
+        e.prevent_default();
+        if name.get_untracked().trim().is_empty() || busy.get_untracked() {
+            return;
+        }
+        let key_saved = state.me_untracked().and_then(|m| m.encryption).is_some_and(|e| e.recovery_key_saved);
+        if encrypted.get_untracked() && !key_saved {
+            recovery.set(true);
+        } else {
+            create();
+        }
+    };
+    let after_recovery = Callback::new(move |_| {
+        recovery.set(false);
+        create();
+    });
 
     view! {
-        <Dialog title=Signal::derive(|| t("ui-new-brain")) on_close=move |_| close()>
-            <form class="form" on:submit=submit>
+        <Dialog title=Signal::derive(move || if recovery.get() { t("ui-recovery-title") } else { t("ui-new-brain") }) on_close=move |_| close()>
+            <Show when=move || recovery.get()>
+                <RecoveryKeySetup on_done=after_recovery />
+            </Show>
+            <form class="form" on:submit=submit style:display=move || if recovery.get() { "none" } else { "" }>
                 <p class="muted">{tr("ui-new-brain-hint")}</p>
                 <Field label="ui-brain-name" value=name name="brain-name" required=true />
+                {offered.then(|| view! {
+                    <label class="check">
+                        <input type="checkbox" name="brain-encrypted" disabled=!unlocked bind:checked=encrypted />
+                        <span>{tr("ui-brain-encrypt-option")}</span>
+                    </label>
+                    <p class="muted" style="font-size:12px">
+                        {if unlocked { tr("ui-brain-encrypt-option-hint").into_any() } else { tr("ui-brain-encrypt-sign-in").into_any() }}
+                    </p>
+                })}
                 <FormError error=error />
                 <div class="dialog-actions">
                     <button class="btn" type="button" on:click=move |_| close()>{tr("ui-cancel")}</button>
                     <button class="btn primary" type="submit" disabled=move || busy.get()>{tr("ui-create")}</button>
                 </div>
             </form>
+        </Dialog>
+    }
+}
+
+/// "Encrypt this brain": what it does and what it costs, then the
+/// conversion, which has no way back.
+#[component]
+fn EncryptBrain(slug: String, name: String) -> impl IntoView {
+    let state = app();
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let understood = RwSignal::new(false);
+    let recovery = RwSignal::new(false);
+    let slug = StoredValue::new(slug);
+
+    let convert = move || {
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::exec("POST", &brain_api(&slug.get_value(), "/encrypt"), None::<&serde_json::Value>)
+                .await
+            {
+                Ok(()) => {
+                    state.load_me().await;
+                    state.load_brains().await;
+                    state.success(tu("ui-brain-encrypted-done"));
+                    close();
+                }
+                Err(e) => error.set(Some(e.text())),
+            }
+            busy.set(false);
+        });
+    };
+    let start = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        let key_saved = state.me_untracked().and_then(|m| m.encryption).is_some_and(|e| e.recovery_key_saved);
+        if key_saved {
+            convert();
+        } else {
+            recovery.set(true);
+        }
+    };
+    let after_recovery = Callback::new(move |_| {
+        recovery.set(false);
+        convert();
+    });
+
+    view! {
+        <Dialog title=Signal::derive(|| t("ui-brain-encrypt")) on_close=move |_| close()>
+            <Show when=move || recovery.get()>
+                <RecoveryKeySetup on_done=after_recovery />
+            </Show>
+            <div class="form" data-form="encrypt-brain" style:display=move || if recovery.get() { "none" } else { "" }>
+                <p>{ta("ui-brain-encrypt-intro", &[("name", &name)])}</p>
+                <ul class="muted">
+                    <li>{tr("ui-brain-encrypt-point-access")}</li>
+                    <li>{tr("ui-brain-encrypt-point-history")}</li>
+                    <li>{tr("ui-brain-encrypt-point-ai")}</li>
+                    <li>{tr("ui-brain-encrypt-point-password")}</li>
+                    <li>{tr("ui-brain-encrypt-point-final")}</li>
+                </ul>
+                <label class="check">
+                    <input type="checkbox" name="encrypt-understood" bind:checked=understood />
+                    <span>{tr("ui-brain-encrypt-understood")}</span>
+                </label>
+                <Show when=move || busy.get()><p class="muted">{tr("ui-brain-encrypt-working")}</p></Show>
+                <FormError error=error />
+                <div class="dialog-actions">
+                    <button class="btn" type="button" on:click=move |_| close()>{tr("ui-cancel")}</button>
+                    <button class="btn primary" type="button" data-action="confirm-encrypt" disabled=move || !understood.get() || busy.get() on:click=start>
+                        {tr("ui-brain-encrypt")}
+                    </button>
+                </div>
+            </div>
         </Dialog>
     }
 }

@@ -44,6 +44,7 @@ fn settings_json(state: &AppState, headers: &HeaderMap) -> Value {
         "max_storage_mb_per_member": hosting.max_storage_mb_per_member,
         "terms_url": hosting.terms_url,
         "privacy_url": hosting.privacy_url,
+        "brain_encryption": memex_auth::keys::encryption_mode(&state.svc.store),
     })
 }
 
@@ -67,6 +68,7 @@ struct SettingsPatch {
     max_storage_mb_per_member: Option<i64>,
     terms_url: Option<String>,
     privacy_url: Option<String>,
+    brain_encryption: Option<String>,
 }
 
 async fn patch_settings(
@@ -107,6 +109,9 @@ async fn patch_settings(
                 if let Some(url) = url {
                     admin::set_link(&svc.store, key, &url)?;
                 }
+            }
+            if let Some(mode) = b.brain_encryption {
+                admin::set_brain_encryption(&svc.store, &mode)?;
             }
             // Last, and after `allow_member_brains`: opening registration
             // turns that switch on, which must not be undone by the value

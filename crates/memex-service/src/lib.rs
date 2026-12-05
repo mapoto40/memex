@@ -7,6 +7,8 @@
 //! The code is synchronous; async callers use `spawn_blocking`.
 
 mod brains;
+mod convert;
+mod encryption;
 mod events;
 mod files;
 mod grants;
@@ -17,6 +19,7 @@ pub mod retrieve;
 pub mod semantic;
 
 pub use brains::{BrainInfo, TRASH_RETENTION_DAYS, WITH_ACCOUNT};
+pub use encryption::{KeyState, ENCRYPTED_IDLE_SECS};
 pub use events::Event;
 pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
 pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};
@@ -66,6 +69,8 @@ pub struct Service {
     ignore: std::sync::RwLock<Option<IgnoreRule>>,
     /// See [`Service::scope_admins`].
     admins_scoped: AtomicBool,
+    /// Encrypted brains whose keys are in memory.
+    open_brains: encryption::OpenBrains,
 }
 
 /// Decides whether a brain-relative path is left out of the index.
@@ -89,7 +94,7 @@ impl Service {
         let store = Arc::new(Store::open(&data_dir.join("memex.db"))?);
         let (events, _) = broadcast::channel(1024);
         let semantic = Arc::new(semantic::Semantic::new(store.clone(), data_dir));
-        Ok(Service {
+        let service = Service {
             store,
             data_dir: data_dir.to_path_buf(),
             brains_dir: std::sync::RwLock::new(brains_dir),
@@ -101,7 +106,10 @@ impl Service {
             write_locks: Mutex::default(),
             ignore: std::sync::RwLock::new(None),
             admins_scoped: AtomicBool::new(false),
-        })
+            open_brains: encryption::OpenBrains::default(),
+        };
+        service.finish_conversions();
+        Ok(service)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -190,7 +198,10 @@ impl Service {
         if let Some(v) = vaults.get(&brain.id) {
             return Ok(v.clone());
         }
-        let v = Arc::new(Vault::open(&self.brain_dir(brain), &self.history_dir(brain))?);
+        let v = Arc::new(match self.store.cipher(&brain.id)? {
+            None => Vault::open(&self.brain_dir(brain), &self.history_dir(brain))?,
+            Some(cipher) => Vault::open_sealed(&self.brain_dir(brain), &self.history_dir(brain), cipher)?,
+        });
         vaults.insert(brain.id.clone(), v.clone());
         Ok(v)
     }
@@ -200,7 +211,10 @@ impl Service {
         if let Some(i) = indexes.get(&brain.id) {
             return Ok(i.clone());
         }
-        let i = Arc::new(SearchIndex::open(&self.index_dir(brain))?);
+        let i = Arc::new(match self.store.cipher(&brain.id)? {
+            None => SearchIndex::open(&self.index_dir(brain))?,
+            Some(cipher) => SearchIndex::open_encrypted(&self.index_dir(brain), cipher.index_key())?,
+        });
         indexes.insert(brain.id.clone(), i.clone());
         Ok(i)
     }
@@ -231,6 +245,9 @@ impl Service {
 
     /// The rights of `p` on `brain`.
     pub fn access(&self, p: &Principal, brain: &Brain) -> Result<Access> {
+        if self.is_encrypted(brain) {
+            return self.encrypted_access(p, brain);
+        }
         if self.admin_reads_all(p) {
             return Ok(Access::new(p, &brain.id, Vec::new()));
         }
@@ -243,6 +260,14 @@ impl Service {
     /// its existence does not leak.
     pub fn open_brain(&self, p: &Principal, brain_id: &str) -> Result<(Brain, Access)> {
         let brain = self.store.get_brain(brain_id)?.ok_or_else(|| Error::not_found("brain"))?;
+        if self.is_encrypted(&brain) {
+            // Membership first, which needs no key: to anyone else the
+            // brain does not exist. A member without the key is told why.
+            if !self.is_member(p, &brain)?.any() {
+                return Err(Error::not_found("brain"));
+            }
+            self.unlock(p, &brain)?;
+        }
         let access = self.access(p, &brain)?;
         if !access.any() {
             return Err(Error::not_found("brain"));
@@ -295,7 +320,7 @@ pub(crate) fn require_first_party(p: &Principal) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 // The service is shared between request threads.
 const _: fn() = || {

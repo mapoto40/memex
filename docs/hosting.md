@@ -145,7 +145,8 @@ and through an AI client connected with their account.
 
 This is a rule of the application, not encryption. Whoever controls the
 machine, or holds a backup, can still read the files (see *What the
-operator can read*). It keeps the people who administer an instance from
+operator can read*). Brains their members chose to encrypt
+([encryption](encryption.md)) are the exception. It keeps the people who administer an instance from
 reading notes in the course of that work; it does not protect against the
 operator.
 
@@ -235,6 +236,10 @@ sudo memex config set trash_retention_days 90   # a public instance promising th
 | --- | --- | --- |
 | `trash_retention_days` | `0` | Days a deleted brain stays in the trash before it is destroyed. `0`: never. |
 
+A deleted encrypted brain is in the trash as ciphertext, next to an
+`encryption.json` that holds the sealed keys of its members; the same
+retention applies.
+
 The running server checks once an hour (and a few seconds after it
 starts). A brain that has been in the trash longer than the retention is
 removed from the disk, files and history together; the audit log records
@@ -263,9 +268,17 @@ What the retention does **not** cover:
 Be clear with your users about this; [security](security.md) has the full
 model.
 
-- Notes are stored as plain files. There is no encryption at rest and no
-  end-to-end encryption: whoever administers the server, or holds a
-  backup, can read everything.
+- Notes are stored as plain files unless their brain is encrypted:
+  whoever administers the server, or holds a backup, can read every brain
+  that is not.
+- If you offer encrypted brains (`brain_encryption`, see
+  [encryption](encryption.md)), the content, names and history of those
+  brains are unreadable from the disk, the database and backups, and by
+  administrator accounts. The server still holds their keys in memory
+  while it serves their members: this is encryption at rest, not a
+  guarantee against an operator who tampers with the running server. The
+  name of an encrypted brain, its members and the times of their changes
+  remain visible to you.
 - On a closed instance, administrator accounts can open every brain in
   the app. While sign-ups are open they cannot (see *Administrators on an
   open instance*); that limits the app, not the two points above and
@@ -286,8 +299,9 @@ data:
   what it is: what you can promise is the longer of the two delays;
 - restoring such a backup brings the deleted brain and account back to
   life. Delete them again after a restore;
-- backups contain every note in clear text: encrypt them and restrict who
-  can read them.
+- backups contain every note of the brains that are not encrypted in
+  clear text: encrypt them and restrict who can read them. Encrypted
+  brains are in the backup as ciphertext, with their sealed keys.
 
 ## Legal pages
 

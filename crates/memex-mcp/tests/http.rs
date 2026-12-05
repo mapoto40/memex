@@ -86,6 +86,7 @@ async fn env_mounted(mount: impl FnOnce(axum::Router) -> axum::Router) -> Env {
         restrictions: None,
         authorization: None,
         can_write: true,
+        keys: None,
     };
     let brain = service.create_brain(&admin, "Mon agence").unwrap();
     for (path, text) in [

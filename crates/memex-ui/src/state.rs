@@ -57,13 +57,32 @@ pub struct Toast {
 /// Dialogs opened from several places (explorer, palette, folder views).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
-    NewNote { dir: String },
-    NewFolder { dir: String },
-    Rename { path: String },
-    Move { path: String },
-    Delete { path: String },
-    Share { path: String },
+    NewNote {
+        dir: String,
+    },
+    NewFolder {
+        dir: String,
+    },
+    Rename {
+        path: String,
+    },
+    Move {
+        path: String,
+    },
+    Delete {
+        path: String,
+    },
+    Share {
+        path: String,
+    },
     NewBrain,
+    /// Encrypt the clear brain `slug`.
+    EncryptBrain {
+        slug: String,
+        name: String,
+    },
+    /// Show and save a (new) recovery key.
+    RecoveryKey,
 }
 
 /// Someone else recently changed a note.
@@ -95,6 +114,8 @@ pub struct AppState {
     /// Slug the tree was loaded for (empty while loading).
     pub tree_for: RwSignal<String>,
     pub tree_missing: RwSignal<bool>,
+    /// Why the brain being shown, an encrypted one, cannot be opened.
+    pub tree_locked: RwSignal<Option<String>>,
     pub seq: RwSignal<i64>,
     pub expanded: RwSignal<HashSet<String>>,
     pub tabs: RwSignal<Vec<String>>,
@@ -177,6 +198,7 @@ pub fn init() -> AppState {
         tree: RwSignal::new(Vec::new()),
         tree_for: RwSignal::new(String::new()),
         tree_missing: RwSignal::new(false),
+        tree_locked: RwSignal::new(None),
         seq: RwSignal::new(0),
         expanded: RwSignal::new(HashSet::new()),
         tabs: RwSignal::new(Vec::new()),
@@ -500,6 +522,7 @@ impl AppState {
         self.tree.set(Vec::new());
         self.tree_for.set(String::new());
         self.tree_missing.set(false);
+        self.tree_locked.set(None);
         self.seq.set(0);
         self.dirty.set(HashSet::new());
         self.tabs.set(util::store_get_json(&brain_key(slug, "tabs")).unwrap_or_default());
@@ -539,6 +562,7 @@ impl AppState {
                     self.seq.set(t.seq);
                 }
                 self.tree_missing.set(false);
+                self.tree_locked.set(None);
                 if self.tree_for.get_untracked() != slug {
                     self.tree_for.set(slug);
                 }
@@ -546,6 +570,11 @@ impl AppState {
             Err(e) => {
                 if e.is_not_found() {
                     self.tree_missing.set(true);
+                    self.tree_for.set(slug);
+                } else if e.code.starts_with("error-brain-") || e.code == "error-decrypt" {
+                    // An encrypted brain this session cannot open: said in
+                    // place of its content.
+                    self.tree_locked.set(Some(e.text()));
                     self.tree_for.set(slug);
                 } else if !e.is_unauthorized() && e.status != 0 {
                     self.error(&e);

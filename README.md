@@ -152,7 +152,7 @@ models/<id>/        embedding model of semantic search, when enabled
 - [Notifications](docs/notifications.md)
 - [Hosting for other people](docs/hosting.md): open sign-ups, quotas, privacy
 - [Semantic search](docs/semantic-search.md)
-- [Security model](docs/security.md)
+- [Security model](docs/security.md) · [Encrypted brains](docs/encryption.md)
 - [Desktop and mobile apps](docs/apps.md) · [How the desktop app works](docs/desktop.md)
 - [Releasing the desktop app](docs/desktop-release.md) · [Mobile builds and stores](docs/mobile.md)
 - [REST API](docs/api.md) · [Sync protocol](docs/sync-protocol.md)

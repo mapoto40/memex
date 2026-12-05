@@ -46,6 +46,7 @@ impl Service {
             restrictions: None,
             authorization: None,
             can_write: true,
+            keys: None,
         }
     }
 
@@ -173,6 +174,7 @@ impl Service {
                 restrictions: None,
                 authorization: None,
                 can_write: true,
+                keys: None,
             };
             let options = CommitOptions { found: true, moves, at: change.at };
             self.commit_with(&who, &brain, vec![op], "Synced change", &options)?;
@@ -193,7 +195,12 @@ impl Service {
                 continue;
             }
             let path = NotePath::parse(&f.path)?;
-            let Ok(bytes) = vault.read(&path) else { continue };
+            let bytes = match vault.read(&path) {
+                Ok(bytes) => bytes,
+                // An index missing what does not decrypt would look whole.
+                Err(e) if e.code == "error-decrypt" => return Err(e),
+                Err(_) => continue,
+            };
             let Ok(text) = String::from_utf8(bytes) else { continue };
             let links = if path.is_markdown() { extract_links(&text) } else { Vec::new() };
             self.store.set_links(&brain.id, &f.path, &links)?;
@@ -207,6 +214,11 @@ impl Service {
     pub fn reconcile_all(&self) -> Result<Vec<(String, ReconcileReport)>> {
         let mut out = Vec::new();
         for brain in self.store.list_brains()? {
+            // No key here: done when a member next opens the brain.
+            if self.is_encrypted(&brain) && !self.is_open(&brain.id) {
+                self.defer_maintenance(&brain)?;
+                continue;
+            }
             out.push((brain.slug.clone(), self.reconcile(&brain.id)?));
         }
         Ok(out)

@@ -1,6 +1,6 @@
 //! Bare git repository recording every change of a brain.
 
-use crate::FileOp;
+use crate::StoredOp;
 use gix::objs::tree::EntryKind;
 use gix::ObjectId;
 use memex_core::{Error, Result};
@@ -54,7 +54,7 @@ impl History {
     /// Returns the commit id and, for each op, its blob id.
     pub fn commit(
         &self,
-        ops: &[FileOp],
+        ops: &[StoredOp<'_>],
         author: &Author,
         message: &str,
     ) -> Result<(String, Vec<Option<String>>)> {
@@ -64,14 +64,14 @@ impl History {
         let mut editor = repo.edit_tree(base_tree).map_err(git_err)?;
         let mut blobs = Vec::with_capacity(ops.len());
         for op in ops {
-            match op {
-                FileOp::Put { path, bytes } => {
+            match &op.bytes {
+                Some(bytes) => {
                     let blob = repo.write_blob(bytes).map_err(git_err)?.detach();
-                    editor.upsert(path.as_str(), EntryKind::Blob, blob).map_err(git_err)?;
+                    editor.upsert(op.path.as_ref(), EntryKind::Blob, blob).map_err(git_err)?;
                     blobs.push(Some(blob.to_string()));
                 }
-                FileOp::Delete { path } => {
-                    editor.remove(path.as_str()).map_err(git_err)?;
+                None => {
+                    editor.remove(op.path.as_ref()).map_err(git_err)?;
                     blobs.push(None);
                 }
             }

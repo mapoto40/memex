@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use memex_core::{Error, Result};
+use memex_crypt::directory::EncryptedDirectory;
+use memex_crypt::stream::StreamKey;
 use serde::Serialize;
 use tantivy::collector::TopDocs;
 use tantivy::directory::{Directory, MmapDirectory};
@@ -21,6 +23,12 @@ use tantivy::tokenizer::{
     AsciiFoldingFilter, LowerCaser, RemoveLongFilter, SimpleTokenizer, TextAnalyzer, TokenStream,
 };
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError, Term};
+
+/// File of an encrypted index holding [`KEY_CHECK_VALUE`] under its key.
+const KEY_CHECK: &str = "memex.key";
+const KEY_CHECK_VALUE: &[u8] = b"memex search index";
+/// Empty file marking an encrypted index that must be rebuilt.
+const REBUILD_MARK: &str = "memex.rebuild";
 
 /// Name of the registered analyzer. Bump the suffix whenever the analysis
 /// chain or the schema changes: the schema mismatch triggers a rebuild.
@@ -158,6 +166,56 @@ impl SearchIndex {
         Self::try_open_in(directory.into()).map_err(|err| match err {
             OpenError::Rebuild(e) | OpenError::Fatal(e) => e,
         })
+    }
+
+    /// Opens or creates the index of an encrypted brain in `dir`: every
+    /// file of the index is encrypted under `key`.
+    ///
+    /// Nothing is ever wiped on the word of a key that might be the wrong
+    /// one. The directory holds a small value encrypted under the key of
+    /// the index: a key that does not open it is refused and the files are
+    /// left alone. Only when the key is proven right and the index still
+    /// does not open (damaged, or written with an older schema) is it
+    /// recreated empty, as [`SearchIndex::open`] does. An index created
+    /// empty is marked (see [`needs_rebuild`]) until the caller has fed it.
+    pub fn open_encrypted(dir: &Path, key: StreamKey) -> Result<SearchIndex> {
+        std::fs::create_dir_all(dir).map_err(internal)?;
+        let directory =
+            || MmapDirectory::open(dir).map(|d| EncryptedDirectory::new(d, key.clone())).map_err(internal);
+        let wrong_key = || Error::undecryptable("the search index");
+        let check = Path::new(KEY_CHECK);
+        let create_check = |directory: &EncryptedDirectory| -> Result<()> {
+            std::fs::write(dir.join(REBUILD_MARK), b"").map_err(internal)?;
+            directory.atomic_write(check, KEY_CHECK_VALUE).map_err(internal)
+        };
+        let encrypted = directory()?;
+        if dir.join(KEY_CHECK).exists() {
+            if !encrypted.atomic_read(check).is_ok_and(|value| value == KEY_CHECK_VALUE) {
+                return Err(wrong_key());
+            }
+        } else {
+            let holds_something = std::fs::read_dir(dir)
+                .map_err(internal)?
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry.file_name() != REBUILD_MARK);
+            // Files without their key check: not ours to judge.
+            if holds_something {
+                return Err(wrong_key());
+            }
+            create_check(&encrypted)?;
+        }
+        match Self::try_open_in(Box::new(encrypted)) {
+            Ok(index) => Ok(index),
+            Err(OpenError::Fatal(err)) => Err(err),
+            Err(OpenError::Rebuild(_)) => {
+                wipe_dir(dir)?;
+                let encrypted = directory()?;
+                create_check(&encrypted)?;
+                Self::try_open_in(Box::new(encrypted)).map_err(|err| match err {
+                    OpenError::Rebuild(e) | OpenError::Fatal(e) => e,
+                })
+            }
+        }
     }
 
     fn try_open(dir: &Path) -> std::result::Result<SearchIndex, OpenError> {
@@ -371,6 +429,27 @@ impl SearchIndex {
 }
 
 /// Removes every entry of `dir` (but not `dir` itself).
+/// True when the encrypted index in `dir` was created empty and has not
+/// been fed since: it must be rebuilt from the notes before it is trusted.
+pub fn needs_rebuild(dir: &Path) -> bool {
+    dir.join(REBUILD_MARK).exists()
+}
+
+/// Records that the encrypted index in `dir` holds every note again.
+pub fn mark_rebuilt(dir: &Path) -> Result<()> {
+    match std::fs::remove_file(dir.join(REBUILD_MARK)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(internal(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Asks for the encrypted index in `dir` to be rebuilt the next time its
+/// brain is opened. Needs no key.
+pub fn request_rebuild(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(internal)?;
+    std::fs::write(dir.join(REBUILD_MARK), b"").map_err(internal)
+}
+
 fn wipe_dir(dir: &Path) -> Result<()> {
     for entry in std::fs::read_dir(dir).map_err(internal)? {
         let path = entry.map_err(internal)?.path();

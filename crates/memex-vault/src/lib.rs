@@ -4,6 +4,10 @@
 //! kept in a *separate* bare git repository, written directly with `gix`: one
 //! commit per change, no index and no working tree involved.
 //!
+//! An encrypted brain is the same thing with unreadable names and contents:
+//! a vault opened with the brain's cipher translates on the way in and out,
+//! so the folder and the history only ever hold the encrypted form.
+//!
 //! This crate knows nothing about users or rights; callers must authorize
 //! first. It does guarantee that no operation escapes the brain folder.
 
@@ -16,10 +20,19 @@ pub use merge::{merge3, MergeOutcome};
 
 use history::History;
 use memex_core::{Error, NotePath, Result, MAX_FILE_SIZE};
+use memex_crypt::BrainCipher;
+use std::borrow::Cow;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// A write as it reaches the disk and the history: the stored path, and
+/// the stored bytes of a put.
+pub(crate) struct StoredOp<'a> {
+    pub path: Cow<'a, str>,
+    pub bytes: Option<Cow<'a, [u8]>>,
+}
 
 /// A write to apply to a brain.
 #[derive(Debug, Clone)]
@@ -58,25 +71,67 @@ pub struct Vault {
     history: History,
     /// Serializes writers: disk and history must advance together.
     write_lock: Mutex<()>,
+    /// Set for an encrypted brain.
+    cipher: Option<Arc<BrainCipher>>,
 }
 
 impl Vault {
     /// Opens the brain stored in `root`, creating the folder and its history
     /// repository (`git_dir`) if needed.
     pub fn open(root: &Path, git_dir: &Path) -> Result<Vault> {
+        Self::open_with(root, git_dir, None)
+    }
+
+    /// Opens an encrypted brain: names and contents go through `cipher`.
+    pub fn open_sealed(root: &Path, git_dir: &Path, cipher: Arc<BrainCipher>) -> Result<Vault> {
+        Self::open_with(root, git_dir, Some(cipher))
+    }
+
+    fn open_with(root: &Path, git_dir: &Path, cipher: Option<Arc<BrainCipher>>) -> Result<Vault> {
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
-        Ok(Vault { root, history: History::open(git_dir)?, write_lock: Mutex::new(()) })
+        Ok(Vault { root, history: History::open(git_dir)?, write_lock: Mutex::new(()), cipher })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// The path as it is stored: itself, or its encrypted form.
+    fn stored<'a>(&self, path: &'a NotePath) -> Result<Cow<'a, str>> {
+        match &self.cipher {
+            None => Ok(Cow::Borrowed(path.as_str())),
+            Some(cipher) => {
+                cipher.store_path(path.as_str()).map(Cow::Owned).map_err(|e| Error::from_crypt(e, "a path"))
+            }
+        }
+    }
+
+    /// What is stored for `bytes` at `stored_path`.
+    fn seal<'a>(&self, stored_path: &str, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+        match &self.cipher {
+            None => Cow::Borrowed(bytes),
+            Some(cipher) => Cow::Owned(cipher.seal_file(stored_path, bytes)),
+        }
+    }
+
+    /// What was stored at `stored_path`, readable again. Bytes that do not
+    /// open are an error: they are never returned as they are.
+    fn unseal(&self, stored_path: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        match &self.cipher {
+            None => Ok(bytes),
+            Some(cipher) => cipher.open_file(stored_path, &bytes).map_err(|e| Error::from_crypt(e, "a file")),
+        }
+    }
+
     /// Resolves `path` inside the brain, refusing to follow any symlink.
     fn resolve(&self, path: &NotePath) -> Result<PathBuf> {
+        self.resolve_stored(&self.stored(path)?)
+    }
+
+    fn resolve_stored(&self, stored: &str) -> Result<PathBuf> {
         let mut full = self.root.clone();
-        for seg in path.segments() {
+        for seg in stored.split('/').filter(|s| !s.is_empty()) {
             full.push(seg);
             match fs::symlink_metadata(&full) {
                 Ok(meta) if meta.file_type().is_symlink() => {
@@ -89,11 +144,12 @@ impl Vault {
     }
 
     pub fn read(&self, path: &NotePath) -> Result<Vec<u8>> {
-        let full = self.resolve(path)?;
+        let stored = self.stored(path)?;
+        let full = self.resolve_stored(&stored)?;
         if !full.is_file() {
             return Err(Error::not_found("file"));
         }
-        Ok(fs::read(full)?)
+        self.unseal(&stored, fs::read(full)?)
     }
 
     pub fn is_file(&self, path: &NotePath) -> bool {
@@ -141,18 +197,35 @@ impl Vault {
         Ok(())
     }
 
+    /// The ops as they are stored.
+    fn stored_ops<'a>(&self, ops: &'a [FileOp]) -> Result<Vec<StoredOp<'a>>> {
+        ops.iter()
+            .map(|op| {
+                if op.path().is_root() {
+                    return Err(Error::invalid("error-path-invalid", "the root is not a file"));
+                }
+                let path = self.stored(op.path())?;
+                let bytes = match op {
+                    FileOp::Put { bytes, .. } => Some(self.seal(&path, bytes)),
+                    FileOp::Delete { .. } => None,
+                };
+                Ok(StoredOp { path, bytes })
+            })
+            .collect()
+    }
+
     /// Applies `ops` to disk and records them as a single commit.
     pub fn apply(&self, ops: &[FileOp], author: &Author, message: &str) -> Result<Applied> {
         let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         // Validate everything before touching anything.
+        let stored = self.stored_ops(ops)?;
         let mut targets = Vec::with_capacity(ops.len());
-        for op in ops {
+        for (op, stored) in ops.iter().zip(&stored) {
             let path = op.path();
-            if path.is_root() {
-                return Err(Error::invalid("error-path-invalid", "the root is not a file"));
-            }
-            let full = self.resolve(path)?;
-            if let FileOp::Put { bytes, .. } = op {
+            let full = self.resolve_stored(&stored.path)?;
+            if let Some(bytes) = &stored.bytes {
+                // The limit holds for what is stored: an encrypted file is
+                // slightly larger than its content.
                 if bytes.len() as u64 > MAX_FILE_SIZE {
                     return Err(Error::new(
                         memex_core::ErrorKind::TooLarge,
@@ -176,12 +249,12 @@ impl Vault {
         }
 
         // History first: if this fails nothing changed on disk.
-        let (commit, blobs) = self.history.commit(ops, author, message)?;
+        let (commit, blobs) = self.history.commit(&stored, author, message)?;
 
-        for (op, full) in ops.iter().zip(&targets) {
-            match op {
-                FileOp::Put { bytes, .. } => write_atomic(full, bytes)?,
-                FileOp::Delete { .. } => match fs::remove_file(full) {
+        for (op, full) in stored.iter().zip(&targets) {
+            match &op.bytes {
+                Some(bytes) => write_atomic(full, bytes)?,
+                None => match fs::remove_file(full) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.into()),
@@ -199,16 +272,23 @@ impl Vault {
     /// is byte for byte what it was before it.
     pub fn record_found(&self, ops: &[FileOp], author: &Author, message: &str) -> Result<Applied> {
         let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
-        if ops.iter().any(|op| op.path().is_root()) {
-            return Err(Error::invalid("error-path-invalid", "the root is not a file"));
-        }
-        let (commit, blobs) = self.history.commit(ops, author, message)?;
+        let (commit, blobs) = self.history.commit(&self.stored_ops(ops)?, author, message)?;
         Ok(Applied { commit, blobs })
     }
 
     /// Reads a past version by git blob id.
     pub fn read_blob(&self, oid: &str) -> Result<Vec<u8>> {
+        if self.cipher.is_some() {
+            return Err(Error::internal("a version of an encrypted brain is read with its path"));
+        }
         self.history.read_blob(oid)
+    }
+
+    /// Reads the past version of `path` held by a git blob. An encrypted
+    /// version only opens at the path it was written for.
+    pub fn read_version(&self, path: &NotePath, oid: &str) -> Result<Vec<u8>> {
+        let bytes = self.history.read_blob(oid)?;
+        self.unseal(&self.stored(path)?, bytes)
     }
 
     /// Number of commits in the history (mostly for tests and status output).
@@ -218,6 +298,10 @@ impl Vault {
 
     /// Recursively lists files and folders, sorted by path. Symlinks and
     /// reserved names are skipped.
+    ///
+    /// In an encrypted brain, what does not carry an encrypted name is not
+    /// part of the brain and is skipped the same way; sizes are those of
+    /// the stored files.
     pub fn scan(&self) -> Result<Vec<DiskEntry>> {
         let mut out = Vec::new();
         self.scan_dir(&self.root, "", &mut out)?;
@@ -229,6 +313,14 @@ impl Vault {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else { continue };
+            let name = match &self.cipher {
+                None => name,
+                Some(_) if name.starts_with(".memex-tmp-") => continue,
+                Some(cipher) => match cipher.plain_path(&name) {
+                    Ok(plain) => plain,
+                    Err(_) => continue,
+                },
+            };
             let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             if NotePath::parse(&rel).is_err() {
                 continue;
@@ -415,5 +507,129 @@ mod tests {
         assert!(v.create_dir(&p("a")).is_err());
         // Nothing was committed by the failed attempts.
         assert_eq!(v.commit_count().unwrap(), 1);
+    }
+
+    fn sealed() -> (tempfile::TempDir, Vault, Arc<BrainCipher>) {
+        let dir = tempfile::tempdir().unwrap();
+        let cipher = Arc::new(BrainCipher::new("b1", &memex_crypt::BrainKey::generate()));
+        let v =
+            Vault::open_sealed(&dir.path().join("brain"), &dir.path().join("history.git"), cipher.clone())
+                .unwrap();
+        (dir, v, cipher)
+    }
+
+    /// Every file below `dir`, as `(path relative to dir, bytes)`.
+    fn files_below(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() {
+                    todo.push(e.path());
+                } else {
+                    let rel = e.path().strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+                    out.push((rel, fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        out
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn a_sealed_vault_stores_nothing_readable() {
+        let (d, v, cipher) = sealed();
+        let a = v
+            .apply(
+                &[FileOp::Put {
+                    path: p("Clients/Martin/brief.md"),
+                    bytes: b"the zanzibar contract".to_vec(),
+                }],
+                &author(),
+                "create",
+            )
+            .unwrap();
+        v.create_dir(&p("Archive vide")).unwrap();
+        v.apply(
+            &[FileOp::Put { path: p("Clients/Martin/brief.md"), bytes: b"zanzibar, second draft".to_vec() }],
+            &author(),
+            "edit",
+        )
+        .unwrap();
+        // Through the vault everything reads as it was written.
+        assert_eq!(v.read(&p("Clients/Martin/brief.md")).unwrap(), b"zanzibar, second draft");
+        assert_eq!(
+            v.read_version(&p("Clients/Martin/brief.md"), a.blobs[0].as_ref().unwrap()).unwrap(),
+            b"the zanzibar contract"
+        );
+        assert!(v.is_file(&p("Clients/Martin/brief.md")) && v.is_dir(&p("Clients/Martin")));
+        let seen: Vec<_> = v.scan().unwrap().into_iter().map(|e| (e.path, e.is_dir)).collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("Archive vide".to_string(), true),
+                ("Clients".to_string(), true),
+                ("Clients/Martin".to_string(), true),
+                ("Clients/Martin/brief.md".to_string(), false),
+            ]
+        );
+        // On disk: no name and no word, in the folder or in the history.
+        let on_disk = files_below(d.path());
+        assert!(on_disk.len() > 3);
+        for (name, bytes) in &on_disk {
+            for marker in ["Clients", "Martin", "brief", "Archive", "zanzibar"] {
+                assert!(!name.contains(marker), "{name}");
+                assert!(!contains(bytes, marker.as_bytes()), "{marker} in {name}");
+            }
+        }
+        let stored = cipher.store_path("Clients/Martin/brief.md").unwrap();
+        assert!(d.path().join("brain").join(&stored).is_file());
+
+        v.apply(&[FileOp::Delete { path: p("Clients/Martin/brief.md") }], &author(), "delete").unwrap();
+        assert!(v.read(&p("Clients/Martin/brief.md")).is_err());
+        v.remove_empty_dir(&p("Clients")).unwrap();
+        assert!(!v.is_dir(&p("Clients")));
+    }
+
+    #[test]
+    fn a_sealed_file_opens_only_where_it_was_written_and_with_its_key() {
+        let (d, v, cipher) = sealed();
+        let put = |path: &str, text: &str| {
+            v.apply(&[FileOp::Put { path: p(path), bytes: text.as_bytes().to_vec() }], &author(), "m")
+                .unwrap()
+        };
+        let a = put("a.md", "content of a");
+        put("b.md", "content of b");
+        let at = |path: &str| d.path().join("brain").join(cipher.store_path(path).unwrap());
+        // The stored file of `b` put in place of `a`.
+        fs::copy(at("b.md"), at("a.md")).unwrap();
+        assert_eq!(v.read(&p("a.md")).unwrap_err().code, "error-decrypt");
+        assert_eq!(v.read(&p("b.md")).unwrap(), b"content of b");
+        // A version does not open under another path either.
+        assert!(v.read_version(&p("b.md"), a.blobs[0].as_ref().unwrap()).is_err());
+        assert!(v.read_blob(a.blobs[0].as_ref().unwrap()).is_err());
+
+        // Another key reads nothing, lists nothing, and destroys nothing.
+        let other = Arc::new(BrainCipher::new("b1", &memex_crypt::BrainKey::generate()));
+        let wrong =
+            Vault::open_sealed(&d.path().join("brain"), &d.path().join("history.git"), other).unwrap();
+        assert!(wrong.read(&p("b.md")).is_err());
+        assert!(wrong.scan().unwrap().is_empty());
+        assert_eq!(v.read(&p("b.md")).unwrap(), b"content of b");
+
+        // A file that was not written by the vault is not part of the brain.
+        fs::write(d.path().join("brain/notes.md"), "plain").unwrap();
+        assert_eq!(v.scan().unwrap().len(), 2);
+
+        let long = format!("{}.md", "n".repeat(173));
+        assert_eq!(
+            v.apply(&[FileOp::Put { path: p(&long), bytes: vec![] }], &author(), "m").unwrap_err().code,
+            "error-name-too-long"
+        );
+        put(&long[1..], "fits");
     }
 }

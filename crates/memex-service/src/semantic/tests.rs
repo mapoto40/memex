@@ -33,6 +33,7 @@ fn user(svc: &Service, name: &str, role: Role) -> Principal {
         restrictions: None,
         authorization: None,
         can_write: true,
+        keys: None,
     }
 }
 

@@ -610,6 +610,8 @@ pub fn Reset(token: String) -> impl IntoView {
     let state = app();
     let info = RwSignal::new(None::<Result<ResetInfo, String>>);
     let password = RwSignal::new(String::new());
+    let recovery_key = RwSignal::new(String::new());
+    let forfeit = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let token = StoredValue::new(token);
@@ -629,7 +631,11 @@ pub fn Reset(token: String) -> impl IntoView {
         }
         busy.set(true);
         error.set(None);
-        let body = json!({ "password": password.get_untracked() });
+        let body = json!({
+            "password": password.get_untracked(),
+            "recovery_key": recovery_key.get_untracked().trim(),
+            "forfeit_encrypted": forfeit.get_untracked(),
+        });
         spawn_local(async move {
             let path = format!("/password-reset/{}", util::encode_query(&token.get_value()));
             match api::send::<_, UserEnvelope>("POST", &path, &body).await {
@@ -659,6 +665,7 @@ pub fn Reset(token: String) -> impl IntoView {
                 }
                 Some(Ok(i)) => {
                     let who = i.email.clone();
+                    let at_stake = i.encrypted_brains;
                     view! {
                         <form class="form" on:submit=submit>
                             <h1>{tr("ui-reset-title")}</h1>
@@ -672,8 +679,24 @@ pub fn Reset(token: String) -> impl IntoView {
                                 required=true
                                 hint=Signal::derive(|| t("ui-password-hint"))
                             />
+                            {(at_stake > 0).then(|| view! {
+                                <div data-panel="reset-encrypted">
+                                    <p class="notice warn">{ta("ui-reset-encrypted-warning", &[("n", &at_stake.to_string())])}</p>
+                                    <Field
+                                        label="ui-recovery-key"
+                                        value=recovery_key
+                                        name="recovery_key"
+                                        hint=Signal::derive(|| t("ui-reset-recovery-hint"))
+                                    />
+                                    <label class="check">
+                                        <input type="checkbox" name="forfeit_encrypted" bind:checked=forfeit />
+                                        <span>{tr("ui-reset-forfeit")}</span>
+                                    </label>
+                                </div>
+                            })}
                             <FormError error=error />
-                            <button class="btn primary block" type="submit" disabled=move || busy.get()>
+                            <button class="btn primary block" type="submit"
+                                disabled=move || busy.get() || (at_stake > 0 && recovery_key.get().trim().is_empty() && !forfeit.get())>
                                 {tr("ui-reset-submit")}
                             </button>
                         </form>

@@ -11,23 +11,30 @@ mod schema;
 
 pub mod embeddings;
 pub mod files;
+pub mod keys;
 pub mod notify;
 pub mod oauth;
 pub mod users;
 
 pub use embeddings::*;
 pub use files::*;
+pub use keys::*;
 pub use notify::*;
 pub use oauth::*;
 pub use users::*;
 
 use memex_core::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Brain id → whether what is stored for it is encrypted.
+    encrypted: RwLock<HashMap<String, bool>>,
+    /// The ciphers of the encrypted brains that are open.
+    ciphers: RwLock<HashMap<String, Arc<memex_crypt::BrainCipher>>>,
 }
 
 /// The database holds password hashes, token hashes and channel
@@ -94,7 +101,8 @@ impl Store {
              PRAGMA case_sensitive_like = ON;",
         )
         .map_err(db_err)?;
-        let store = Store { conn: Mutex::new(conn) };
+        let store =
+            Store { conn: Mutex::new(conn), encrypted: RwLock::default(), ciphers: RwLock::default() };
         store.migrate()?;
         Ok(store)
     }

@@ -503,6 +503,7 @@ mod tests {
             restrictions: None,
             authorization: None,
             can_write: true,
+            keys: None,
         }
     }
 

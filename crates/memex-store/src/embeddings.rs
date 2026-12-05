@@ -6,8 +6,41 @@
 //! file index, so there is no separate queue that could be lost or drift.
 
 use crate::{db_err, Store};
-use memex_core::Result;
+use memex_core::{Error, Result};
+use memex_crypt::BrainCipher;
 use rusqlite::params;
+
+/// Pages at least this long are decrypted on several threads.
+const PARALLEL_FROM: usize = 256;
+const DECRYPT_THREADS: usize = 4;
+
+/// Where a vector belongs: the content it was computed from and its
+/// position there. A moved note keeps its vectors; other content does not
+/// open them.
+fn vector_place(stored_hash: &str, chunk: i64) -> String {
+    format!("{stored_hash}:{chunk}")
+}
+
+fn open_vectors(cipher: &BrainCipher, rows: &mut [(EmbeddingRow, String)]) -> Result<()> {
+    let open = |rows: &mut [(EmbeddingRow, String)]| -> Result<()> {
+        for (row, stored_hash) in rows {
+            row.vector = cipher
+                .open_value("vector", &vector_place(stored_hash, i64::from(row.chunk)), &row.vector)
+                .map_err(|e| Error::from_crypt(e, "a vector"))?;
+        }
+        Ok(())
+    };
+    if rows.len() < PARALLEL_FROM {
+        return open(rows);
+    }
+    let per_thread = rows.len().div_ceil(DECRYPT_THREADS);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = rows.chunks_mut(per_thread).map(|part| scope.spawn(|| open(part))).collect();
+        workers
+            .into_iter()
+            .try_for_each(|w| w.join().unwrap_or_else(|_| Err(Error::internal("decryption thread"))))
+    })
+}
 
 /// One chunk of a note about to be stored.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +76,26 @@ pub struct EmbeddingRow {
 impl Store {
     /// The embedded notes of a brain, one entry per note, sorted by path.
     pub fn embedding_states(&self, brain_id: &str) -> Result<Vec<EmbeddingState>> {
+        let codec = self.codec(brain_id)?;
+        let states = self.stored_embedding_states(brain_id)?;
+        if codec.0.is_none() {
+            return Ok(states);
+        }
+        let mut states = states
+            .into_iter()
+            .map(|s| {
+                Ok(EmbeddingState {
+                    path: codec.path_out(s.path)?,
+                    hash: codec.hash_out(s.hash)?,
+                    model: s.model,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        states.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(states)
+    }
+
+    fn stored_embedding_states(&self, brain_id: &str) -> Result<Vec<EmbeddingState>> {
         let conn = self.conn();
         // Every chunk of a note carries the same hash and model: they are
         // always replaced together.
@@ -69,6 +122,17 @@ impl Store {
         model: &str,
         chunks: &[NewEmbedding],
     ) -> Result<()> {
+        let codec = self.codec(brain_id)?;
+        let (path, hash) = (codec.path_in(path)?, codec.hash_in(hash)?);
+        let sealed: Option<Vec<Vec<u8>>> = codec.0.as_ref().map(|cipher| {
+            chunks
+                .iter()
+                .enumerate()
+                .map(|(index, chunk)| {
+                    cipher.seal_value("vector", &vector_place(&hash, index as i64), &chunk.vector)
+                })
+                .collect()
+        });
         self.tx(|c| {
             c.execute("DELETE FROM embeddings WHERE brain_id = ?1 AND path = ?2", params![brain_id, path])?;
             let mut insert = c.prepare(
@@ -84,7 +148,7 @@ impl Store {
                     chunk.end as i64,
                     hash,
                     model,
-                    chunk.vector
+                    sealed.as_ref().map_or(&chunk.vector, |sealed| &sealed[index])
                 ])?;
             }
             Ok(())
@@ -96,6 +160,8 @@ impl Store {
     /// duplicated: identical text needs no new inference. Returns the number
     /// of chunks copied.
     pub fn copy_embeddings(&self, brain_id: &str, from: &str, to: &str) -> Result<usize> {
+        let codec = self.codec(brain_id)?;
+        let (from, to) = (codec.path_in(from)?, codec.path_in(to)?);
         self.tx(|c| {
             c.execute("DELETE FROM embeddings WHERE brain_id = ?1 AND path = ?2", params![brain_id, to])?;
             c.execute(
@@ -109,6 +175,7 @@ impl Store {
 
     /// Drops the chunks of one note. Returns the number of chunks removed.
     pub fn delete_embeddings(&self, brain_id: &str, path: &str) -> Result<usize> {
+        let path = self.codec(brain_id)?.path_in(path)?;
         self.conn()
             .execute("DELETE FROM embeddings WHERE brain_id = ?1 AND path = ?2", params![brain_id, path])
             .map_err(db_err)
@@ -156,27 +223,45 @@ impl Store {
         after: Option<(&str, u32)>,
         limit: usize,
     ) -> Result<Vec<EmbeddingRow>> {
-        let conn = self.conn();
-        let (after_path, after_chunk) = after.map_or(("", -1i64), |(path, chunk)| (path, i64::from(chunk)));
-        let mut st = conn
-            .prepare(
-                "SELECT path, chunk, start_byte, end_byte, vector FROM embeddings
-                 WHERE brain_id = ?1 AND model = ?2 AND (path, chunk) > (?3, ?4)
-                 ORDER BY path, chunk LIMIT ?5",
-            )
-            .map_err(db_err)?;
-        let rows = st
-            .query_map(params![brain_id, model, after_path, after_chunk, limit as i64], |r| {
-                Ok(EmbeddingRow {
-                    path: r.get(0)?,
-                    chunk: r.get::<_, i64>(1)? as u32,
-                    start: r.get::<_, i64>(2)? as usize,
-                    end: r.get::<_, i64>(3)? as usize,
-                    vector: r.get(4)?,
-                })
-            })
-            .map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let codec = self.codec(brain_id)?;
+        let after_path = after.map(|(path, _)| codec.path_in(path)).transpose()?;
+        let after_chunk = after.map_or(-1i64, |(_, chunk)| i64::from(chunk));
+        let mut rows: Vec<(EmbeddingRow, String)> = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare(
+                    "SELECT path, chunk, start_byte, end_byte, vector, hash FROM embeddings
+                     WHERE brain_id = ?1 AND model = ?2 AND (path, chunk) > (?3, ?4)
+                     ORDER BY path, chunk LIMIT ?5",
+                )
+                .map_err(db_err)?;
+            let rows = st
+                .query_map(
+                    params![brain_id, model, after_path.as_deref().unwrap_or(""), after_chunk, limit as i64],
+                    |r| {
+                        Ok((
+                            EmbeddingRow {
+                                path: r.get(0)?,
+                                chunk: r.get::<_, i64>(1)? as u32,
+                                start: r.get::<_, i64>(2)? as usize,
+                                end: r.get::<_, i64>(3)? as usize,
+                                vector: r.get(4)?,
+                            },
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        // The database is free again: the rest is this caller's time only.
+        if let Some(cipher) = &codec.0 {
+            open_vectors(cipher, &mut rows)?;
+            for (row, _) in &mut rows {
+                row.path = codec.path_out(std::mem::take(&mut row.path))?;
+            }
+        }
+        Ok(rows.into_iter().map(|(row, _)| row).collect())
     }
 }
 

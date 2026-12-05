@@ -3432,6 +3432,7 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "memex-core",
+ "memex-crypt",
  "memex-store",
  "rand 0.9.5",
  "reqwest",
@@ -3492,6 +3493,7 @@ name = "memex-core"
 version = "0.1.0-rc.3"
 dependencies = [
  "blake3",
+ "memex-crypt",
  "serde",
  "uuid",
 ]
@@ -3506,14 +3508,7 @@ dependencies = [
  "chacha20poly1305",
  "hex",
  "hkdf",
- "memex-auth",
- "memex-core",
  "memex-crypt",
- "memex-embed",
- "memex-search",
- "memex-service",
- "memex-store",
- "memex-vault",
  "rand 0.9.5",
  "sha2 0.10.9",
  "tantivy",
@@ -3624,6 +3619,7 @@ name = "memex-search"
 version = "0.1.0-rc.3"
 dependencies = [
  "memex-core",
+ "memex-crypt",
  "serde",
  "tantivy",
  "tempfile",
@@ -3635,6 +3631,7 @@ version = "0.1.0-rc.3"
 dependencies = [
  "flate2",
  "memex-core",
+ "memex-crypt",
  "memex-embed",
  "memex-search",
  "memex-store",
@@ -3653,6 +3650,7 @@ name = "memex-store"
 version = "0.1.0-rc.3"
 dependencies = [
  "memex-core",
+ "memex-crypt",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3687,6 +3685,7 @@ dependencies = [
  "diffy",
  "gix",
  "memex-core",
+ "memex-crypt",
  "tempfile",
 ]
 

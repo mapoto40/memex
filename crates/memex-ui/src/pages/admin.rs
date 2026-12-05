@@ -744,12 +744,23 @@ fn BrainsAdmin() -> impl IntoView {
                         {move || state.brains.get().into_iter().map(|b| {
                             let brain = StoredValue::new(b.clone());
                             let owner = b.level >= Level::Owner;
+                            // Offered to the owner of a clear brain, by a
+                            // session that holds the account key.
+                            let can_encrypt = owner
+                                && !b.encrypted
+                                && state.me().and_then(|m| m.encryption).is_some_and(|e| e.offered() && e.unlocked);
                             view! {
                                 <tr data-brain=b.slug.clone()>
-                                    <td><a href=crate::state::url_for(&b.slug, "")>{b.name.clone()}</a></td>
+                                    <td><a href=crate::state::url_for(&b.slug, "")>{b.name.clone()}</a>{b.encrypted.then(|| view! { <span class="muted" data-badge="encrypted" title=t("ui-brain-encrypted") style="display:inline-grid;vertical-align:middle;margin-left:6px">{icon("lock")}</span> })}</td>
                                     <td class="hide-m mono muted">{b.slug.clone()}</td>
                                     <td>{b.file_count}</td>
                                     <td class="actions">
+                                        {can_encrypt.then(|| view! {
+                                            <button class="btn small" type="button" data-action="encrypt" on:click=move |_| {
+                                                let b = brain.get_value();
+                                                state.modal.set(Some(Modal::EncryptBrain { slug: b.slug, name: b.name }));
+                                            }>{if b.converting { tr("ui-brain-encrypt-resume") } else { tr("ui-brain-encrypt") }}</button>
+                                        })}
                                         {owner.then(|| view! {
                                             <button class="btn small" type="button" data-action="rename" on:click=move |_| {
                                                 error.set(None);
@@ -1298,6 +1309,7 @@ fn InstanceSettings() -> impl IntoView {
     let loaded = RwSignal::new(None::<AdminSettings>);
     let name = RwSignal::new(String::new());
     let allow = RwSignal::new(false);
+    let encryption = RwSignal::new(String::from("off"));
     let error = RwSignal::new(None::<String>);
 
     spawn_local(async move {
@@ -1305,6 +1317,9 @@ fn InstanceSettings() -> impl IntoView {
             Ok(s) => {
                 name.set(s.instance_name.clone());
                 allow.set(s.allow_member_brains);
+                if !s.brain_encryption.is_empty() {
+                    encryption.set(s.brain_encryption.clone());
+                }
                 loaded.set(Some(s));
             }
             Err(e) => {
@@ -1316,7 +1331,11 @@ fn InstanceSettings() -> impl IntoView {
 
     let save = move |e: SubmitEvent| {
         e.prevent_default();
-        let body = json!({ "instance_name": name.get_untracked().trim(), "allow_member_brains": allow.get_untracked() });
+        let body = json!({
+            "instance_name": name.get_untracked().trim(),
+            "allow_member_brains": allow.get_untracked(),
+            "brain_encryption": encryption.get_untracked(),
+        });
         spawn_local(async move {
             match api::send::<_, AdminSettings>("PATCH", "/admin/settings", &body).await {
                 Ok(s) => {
@@ -1341,6 +1360,17 @@ fn InstanceSettings() -> impl IntoView {
                         <input type="checkbox" name="allow_member_brains" bind:checked=allow />
                         <span>{tr("ui-allow-member-brains")}</span>
                     </label>
+                    <Show when=move || !state.is_desktop()>
+                        <label class="field" style="max-width:420px">
+                            <span class="field-label">{tr("ui-admin-brain-encryption")}</span>
+                            <select name="brain_encryption" prop:value=move || encryption.get() on:change=move |e| encryption.set(event_target_value(&e))>
+                                <option value="off">{tr("ui-admin-brain-encryption-off")}</option>
+                                <option value="optional">{tr("ui-admin-brain-encryption-optional")}</option>
+                                <option value="default">{tr("ui-admin-brain-encryption-default")}</option>
+                            </select>
+                            <span class="muted" style="font-size:12px">{tr("ui-admin-brain-encryption-hint")}</span>
+                        </label>
+                    </Show>
                     <dl class="kv">
                         <dt>{tr("ui-public-url")}</dt>
                         <dd>

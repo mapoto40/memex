@@ -241,6 +241,15 @@ Notes on these figures:
   writing tool answers with a permission error.
 - **Everything is attributed.** Each change made by an AI is recorded in the history with
   the user's name, the interface (`mcp`) and the name of the AI client.
+- **Encrypted brains.** A connected AI reads and writes an
+  [encrypted brain](encryption.md) like any other when the user ticked it
+  on the consent screen: its tokens carry the key of that brain. A
+  connection approved before the brain was encrypted, or before the user
+  could open it, gets an error asking to reconnect: revoke it in
+  **Settings → Connected AIs** and connect the client again. A brain the
+  user cannot open at consent time (signed in without the password) is
+  not offered on the consent screen. `create_brain` never creates an
+  encrypted brain.
 - **Revocation.** Open **Settings → Connected AIs** in Memex to see every connected client,
   what it may access and when it was last used, and to revoke it. Revocation is immediate:
   the next request of that client is refused.

@@ -1,9 +1,98 @@
 //! File index, change log and link graph of a brain.
 
 use crate::{db_err, users::like_prefix, Store};
-use memex_core::{Change, ChangeOp, FileMeta, Result};
+use memex_core::{Change, ChangeOp, Error, FileMeta, Result};
+use memex_crypt::BrainCipher;
 use rusqlite::{params, OptionalExtension, Row};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Translates the paths and hashes of one brain between what callers see
+/// and what is stored. For a clear brain both are the same thing.
+pub(crate) struct Codec(pub(crate) Option<Arc<BrainCipher>>);
+
+impl Codec {
+    pub(crate) fn path_in<'a>(&self, plain: &'a str) -> Result<Cow<'a, str>> {
+        match &self.0 {
+            None => Ok(Cow::Borrowed(plain)),
+            Some(cipher) => {
+                cipher.store_path(plain).map(Cow::Owned).map_err(|e| Error::from_crypt(e, "a path"))
+            }
+        }
+    }
+
+    pub(crate) fn path_out(&self, stored: String) -> Result<String> {
+        match &self.0 {
+            None => Ok(stored),
+            Some(cipher) => cipher.plain_path(&stored).map_err(|e| Error::from_crypt(e, "a path")),
+        }
+    }
+
+    pub(crate) fn hash_in<'a>(&self, plain: &'a str) -> Result<Cow<'a, str>> {
+        match &self.0 {
+            None => Ok(Cow::Borrowed(plain)),
+            Some(cipher) => {
+                cipher.store_hash(plain).map(Cow::Owned).map_err(|e| Error::from_crypt(e, "a hash"))
+            }
+        }
+    }
+
+    pub(crate) fn hash_out(&self, stored: String) -> Result<String> {
+        match &self.0 {
+            None => Ok(stored),
+            Some(cipher) => cipher.plain_hash(&stored).map_err(|e| Error::from_crypt(e, "a hash")),
+        }
+    }
+
+    fn opt_path_in(&self, plain: &Option<String>) -> Result<Option<String>> {
+        plain.as_deref().map(|p| self.path_in(p).map(Cow::into_owned)).transpose()
+    }
+
+    fn opt_path_out(&self, stored: Option<String>) -> Result<Option<String>> {
+        stored.map(|p| self.path_out(p)).transpose()
+    }
+
+    fn opt_hash_out(&self, stored: Option<String>) -> Result<Option<String>> {
+        stored.map(|h| self.hash_out(h)).transpose()
+    }
+
+    fn file_out(&self, mut file: FileMeta) -> Result<FileMeta> {
+        if self.0.is_some() {
+            file.path = self.path_out(file.path)?;
+            file.hash = self.hash_out(file.hash)?;
+        }
+        Ok(file)
+    }
+
+    fn files_out(&self, files: Vec<FileMeta>) -> Result<Vec<FileMeta>> {
+        if self.0.is_none() {
+            return Ok(files);
+        }
+        let mut files = files.into_iter().map(|f| self.file_out(f)).collect::<Result<Vec<_>>>()?;
+        // Stored names sort differently from the names they stand for.
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
+    fn change_out(&self, mut change: Change) -> Result<Change> {
+        if self.0.is_some() {
+            change.path = self.path_out(change.path)?;
+            change.hash = self.opt_hash_out(change.hash)?;
+            change.prev_hash = self.opt_hash_out(change.prev_hash)?;
+            change.moved_from = self.opt_path_out(change.moved_from)?;
+            change.moved_to = self.opt_path_out(change.moved_to)?;
+        }
+        Ok(change)
+    }
+
+    fn changes_out(&self, changes: Vec<Change>) -> Result<Vec<Change>> {
+        if self.0.is_none() {
+            return Ok(changes);
+        }
+        changes.into_iter().map(|c| self.change_out(c)).collect()
+    }
+}
 
 /// A change about to be appended to a brain's log.
 #[derive(Debug, Clone)]
@@ -61,9 +150,54 @@ fn change_from(r: &Row<'_>) -> rusqlite::Result<Change> {
 }
 
 impl Store {
+    pub(crate) fn codec(&self, brain_id: &str) -> Result<Codec> {
+        Ok(Codec(self.cipher(brain_id)?))
+    }
+
     /// Appends changes to the log and updates the file index, atomically.
     /// Returns the recorded entries with their sequence numbers.
     pub fn record_changes(&self, brain_id: &str, changes: &[NewChange]) -> Result<Vec<Change>> {
+        let codec = self.codec(brain_id)?;
+        if codec.0.is_none() {
+            return self.record_stored_changes(brain_id, changes, false);
+        }
+        let stored = changes
+            .iter()
+            .map(|ch| {
+                Ok(NewChange {
+                    path: codec.path_in(&ch.path)?.into_owned(),
+                    hash: ch.hash.as_deref().map(|h| codec.hash_in(h).map(Cow::into_owned)).transpose()?,
+                    moved_from: codec.opt_path_in(&ch.moved_from)?,
+                    moved_to: codec.opt_path_in(&ch.moved_to)?,
+                    ..ch.clone()
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let recorded = self.record_stored_changes(brain_id, &stored, true)?;
+        // What the caller gets back is what it gave, not what was stored.
+        recorded
+            .into_iter()
+            .zip(changes)
+            .map(|(done, given)| {
+                Ok(Change {
+                    path: given.path.clone(),
+                    hash: given.hash.clone(),
+                    prev_hash: codec.opt_hash_out(done.prev_hash)?,
+                    moved_from: given.moved_from.clone(),
+                    moved_to: given.moved_to.clone(),
+                    ..done
+                })
+            })
+            .collect()
+    }
+
+    /// [`Store::record_changes`] on values as they are stored.
+    fn record_stored_changes(
+        &self,
+        brain_id: &str,
+        changes: &[NewChange],
+        sealed: bool,
+    ) -> Result<Vec<Change>> {
         let now = memex_core::now();
         self.tx(|c| {
             let mut seq: i64 =
@@ -128,8 +262,9 @@ impl Store {
                              WHERE brain_id = ?1 AND path = ?2",
                             params![brain_id, ch.path, seq, ch.author_name, at],
                         )?;
+                        let links = if sealed { "sealed_links" } else { "links" };
                         c.execute(
-                            "DELETE FROM links WHERE brain_id = ?1 AND src_path = ?2",
+                            &format!("DELETE FROM {links} WHERE brain_id = ?1 AND src_path = ?2"),
                             params![brain_id, ch.path],
                         )?;
                     }
@@ -161,27 +296,33 @@ impl Store {
 
     /// Live (non-deleted) file entry.
     pub fn get_file(&self, brain_id: &str, path: &str) -> Result<Option<FileMeta>> {
-        self.conn()
+        let codec = self.codec(brain_id)?;
+        let path = codec.path_in(path)?;
+        let file = self
+            .conn()
             .query_row(
                 "SELECT * FROM files WHERE brain_id = ?1 AND path = ?2 AND deleted = 0",
                 params![brain_id, path],
                 file_from,
             )
             .optional()
-            .map_err(db_err)
+            .map_err(db_err)?;
+        file.map(|f| codec.file_out(f)).transpose()
     }
 
     /// Last modification time of the live files among `paths`. Paths that
     /// hold no file are absent from the answer.
     pub fn file_times(&self, brain_id: &str, paths: &[&str]) -> Result<HashMap<String, i64>> {
+        let codec = self.codec(brain_id)?;
+        let stored = paths.iter().map(|p| codec.path_in(p)).collect::<Result<Vec<_>>>()?;
         let conn = self.conn();
         let mut st = conn
             .prepare_cached("SELECT updated_at FROM files WHERE brain_id = ?1 AND path = ?2 AND deleted = 0")
             .map_err(db_err)?;
         let mut out = HashMap::with_capacity(paths.len());
-        for path in paths {
+        for (path, stored) in paths.iter().zip(&stored) {
             let at: Option<i64> =
-                st.query_row(params![brain_id, path], |r| r.get(0)).optional().map_err(db_err)?;
+                st.query_row(params![brain_id, stored], |r| r.get(0)).optional().map_err(db_err)?;
             if let Some(at) = at {
                 out.insert(path.to_string(), at);
             }
@@ -191,59 +332,97 @@ impl Store {
 
     /// All live files of a brain, sorted by path.
     pub fn list_files(&self, brain_id: &str) -> Result<Vec<FileMeta>> {
-        let conn = self.conn();
-        let mut st = conn
-            .prepare("SELECT * FROM files WHERE brain_id = ?1 AND deleted = 0 ORDER BY path")
-            .map_err(db_err)?;
-        let rows = st.query_map(params![brain_id], file_from).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let codec = self.codec(brain_id)?;
+        let files = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare("SELECT * FROM files WHERE brain_id = ?1 AND deleted = 0 ORDER BY path")
+                .map_err(db_err)?;
+            let rows = st.query_map(params![brain_id], file_from).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        codec.files_out(files)
+    }
+
+    /// Number of live files of a brain, whether or not it can be opened.
+    pub fn count_files(&self, brain_id: &str) -> Result<usize> {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM files WHERE brain_id = ?1 AND deleted = 0",
+                params![brain_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n as usize)
+            .map_err(db_err)
     }
 
     /// Live files at or below `prefix`.
     pub fn list_files_under(&self, brain_id: &str, prefix: &str) -> Result<Vec<FileMeta>> {
-        let conn = self.conn();
-        let mut st = conn
-            .prepare(
-                "SELECT * FROM files WHERE brain_id = ?1 AND deleted = 0
-                 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\') ORDER BY path",
-            )
-            .map_err(db_err)?;
-        let rows = st.query_map(params![brain_id, prefix, like_prefix(prefix)], file_from).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let codec = self.codec(brain_id)?;
+        let prefix = codec.path_in(prefix)?;
+        let files = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare(
+                    "SELECT * FROM files WHERE brain_id = ?1 AND deleted = 0
+                     AND (path = ?2 OR path LIKE ?3 ESCAPE '\\') ORDER BY path",
+                )
+                .map_err(db_err)?;
+            let rows =
+                st.query_map(params![brain_id, prefix, like_prefix(&prefix)], file_from).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        codec.files_out(files)
     }
 
     /// Changes with `seq > since`, oldest first.
     pub fn changes_since(&self, brain_id: &str, since: i64, limit: i64) -> Result<Vec<Change>> {
-        let conn = self.conn();
-        let mut st = conn
-            .prepare("SELECT * FROM changes WHERE brain_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
-            .map_err(db_err)?;
-        let rows = st.query_map(params![brain_id, since, limit], change_from).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let codec = self.codec(brain_id)?;
+        let changes = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare("SELECT * FROM changes WHERE brain_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
+                .map_err(db_err)?;
+            let rows = st.query_map(params![brain_id, since, limit], change_from).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        codec.changes_out(changes)
     }
 
     /// Most recent changes first.
     pub fn recent_changes(&self, brain_id: &str, limit: i64) -> Result<Vec<Change>> {
-        let conn = self.conn();
-        let mut st = conn
-            .prepare("SELECT * FROM changes WHERE brain_id = ?1 ORDER BY seq DESC LIMIT ?2")
-            .map_err(db_err)?;
-        let rows = st.query_map(params![brain_id, limit], change_from).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let codec = self.codec(brain_id)?;
+        let changes = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare("SELECT * FROM changes WHERE brain_id = ?1 ORDER BY seq DESC LIMIT ?2")
+                .map_err(db_err)?;
+            let rows = st.query_map(params![brain_id, limit], change_from).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        codec.changes_out(changes)
     }
 
     /// History of one path, most recent first.
     pub fn path_history(&self, brain_id: &str, path: &str, limit: i64) -> Result<Vec<Change>> {
-        let conn = self.conn();
-        let mut st = conn
-            .prepare("SELECT * FROM changes WHERE brain_id = ?1 AND path = ?2 ORDER BY seq DESC LIMIT ?3")
-            .map_err(db_err)?;
-        let rows = st.query_map(params![brain_id, path, limit], change_from).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+        let codec = self.codec(brain_id)?;
+        let stored = codec.path_in(path)?;
+        let changes = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare("SELECT * FROM changes WHERE brain_id = ?1 AND path = ?2 ORDER BY seq DESC LIMIT ?3")
+                .map_err(db_err)?;
+            let rows = st.query_map(params![brain_id, stored, limit], change_from).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        codec.changes_out(changes)
     }
 
     /// Git blob id of a past version of `path`, identified by content hash.
     pub fn blob_for_hash(&self, brain_id: &str, path: &str, hash: &str) -> Result<Option<String>> {
+        let codec = self.codec(brain_id)?;
+        // A hash that is not one cannot be stored, hence matches nothing.
+        let (path, Ok(hash)) = (codec.path_in(path)?, codec.hash_in(hash)) else { return Ok(None) };
         self.conn()
             .query_row(
                 "SELECT blob_oid FROM changes
@@ -258,6 +437,7 @@ impl Store {
 
     /// Git blob id of the version recorded at `seq`.
     pub fn blob_for_seq(&self, brain_id: &str, path: &str, seq: i64) -> Result<Option<String>> {
+        let path = self.codec(brain_id)?.path_in(path)?;
         self.conn()
             .query_row(
                 "SELECT blob_oid FROM changes WHERE brain_id = ?1 AND path = ?2 AND seq = ?3",
@@ -273,6 +453,9 @@ impl Store {
 
     /// Replaces the outgoing links of a note.
     pub fn set_links(&self, brain_id: &str, src_path: &str, targets: &[String]) -> Result<()> {
+        if let Some(cipher) = self.cipher(brain_id)? {
+            return self.set_sealed_links(&cipher, src_path, targets);
+        }
         self.tx(|c| {
             c.execute(
                 "DELETE FROM links WHERE brain_id = ?1 AND src_path = ?2",
@@ -290,12 +473,69 @@ impl Store {
 
     /// Every `(source path, raw target)` pair of a brain.
     pub fn all_links(&self, brain_id: &str) -> Result<Vec<(String, String)>> {
+        if let Some(cipher) = self.cipher(brain_id)? {
+            return self.all_sealed_links(&cipher);
+        }
         let conn = self.conn();
         let mut st = conn
             .prepare("SELECT src_path, target FROM links WHERE brain_id = ?1 ORDER BY src_path")
             .map_err(db_err)?;
         let rows = st.query_map(params![brain_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+}
+
+/// Encrypted brains: the links of a note are one encrypted list, so that
+/// loading the graph opens one value per note rather than one per link.
+impl Store {
+    fn set_sealed_links(&self, cipher: &BrainCipher, src_path: &str, targets: &[String]) -> Result<()> {
+        let brain_id = cipher.brain_id();
+        let stored = cipher.store_path(src_path).map_err(|e| Error::from_crypt(e, "a path"))?;
+        if targets.is_empty() {
+            self.conn()
+                .execute(
+                    "DELETE FROM sealed_links WHERE brain_id = ?1 AND src_path = ?2",
+                    params![brain_id, stored],
+                )
+                .map_err(db_err)?;
+            return Ok(());
+        }
+        // Sorted and without repeats, as the rows of `links` come out.
+        let mut targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        let plain = serde_json::to_vec(&targets).map_err(Error::internal)?;
+        let sealed = cipher.seal_value("links", &stored, &plain);
+        self.conn()
+            .execute(
+                "INSERT INTO sealed_links(brain_id, src_path, targets) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(brain_id, src_path) DO UPDATE SET targets = excluded.targets",
+                params![brain_id, stored, sealed],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    fn all_sealed_links(&self, cipher: &BrainCipher) -> Result<Vec<(String, String)>> {
+        let rows: Vec<(String, Vec<u8>)> = {
+            let conn = self.conn();
+            let mut st = conn
+                .prepare("SELECT src_path, targets FROM sealed_links WHERE brain_id = ?1")
+                .map_err(db_err)?;
+            let rows =
+                st.query_map(params![cipher.brain_id()], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
+        };
+        let mut out = Vec::with_capacity(rows.len() * 2);
+        for (stored, sealed) in rows {
+            let plain =
+                cipher.open_value("links", &stored, &sealed).map_err(|e| Error::from_crypt(e, "links"))?;
+            let targets: Vec<String> = serde_json::from_slice(&plain).map_err(Error::internal)?;
+            let src = cipher.plain_path(&stored).map_err(|e| Error::from_crypt(e, "a path"))?;
+            out.extend(targets.into_iter().map(|target| (src.clone(), target)));
+        }
+        out.sort();
+        Ok(out)
     }
 }
 

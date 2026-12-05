@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use memex_auth::accounts::{self, NewInvitation, SignUp};
+use memex_auth::keys::{self, ResetKeys};
 use memex_core::{Error, Level, NotePath, Role, User};
 use memex_notify::{AddressKind, Event};
 use memex_store::InvitationGrant;
@@ -30,6 +31,8 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me).patch(update_me).delete(delete_me))
         .route("/me/usage", get(usage))
         .route("/me/password", post(change_password))
+        .route("/me/recovery-key", post(create_recovery_key))
+        .route("/me/recovery-key/confirm", post(confirm_recovery_key))
         .route("/me/authorizations", get(list_authorizations))
         .route("/me/authorizations/{id}", delete(revoke_authorization))
         .route("/me/notifications", get(get_notifications).put(put_notifications))
@@ -122,7 +125,7 @@ async fn bootstrap(
     let (user, token) = state
         .run(move |svc| {
             let user = accounts::bootstrap(&svc.store, &b.key, &b.email, &b.name, &b.password, &locale)?;
-            let token = accounts::open_session(&svc.store, &user, &ua)?;
+            let token = accounts::open_session_with_password(&svc.store, &user, &b.password, &ua)?;
             Ok((user, token))
         })
         .await?;
@@ -313,20 +316,71 @@ async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Val
     let can_create_brain = state.svc.can_create_brain(&caller.principal);
     let brains_private = state.svc.registration_open();
     let delegated = !caller.principal.is_first_party();
+    let unlocked = caller.principal.keys.is_some();
     let user = caller.user;
     let id = user.id.clone();
     // A change of address that still waits for its link, for the person
     // themself only.
-    let pending_email =
-        if delegated { None } else { state.run(move |svc| svc.store.pending_email(&id)).await? };
-    Ok(Json(json!({
+    let (pending_email, encryption) = state
+        .run(move |svc| {
+            let pending = if delegated { None } else { svc.store.pending_email(&id)? };
+            Ok((pending, (keys::encryption_mode(&svc.store), keys::key_status(&svc.store, &id)?)))
+        })
+        .await?;
+    let mut body = json!({
         "user": user,
         "can_create_brain": can_create_brain,
         "delegated": delegated,
         "pending_email": pending_email,
         // The administrator role opens no brain here (open registration).
         "brains_private": brains_private,
-    })))
+    });
+    // Absent where encryption is neither offered nor in use: clients then
+    // show nothing about it. The embedded instance of the desktop app
+    // never offers it.
+    let (mode, status) = encryption;
+    if !delegated && state.desktop.is_none() && (mode.offered() || status.encrypted_brains > 0) {
+        body["encryption"] = json!({
+            "mode": mode,
+            // This session carries the account key (signed in with the
+            // password since the account has keys).
+            "unlocked": unlocked,
+            "recovery_key_saved": status.recovery_confirmed,
+            "encrypted_brains": status.encrypted_brains,
+        });
+    }
+    Ok(Json(body))
+}
+
+#[derive(Deserialize)]
+struct RecoveryKeyBody {
+    /// The current password: a session alone must not be able to replace
+    /// the recovery key of an account.
+    password: String,
+}
+
+/// Makes the recovery key of the account and returns it, once. It counts
+/// from the moment the person confirms having saved it.
+async fn create_recovery_key(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(b): Json<RecoveryKeyBody>,
+) -> ApiResult<Json<Value>> {
+    let caller = caller.first_party()?;
+    let key = state
+        .run(move |svc| {
+            accounts::check_password(&svc.store, &caller.user, &b.password)?;
+            let handle = caller.principal.keys.as_ref().ok_or_else(Error::brain_locked)?;
+            keys::create_recovery_key(&svc.store, &caller.user, handle)
+        })
+        .await?;
+    Ok(Json(json!({ "recovery_key": key })))
+}
+
+async fn confirm_recovery_key(State(state): State<AppState>, caller: Caller) -> ApiResult<StatusCode> {
+    let caller = caller.first_party()?;
+    state.run(move |svc| keys::confirm_recovery_key(&svc.store, &caller.user)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// What the account uses against its quotas, with the brains it created.
@@ -443,7 +497,7 @@ async fn change_password(
         .run(move |svc| {
             accounts::change_password(&svc.store, &caller.user, &b.current, &b.new)?;
             // Every session was closed; keep this device signed in.
-            accounts::open_session(&svc.store, &caller.user, &ua)
+            accounts::open_session_with_password(&svc.store, &caller.user, &b.new, &ua)
         })
         .await?;
     Ok(signed_in(&state, &headers, &user, &token, false))
@@ -451,7 +505,16 @@ async fn change_password(
 
 async fn list_authorizations(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
     let caller = caller.first_party()?;
-    let list = state.run(move |svc| svc.store.list_oauth_authorizations(&caller.user.id)).await?;
+    let list = state
+        .run(move |svc| {
+            let mut list = svc.store.list_oauth_authorizations(&caller.user.id)?;
+            for a in &mut list {
+                a.restrictions =
+                    svc.readable_restrictions(&caller.principal, std::mem::take(&mut a.restrictions));
+            }
+            Ok(list)
+        })
+        .await?;
     Ok(Json(json!({ "authorizations": list })))
 }
 
@@ -620,7 +683,7 @@ async fn accept_invitation(
             }
             let user =
                 accounts::accept_invitation(&svc.store, &token, &b.email, &b.name, &b.password, &locale)?;
-            let session = accounts::open_session(&svc.store, &user, &ua)?;
+            let session = accounts::open_session_with_password(&svc.store, &user, &b.password, &ua)?;
             Ok((user, session))
         })
         .await?;
@@ -633,6 +696,9 @@ async fn list_invitations(State(state): State<AppState>, caller: Caller) -> ApiR
     let list = state
         .run(move |svc| {
             let mut all = svc.store.list_invitations()?;
+            for g in all.iter_mut().flat_map(|inv| inv.grants.iter_mut()) {
+                g.path = svc.readable_path(&caller.principal, &g.brain_id, std::mem::take(&mut g.path));
+            }
             Ok(if caller.user.role == Role::Admin {
                 // The folders other people invite into are theirs to know.
                 if svc.registration_open() {
@@ -688,12 +754,12 @@ async fn create_invitation(
                     return Err(Error::forbidden());
                 }
                 grants.push(InvitationGrant {
+                    path: svc.stored_path(&brain.id, path.as_str())?,
                     brain_id: brain.id,
-                    path: path.as_str().to_string(),
                     level: g.level,
                 });
             }
-            accounts::create_invitation(
+            let (mut inv, token) = accounts::create_invitation(
                 &svc.store,
                 &caller.user,
                 NewInvitation {
@@ -703,7 +769,11 @@ async fn create_invitation(
                     ttl: b.ttl_hours.unwrap_or(7 * 24) * 3600,
                     max_uses: b.max_uses.unwrap_or(1),
                 },
-            )
+            )?;
+            for g in &mut inv.grants {
+                g.path = svc.readable_path(&caller.principal, &g.brain_id, std::mem::take(&mut g.path));
+            }
+            Ok((inv, token))
         })
         .await?;
     let url = format!("{}/invite/{token}", state.base_url(&headers));
@@ -775,13 +845,30 @@ async fn request_reset(
 }
 
 async fn peek_reset(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Json<Value>> {
-    let user = state.run(move |svc| accounts::peek_password_reset(&svc.store, &token)).await?;
-    Ok(Json(json!({ "email": user.email, "name": user.name })))
+    let (user, encrypted_brains) = state
+        .run(move |svc| {
+            let user = accounts::peek_password_reset(&svc.store, &token)?;
+            let stakes = accounts::reset_stakes(&svc.store, &user)?;
+            Ok((user, stakes))
+        })
+        .await?;
+    let mut body = json!({ "email": user.email, "name": user.name });
+    // What a reset without the recovery key would cost, so that the page
+    // can say it before anything is confirmed.
+    if encrypted_brains > 0 {
+        body["encrypted_brains"] = json!(encrypted_brains);
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]
 struct ResetBody {
     password: String,
+    /// The recovery key of the account, to keep its encrypted brains.
+    recovery_key: Option<String>,
+    /// The person accepts to lose access to their encrypted brains.
+    #[serde(default)]
+    forfeit_encrypted: bool,
 }
 
 async fn do_reset(
@@ -793,8 +880,13 @@ async fn do_reset(
     let ua = user_agent(&headers);
     let (user, session) = state
         .run(move |svc| {
-            let user = accounts::reset_password(&svc.store, &token, &b.password)?;
-            let session = accounts::open_session(&svc.store, &user, &ua)?;
+            let account_key = match b.recovery_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                Some(key) => ResetKeys::Recovery(key.to_string()),
+                None if b.forfeit_encrypted => ResetKeys::Forfeit,
+                None => ResetKeys::Unspecified,
+            };
+            let user = accounts::reset_password_with(&svc.store, &token, &b.password, &account_key)?;
+            let session = accounts::open_session_with_password(&svc.store, &user, &b.password, &ua)?;
             Ok((user, session))
         })
         .await?;

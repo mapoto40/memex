@@ -30,6 +30,7 @@ license = "FSL-1.1-ALv2"
 
 [workspace.dependencies]
 memex-core = { path = "crates/memex-core" }
+memex-crypt = { path = "crates/memex-crypt" }
 memex-i18n = { path = "crates/memex-i18n" }
 memex-store = { path = "crates/memex-store" }
 memex-vault = { path = "crates/memex-vault" }

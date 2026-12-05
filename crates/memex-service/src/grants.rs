@@ -36,12 +36,13 @@ impl Service {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let mut out = Vec::new();
         for g in self.store.list_grants(&brain.id)? {
-            if access.level(&g.path) < Level::Owner {
+            let path = self.plain_path(&brain.id, g.path)?;
+            if access.level(&path) < Level::Owner {
                 continue;
             }
             if let Some(u) = self.store.get_user(&g.user_id)? {
                 out.push(GrantInfo {
-                    path: g.path,
+                    path,
                     user_id: u.id,
                     user_name: u.name,
                     user_email: u.email,
@@ -80,14 +81,15 @@ impl Service {
         }
         self.store.set_grant(&Grant {
             brain_id: brain.id.clone(),
-            path: path.as_str().to_string(),
+            path: self.stored_path(&brain.id, path.as_str())?,
             user_id: user.id.clone(),
             level,
         })?;
+        self.settle_member(p, &brain, &user.id)?;
         self.audit(
             p,
             "grant.set",
-            &format!("{}:{}", brain.slug, path),
+            &self.audit_target(&brain, path.as_str()),
             &format!("{} → {}", user.email, level.as_str()),
         );
         self.emit(Event::ScopeChanged { brain_id: brain.id, user_id: Some(user.id) });
@@ -102,8 +104,9 @@ impl Service {
         if access.level(path.as_str()) < Level::Owner {
             return Err(Error::forbidden());
         }
-        self.store.remove_grant(&brain.id, path.as_str(), user_id)?;
-        self.audit(p, "grant.removed", &format!("{}:{}", brain.slug, path), user_id);
+        self.store.remove_grant(&brain.id, &self.stored_path(&brain.id, path.as_str())?, user_id)?;
+        self.settle_member(p, &brain, user_id)?;
+        self.audit(p, "grant.removed", &self.audit_target(&brain, path.as_str()), user_id);
         self.emit(Event::ScopeChanged { brain_id: brain.id, user_id: Some(user_id.to_string()) });
         Ok(())
     }
@@ -146,14 +149,15 @@ impl Service {
             Some(user) => {
                 self.store.set_grant(&Grant {
                     brain_id: brain.id.clone(),
-                    path: path.as_str().to_string(),
+                    path: self.stored_path(&brain.id, path.as_str())?,
                     user_id: user.id.clone(),
                     level,
                 })?;
+                self.settle_member(p, &brain, &user.id)?;
                 self.audit(
                     p,
                     "grant.set",
-                    &format!("{}:{}", brain.slug, path),
+                    &self.audit_target(&brain, path.as_str()),
                     &format!("{} → {}", user.email, level.as_str()),
                 );
                 self.emit(Event::ScopeChanged { brain_id: brain.id, user_id: Some(user.id.clone()) });
@@ -165,7 +169,7 @@ impl Service {
                 self.store.upsert_pending_share(&PendingShare {
                     id: new_id(),
                     brain_id: brain.id.clone(),
-                    path: path.as_str().to_string(),
+                    path: self.stored_path(&brain.id, path.as_str())?,
                     email: email.clone(),
                     level,
                     created_by: p.user_id.clone(),
@@ -175,7 +179,7 @@ impl Service {
                 self.audit(
                     p,
                     "share.pending",
-                    &format!("{}:{}", brain.slug, path),
+                    &self.audit_target(&brain, path.as_str()),
                     &format!("{email} → {}", level.as_str()),
                 );
                 Ok(Shared::Pending { email })
@@ -188,6 +192,9 @@ impl Service {
         require_first_party(p)?;
         let (brain, access) = self.open_brain(p, brain_id)?;
         let mut shares = self.store.list_pending_shares(&brain.id)?;
+        for share in &mut shares {
+            share.path = self.plain_path(&brain.id, std::mem::take(&mut share.path))?;
+        }
         shares.retain(|share| access.level(&share.path) >= Level::Owner);
         Ok(shares)
     }
@@ -200,7 +207,8 @@ impl Service {
             .find(|share| share.id == id)
             .ok_or_else(|| Error::not_found("share"))?;
         self.store.delete_pending_share(&share.brain_id, &share.id)?;
-        self.audit(p, "share.cancelled", &share.path, &share.email);
+        let target = if self.store.brain_encrypted(&share.brain_id)? { "" } else { share.path.as_str() };
+        self.audit(p, "share.cancelled", target, &share.email);
         Ok(())
     }
 }

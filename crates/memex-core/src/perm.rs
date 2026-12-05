@@ -1,5 +1,6 @@
 use crate::path::is_prefix;
 use crate::NotePath;
+use memex_crypt::KeyHandle;
 use serde::{Deserialize, Serialize};
 
 /// Instance-wide role.
@@ -139,6 +140,9 @@ pub struct Principal {
     pub authorization: Option<String>,
     /// OAuth scope allows writes. Always true for first-party sessions.
     pub can_write: bool,
+    /// What the session or token carries to open encrypted brains. `None`
+    /// opens none of them.
+    pub keys: Option<KeyHandle>,
 }
 
 impl Principal {
@@ -297,6 +301,7 @@ mod tests {
             restrictions,
             authorization: None,
             can_write: true,
+            keys: None,
         }
     }
 

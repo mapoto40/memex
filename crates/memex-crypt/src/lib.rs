@@ -1,13 +1,12 @@
 //! Key hierarchy and encryption at rest for Memex brains.
 //!
-//! Prototype: nothing in the server uses this crate yet. It exists to
-//! measure what encryption at rest would cost (see `tests/bench.rs`).
-//!
 //! ```text
 //! password ──Argon2id──► master ──HKDF──► auth verifier (replaces the stored hash)
 //!                                   └───► key-wrapping key
 //! key-wrapping key ──wraps──► X25519 account secret
-//! session / OAuth token ──HKDF──► handle key ──wraps──► X25519 account secret
+//! recovery key ──HKDF──► wraps ──► X25519 account secret (a second copy)
+//! session token ──HKDF──► handle key ──wraps──► X25519 account secret
+//! OAuth token ──HKDF──► handle key ──wraps──► the brain keys of its consent
 //! account public key ◄──seals── brain key (one sealed copy per member)
 //! brain key ──HKDF──► content, index, blob and name keys
 //! ```
@@ -17,8 +16,10 @@
 
 mod account;
 mod brain;
+mod cipher;
 #[cfg(feature = "tantivy")]
 pub mod directory;
+mod handle;
 #[cfg(test)]
 mod kat;
 mod password;
@@ -27,6 +28,8 @@ pub mod stream;
 
 pub use account::{AccountPublic, AccountSecret, SEAL_OVERHEAD};
 pub use brain::{BrainKey, BrainKeys};
+pub use cipher::{BrainCipher, MAX_NAME_BYTES};
+pub use handle::{KeyHandle, RecoveryKey};
 pub use password::{derive_password_keys, KdfParams, PasswordKeys, WrappingKey};
 pub use secretbox::{SecretBox, BOX_OVERHEAD};
 
@@ -43,6 +46,9 @@ pub enum Error {
     /// The data is not in the expected format.
     #[error("malformed data: {0}")]
     Format(&'static str),
+    /// A file or folder name too long to be stored encrypted.
+    #[error("name too long for an encrypted brain")]
+    NameTooLong,
     /// The key derivation parameters were refused.
     #[error("key derivation failed")]
     Kdf,

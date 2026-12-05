@@ -219,6 +219,7 @@ cli-restore-config-kept = The current configuration was kept; the one from the b
 cli-restore-start-hint = Start the server to use the restored data.
 cli-reindex-brain = Brain { $brain }: { $indexed } notes indexed.
 cli-reindex-report = Brain { $brain }: { $added } added, { $modified } modified, { $removed } removed on disk; { $indexed } notes indexed.
+cli-reindex-encrypted = Brain { $brain }: encrypted; it will be reindexed when one of its members next opens it.
 cli-reindex-done = Done.
 
 ## Reset and admin key
@@ -310,6 +311,8 @@ cli-config-max-storage = Storage per member (MiB)
 cli-config-max-storage-help = Total size of the files in the brains a member created, in MiB. Administrators are not limited. 0: no limit.
 cli-config-trash-retention = Trash retention (days)
 cli-config-trash-retention-help = Deleted brains, and the brains of deleted accounts, are destroyed for good after this many days in the trash. 0: kept until you empty the trash yourself.
+cli-config-brain-encryption = Encryption of brains
+cli-config-brain-encryption-help = off: not offered. optional: people may encrypt a brain when they create it, or later. default: the same, with the box ticked. An encrypted brain is unreadable on the disk, in the database and in backups; it opens with the password of one of its members, who alone can read it. Changing this never changes existing brains.
 cli-config-terms-url = Terms of service link
 cli-config-terms-url-help = Shown on the sign-up page with a box to tick. Empty: no link.
 cli-config-privacy-url = Privacy policy link

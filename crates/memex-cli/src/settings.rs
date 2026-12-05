@@ -55,6 +55,7 @@ pub enum Key {
     MaxBrainsPerMember,
     MaxStorageMbPerMember,
     TrashRetentionDays,
+    BrainEncryption,
     TermsUrl,
     PrivacyUrl,
 }
@@ -78,7 +79,7 @@ pub enum Input {
 const BOOLEANS: &[&str] = &["true", "false"];
 
 impl Key {
-    pub const ALL: [Key; 13] = [
+    pub const ALL: [Key; 14] = [
         Key::PublicUrl,
         Key::UpdateMode,
         Key::InstanceName,
@@ -88,6 +89,7 @@ impl Key {
         Key::MaxBrainsPerMember,
         Key::MaxStorageMbPerMember,
         Key::TrashRetentionDays,
+        Key::BrainEncryption,
         Key::TermsUrl,
         Key::PrivacyUrl,
         Key::TrustedProxy,
@@ -108,6 +110,7 @@ impl Key {
             Key::MaxBrainsPerMember => "max_brains_per_member",
             Key::MaxStorageMbPerMember => "max_storage_mb_per_member",
             Key::TrashRetentionDays => "trash_retention_days",
+            Key::BrainEncryption => memex_core::BRAIN_ENCRYPTION,
             Key::TermsUrl => "terms_url",
             Key::PrivacyUrl => "privacy_url",
         }
@@ -131,6 +134,7 @@ impl Key {
             Key::MaxBrainsPerMember => "cli-config-max-brains",
             Key::MaxStorageMbPerMember => "cli-config-max-storage",
             Key::TrashRetentionDays => "cli-config-trash-retention",
+            Key::BrainEncryption => "cli-config-brain-encryption",
             Key::TermsUrl => "cli-config-terms-url",
             Key::PrivacyUrl => "cli-config-privacy-url",
         }
@@ -150,6 +154,7 @@ impl Key {
             Key::MaxBrainsPerMember => "cli-config-max-brains-help",
             Key::MaxStorageMbPerMember => "cli-config-max-storage-help",
             Key::TrashRetentionDays => "cli-config-trash-retention-help",
+            Key::BrainEncryption => "cli-config-brain-encryption-help",
             Key::TermsUrl => "cli-config-terms-url-help",
             Key::PrivacyUrl => "cli-config-privacy-url-help",
         }
@@ -167,6 +172,7 @@ impl Key {
             Key::TrustedProxy | Key::AllowMemberBrains => Input::Choice(BOOLEANS),
             Key::UpdateMode => Input::Choice(admin::UPDATE_MODES),
             Key::Registration => Input::Choice(admin::REGISTRATION_MODES),
+            Key::BrainEncryption => Input::Choice(admin::ENCRYPTION_MODES),
             _ => Input::Text,
         }
     }
@@ -219,8 +225,8 @@ pub fn normalize(key: Key, raw: &str, ui: Ui) -> Result<String, String> {
         Key::TlsEmail if raw.is_empty() => Ok(String::new()),
         Key::TlsEmail => memex_notify::validate_address(memex_notify::AddressKind::Email, raw)
             .map_err(|_| ui.t("cli-config-error-email")),
-        Key::UpdateMode | Key::Registration => {
-            let Input::Choice(modes) = key.input() else { unreachable!("both are choices") };
+        Key::UpdateMode | Key::Registration | Key::BrainEncryption => {
+            let Input::Choice(modes) = key.input() else { unreachable!("all three are choices") };
             let mode = raw.to_lowercase();
             if modes.contains(&mode.as_str()) {
                 Ok(mode)
@@ -262,6 +268,9 @@ pub fn read(key: Key, config: &Config, store: Option<&Store>) -> String {
         }
         Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember | Key::TrashRetentionDays => {
             setting(key.name()).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0).max(0).to_string()
+        }
+        Key::BrainEncryption => {
+            memex_core::EncryptionMode::parse(setting(key.name()).as_deref()).as_str().to_string()
         }
         Key::TermsUrl | Key::PrivacyUrl => setting(key.name()).unwrap_or_default(),
     }
@@ -379,6 +388,7 @@ pub fn set(ctx: &Context, key: Key, raw: &str) -> Result<String> {
                     Key::TrashRetentionDays => {
                         admin::set_trash_retention(&store, value.parse().unwrap_or(0))?
                     }
+                    Key::BrainEncryption => admin::set_brain_encryption(&store, &value)?,
                     _ => {
                         if let Some(name) = key.limit() {
                             admin::set_limit(&store, name, value.parse().unwrap_or(0))?;

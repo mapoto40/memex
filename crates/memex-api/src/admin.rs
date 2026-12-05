@@ -106,6 +106,19 @@ pub fn set_trash_retention(store: &Store, days: i64) -> Result<()> {
     store.set_setting(memex_service::TRASH_RETENTION_DAYS, &days.to_string())
 }
 
+/// Accepted values of the `brain_encryption` setting; the first one is
+/// the default.
+pub const ENCRYPTION_MODES: &[&str] = &["off", "optional", "default"];
+
+/// Stores whether people may encrypt their brains. Turning it off stops
+/// the offer; brains that are encrypted stay so and stay usable.
+pub fn set_brain_encryption(store: &Store, mode: &str) -> Result<()> {
+    if !ENCRYPTION_MODES.contains(&mode) {
+        return Err(Error::invalid("error-invalid", "brain_encryption must be off, optional or default"));
+    }
+    store.set_setting(memex_core::BRAIN_ENCRYPTION, mode)
+}
+
 /// Stores one of [`LINK_SETTINGS`]: an `http(s)` address, or nothing.
 pub fn set_link(store: &Store, key: &str, url: &str) -> Result<()> {
     if !LINK_SETTINGS.contains(&key) {

@@ -2,14 +2,19 @@
 //!
 //! This crate is deliberately free of I/O: it only knows about identifiers,
 //! normalized paths, roles, permission levels and the error vocabulary.
+//! The one thing it takes from elsewhere is the type of the key handle a
+//! [`Principal`] carries (`memex-crypt`).
 
+pub mod encryption;
 pub mod error;
 pub mod path;
 pub mod perm;
 pub mod tunnel;
 pub mod types;
 
+pub use encryption::{EncryptionMode, BRAIN_ENCRYPTION};
 pub use error::{Error, ErrorKind, Result};
+pub use memex_crypt::KeyHandle;
 pub use path::NotePath;
 pub use perm::{Action, Level, Principal, Restriction, Role, Via};
 pub use types::*;

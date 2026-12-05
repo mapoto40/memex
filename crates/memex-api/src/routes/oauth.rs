@@ -160,6 +160,11 @@ async fn consent_info(
         .run(move |svc| {
             let mut out = Vec::new();
             for info in svc.list_brains(&principal)? {
+                // An encrypted brain this session cannot open has no key to
+                // hand to the client.
+                if info.locked.is_some() {
+                    continue;
+                }
                 let (brain, access) = svc.open_brain(&principal, &info.brain.id)?;
                 let folders: Vec<Value> = svc
                     .tree(&principal, &brain.id)?
@@ -242,7 +247,8 @@ async fn consent_decide(
                 }
             }
             let create_brains = b.create_brains && svc.can_create_brain(&principal);
-            oauth::approve(&svc.store, &user, &req, kept, create_brains)
+            let (kept, keys) = svc.client_consent(&principal, kept)?;
+            oauth::approve_with_keys(&svc.store, &user, &req, kept, create_brains, keys.as_ref())
                 .map_err(|e| memex_core::Error::internal(e.description))
         })
         .await?;

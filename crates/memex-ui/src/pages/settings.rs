@@ -179,7 +179,7 @@ fn More() -> impl IntoView {
                         view! {
                             <a class="list-row" href=url_for(&b.slug, "")>
                                 <span class="row-ico">{icon("brain")}</span>
-                                <span class="title">{b.name.clone()}</span>
+                                <span class="title">{b.name.clone()}{b.encrypted.then(|| view! { <span class="muted" data-badge="encrypted" title=t("ui-brain-encrypted") style="display:inline-grid;vertical-align:middle;margin-left:6px">{icon("lock")}</span> })}</span>
                                 <span class="meta">{on.then(|| view! { <span style="color:var(--accent-text);display:grid">{icon("check")}</span> })}</span>
                             </a>
                         }
@@ -612,6 +612,29 @@ fn Profile() -> impl IntoView {
             <div class="row"><button class="btn" type="submit">{tr("ui-password-change")}</button></div>
         </form>
         </Show>
+        {move || state.me().and_then(|m| m.encryption).map(|e| view! {
+            <div class="panel" data-panel="encryption">
+                <h2>{tr("ui-encryption")}</h2>
+                <p class="muted">{tr("ui-encryption-hint")}</p>
+                <dl class="kv">
+                    <dt>{tr("ui-encryption-session")}</dt>
+                    <dd data-encryption-session=if e.unlocked { "unlocked" } else { "locked" }>
+                        {if e.unlocked { tr("ui-encryption-unlocked").into_any() } else { tr("ui-encryption-locked").into_any() }}
+                    </dd>
+                    <dt>{tr("ui-recovery-key")}</dt>
+                    <dd>{if e.recovery_key_saved { tr("ui-recovery-key-saved").into_any() } else { tr("ui-recovery-key-missing").into_any() }}</dd>
+                    <dt>{tr("ui-encryption-brains")}</dt>
+                    <dd>{e.encrypted_brains}</dd>
+                </dl>
+                {e.unlocked.then(|| view! {
+                    <div class="row">
+                        <button class="btn" type="button" data-action="recovery-key" on:click=move |_| state.modal.set(Some(crate::state::Modal::RecoveryKey))>
+                            {if e.recovery_key_saved { tr("ui-recovery-key-new") } else { tr("ui-recovery-show") }}
+                        </button>
+                    </div>
+                })}
+            </div>
+        })}
         <AccountUsage />
         <Show when=move || !state.is_local()><DeleteAccount /></Show>
     }

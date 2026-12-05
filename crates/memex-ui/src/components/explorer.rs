@@ -471,7 +471,7 @@ pub fn BrainMenu() -> impl IntoView {
                     view! {
                         <a class="menu-item" role="menuitem" href=url_for(&b.slug, "")>
                             {icon("brain")}
-                            <span>{b.name.clone()}</span>
+                            <span>{b.name.clone()}{b.encrypted.then(|| view! { <span class="muted" data-badge="encrypted" title=t("ui-brain-encrypted") style="display:inline-grid;vertical-align:middle;margin-left:6px">{icon("lock")}</span> })}</span>
                             {on.then(|| view! { <span class="check">{icon("check")}</span> })}
                         </a>
                     }

@@ -49,6 +49,24 @@ impl AccountSecret {
         Self::from_opened(token_box(token).open(HANDLE_AAD, handle)?)
     }
 
+    /// The secret key encrypted under the account's recovery key.
+    pub fn wrap_for_recovery(&self, key: &crate::RecoveryKey) -> Vec<u8> {
+        key.secret_box().seal(RECOVERY_AAD, self.0.as_bytes())
+    }
+
+    pub fn unwrap_with_recovery(key: &crate::RecoveryKey, wrapped: &[u8]) -> Result<AccountSecret> {
+        Self::from_opened(key.secret_box().open(RECOVERY_AAD, wrapped)?)
+    }
+
+    pub(crate) fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.0.to_bytes())
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<AccountSecret> {
+        let key: [u8; 32] = bytes.try_into().map_err(|_| Error::Format("secret key length"))?;
+        Ok(AccountSecret(StaticSecret::from(key)))
+    }
+
     fn from_opened(bytes: Vec<u8>) -> Result<AccountSecret> {
         let bytes = Zeroizing::new(bytes);
         let key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| Error::Format("secret key length"))?;
@@ -72,10 +90,11 @@ impl AccountSecret {
     }
 }
 
-const HANDLE_AAD: &[u8] = b"memex/v1/token-handle";
+pub(crate) const HANDLE_AAD: &[u8] = b"memex/v1/token-handle";
+const RECOVERY_AAD: &[u8] = b"memex/v1/recovery-key";
 
 /// Tokens are 256 random bits: HKDF is enough, no password hashing needed.
-fn token_box(token: &[u8]) -> SecretBox {
+pub(crate) fn token_box(token: &[u8]) -> SecretBox {
     let mut key = Zeroizing::new([0u8; 32]);
     hkdf(None, token, HANDLE_AAD, key.as_mut());
     SecretBox::new(&key)

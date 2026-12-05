@@ -582,3 +582,90 @@ fn query_terms_are_found_in_a_text() {
     assert_eq!(terms.scan("nothing here"), TermScan::default());
     assert_eq!(QueryTerms::new("").scan("anything"), TermScan::default());
 }
+
+fn index_key() -> StreamKey {
+    memex_crypt::BrainKey::generate().derive().index_key()
+}
+
+/// The names and sizes of the files in `dir`, to tell whether anything moved.
+fn listing(dir: &std::path::Path) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| !e.file_name().to_string_lossy().contains("lock"))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn an_encrypted_index_holds_nothing_readable_and_asks_to_be_fed() {
+    let dir = TempDir::new().unwrap();
+    let key = index_key();
+    let index = SearchIndex::open_encrypted(dir.path(), key.clone()).unwrap();
+    assert!(needs_rebuild(dir.path()), "created empty");
+    index
+        .upsert_many(&[("Clients/zanzibar.md".to_string(), "# Zanzibar\n\nle contrat secret".to_string())])
+        .unwrap();
+    mark_rebuilt(dir.path()).unwrap();
+    assert_eq!(paths(&index, "contrat"), ["Clients/zanzibar.md"]);
+    drop(index);
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        for marker in [&b"zanzibar"[..], b"Zanzibar", b"contrat", b"Clients", b"path_text"] {
+            assert!(!bytes.windows(marker.len()).any(|w| w == marker));
+        }
+    }
+    let index = SearchIndex::open_encrypted(dir.path(), key).unwrap();
+    assert!(!needs_rebuild(dir.path()));
+    assert_eq!(paths(&index, "zanzibar"), ["Clients/zanzibar.md"]);
+}
+
+#[test]
+fn a_wrong_key_is_refused_and_wipes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let key = index_key();
+    {
+        let index = SearchIndex::open_encrypted(dir.path(), key.clone()).unwrap();
+        index.upsert("a.md", "contenu").unwrap();
+        mark_rebuilt(dir.path()).unwrap();
+    }
+    let before = listing(dir.path());
+    for _ in 0..2 {
+        let err = SearchIndex::open_encrypted(dir.path(), index_key()).err().unwrap();
+        assert_eq!(err.code, "error-decrypt");
+    }
+    // The plain opener would wipe it: it must not be what an encrypted
+    // brain goes through. The encrypted one left everything in place.
+    assert_eq!(listing(dir.path()), before);
+    assert!(!needs_rebuild(dir.path()));
+    // A directory that lost its key check is not judged either.
+    let moved = dir.path().join("memex.key.away");
+    std::fs::rename(dir.path().join("memex.key"), &moved).unwrap();
+    assert!(SearchIndex::open_encrypted(dir.path(), key.clone()).is_err());
+    std::fs::rename(&moved, dir.path().join("memex.key")).unwrap();
+    assert_eq!(listing(dir.path()), before);
+    assert_eq!(SearchIndex::open_encrypted(dir.path(), key).unwrap().len(), 1);
+}
+
+#[test]
+fn a_damaged_encrypted_index_is_recreated_only_with_its_key() {
+    let dir = TempDir::new().unwrap();
+    let key = index_key();
+    {
+        let index = SearchIndex::open_encrypted(dir.path(), key.clone()).unwrap();
+        index.upsert("a.md", "contenu").unwrap();
+        mark_rebuilt(dir.path()).unwrap();
+    }
+    std::fs::write(dir.path().join("meta.json"), b"damaged").unwrap();
+    let damaged = listing(dir.path());
+    assert!(SearchIndex::open_encrypted(dir.path(), index_key()).is_err());
+    assert_eq!(listing(dir.path()), damaged, "another key changes nothing");
+    let index = SearchIndex::open_encrypted(dir.path(), key.clone()).unwrap();
+    assert!(index.is_empty());
+    assert!(needs_rebuild(dir.path()), "the caller is told to feed it again");
+    index.upsert("b.md", "contenu").unwrap();
+    drop(index);
+    assert_eq!(SearchIndex::open_encrypted(dir.path(), key).unwrap().len(), 1);
+}

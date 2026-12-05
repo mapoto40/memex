@@ -12,8 +12,8 @@ A backup is a single `.tar.gz` file (readable only by its owner) containing:
 | Entry | Content |
 | --- | --- |
 | `memex.db` | A consistent snapshot of the database (users, rights, settings, file index), taken with SQLite's `VACUUM INTO`. |
-| `brains/` | Every brain, as plain Markdown files. |
-| `history/` | The version history of every brain (bare git repositories). |
+| `brains/` | Every brain, as plain Markdown files. An [encrypted brain](encryption.md) is there as ciphertext, names included. |
+| `history/` | The version history of every brain (bare git repositories; encrypted objects for an encrypted brain). |
 | `config.toml` | The configuration file. It contains the tunnel token if you use a permanent tunnel: treat backups as secrets. |
 | `manifest.json` | Archive format, Memex version, database schema version, creation time, number of files. |
 
@@ -51,6 +51,17 @@ Because brains are plain files and histories are plain git repositories, you
 can also read a backup without Memex: `tar -xzf` it and open `brains/` in any
 editor.
 
+### Encrypted brains
+
+A backup holds encrypted brains exactly as they are on disk: ciphertext,
+with the sealed keys of their members in `memex.db`. Nothing in the
+archive opens them without a member's password or recovery key, and
+`memex backup` never needs a key. After a restore the same accounts open
+them with the same passwords.
+
+A backup made **before** a brain was encrypted holds that brain in clear
+text. Expire those backups if that matters to you.
+
 ## Restoring
 
 ```sh
@@ -70,7 +81,9 @@ What happens, in order:
    (or `/var/lib/memex/.before-restore-<timestamp>/` when the data directory
    is a mount point). Delete it yourself once you have checked the result.
 5. The archive is extracted, the database is migrated to the current schema
-   if the backup is older, and the search indexes are rebuilt.
+   if the backup is older, and the search indexes are rebuilt. The index
+   of an encrypted brain cannot be built without its key: it is rebuilt
+   when a member next opens the brain.
 6. The service is started again.
 
 The program, the existing backups and the active configuration file are not
@@ -102,3 +115,6 @@ service.
 `sudo memex reindex` rebuilds the search index of every brain and records
 files that were added, changed or removed directly on disk. The service is
 stopped for the duration and started again.
+
+Encrypted brains are skipped and marked: their index is rebuilt, and their
+files are checked against the database, when a member next opens them.

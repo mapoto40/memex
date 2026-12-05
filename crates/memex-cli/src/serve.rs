@@ -215,6 +215,16 @@ fn announce_setup(svc: &Service, public_url: &str) -> Result<()> {
 /// address was never confirmed, and of the trash once it is older than the
 /// retention the instance sets.
 fn spawn_housekeeping(svc: Arc<Service>) {
+    // Encrypted brains nobody uses leave memory with their keys.
+    let idle = svc.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let svc = idle.clone();
+            let _ = tokio::task::spawn_blocking(move || svc.close_idle_brains()).await;
+        }
+    });
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(3600));
         loop {

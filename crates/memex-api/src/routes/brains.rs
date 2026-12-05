@@ -39,6 +39,7 @@ pub fn routes() -> Router<AppState> {
         .route("/brains/{brain}/shares", get(list_shares))
         .route("/brains/{brain}/shares/{id}", delete(cancel_share))
         .route("/brains/{brain}/export", get(export))
+        .route("/brains/{brain}/encrypt", post(encrypt))
 }
 
 async fn list(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Value>> {
@@ -51,12 +52,30 @@ struct NameBody {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct CreateBody {
+    name: String,
+    /// Store everything the brain holds encrypted.
+    #[serde(default)]
+    encrypted: bool,
+}
+
 async fn create(
     State(state): State<AppState>,
     caller: Caller,
-    Json(b): Json<NameBody>,
+    Json(b): Json<CreateBody>,
 ) -> ApiResult<Json<Value>> {
-    let brain = state.run(move |svc| svc.create_brain(&caller.principal, &b.name)).await?;
+    let brain = state.run(move |svc| svc.create_brain_with(&caller.principal, &b.name, b.encrypted)).await?;
+    Ok(Json(json!({ "brain": brain })))
+}
+
+/// Encrypts a clear brain, for good. Answers once it is done.
+async fn encrypt(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(brain): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let brain = state.run(move |svc| svc.encrypt_brain(&caller.principal, &brain)).await?;
     Ok(Json(json!({ "brain": brain })))
 }
 
@@ -361,13 +380,15 @@ async fn set_grant(
         let email = b.email.ok_or_else(|| invalid("user_id or email is required"))?;
         return share_by_email(state, headers, caller, brain, path, email, level).await;
     };
-    let (brain_name, target) = state
+    let (encrypted, brain_name, target) = state
         .run(move |svc| {
             svc.set_grant(&caller.principal, &brain, &b.path, &user_id, b.level)?;
             let (brain, _) = svc.open_brain(&caller.principal, &brain)?;
-            Ok((brain.name, svc.store.get_user(&user_id)?))
+            Ok((svc.is_encrypted(&brain), brain.name, svc.store.get_user(&user_id)?))
         })
         .await?;
+    // A message leaves the instance: it names no folder of an encrypted brain.
+    let path = if encrypted { String::new() } else { path };
     if let (Some(target), true) = (target, level >= Level::Read) {
         let url = state.base_url(&headers);
         let state = state.clone();
@@ -406,13 +427,14 @@ async fn share_by_email(
     }
     let actor = caller.user.clone();
     let shared_path = path.clone();
-    let (brain_name, shared) = state
+    let (encrypted, brain_name, shared) = state
         .run(move |svc| {
             let shared = svc.share_by_email(&caller.principal, &brain, &shared_path, &email, level)?;
             let (brain, _) = svc.open_brain(&caller.principal, &brain)?;
-            Ok((brain.name, shared))
+            Ok((svc.is_encrypted(&brain), brain.name, shared))
         })
         .await?;
+    let path = if encrypted { String::new() } else { path };
     let base = state.base_url(&headers);
     let state = state.clone();
     tokio::spawn(async move {

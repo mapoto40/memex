@@ -219,6 +219,7 @@ cli-restore-config-kept = La configuration actuelle a été conservée ; celle d
 cli-restore-start-hint = Démarre le serveur pour utiliser les données restaurées.
 cli-reindex-brain = Brain { $brain } : { $indexed } notes indexées.
 cli-reindex-report = Brain { $brain } : { $added } ajoutés, { $modified } modifiés, { $removed } supprimés sur le disque ; { $indexed } notes indexées.
+cli-reindex-encrypted = Brain { $brain } : chiffré ; il sera réindexé à la prochaine ouverture par l'un de ses membres.
 cli-reindex-done = Terminé.
 
 ## Réinitialisation et clé d'administration
@@ -310,6 +311,8 @@ cli-config-max-storage = Stockage par membre (Mio)
 cli-config-max-storage-help = Taille totale des fichiers des cerveaux créés par un membre, en Mio. Les administrateurs ne sont pas limités. 0 : pas de limite.
 cli-config-trash-retention = Conservation de la corbeille (jours)
 cli-config-trash-retention-help = Les cerveaux supprimés, et ceux des comptes supprimés, sont détruits définitivement après ce nombre de jours dans la corbeille. 0 : conservés jusqu'à ce que vous vidiez la corbeille vous-même.
+cli-config-brain-encryption = Chiffrement des cerveaux
+cli-config-brain-encryption-help = off : non proposé. optional : chacun peut chiffrer un cerveau à sa création, ou plus tard. default : pareil, avec la case cochée. Un cerveau chiffré est illisible sur le disque, dans la base et dans les sauvegardes ; il s’ouvre avec le mot de passe de l’un de ses membres, qui sont les seuls à pouvoir le lire. Ce réglage ne modifie jamais les cerveaux existants.
 cli-config-terms-url = Lien vers les conditions d'utilisation
 cli-config-terms-url-help = Affiché sur la page d'inscription avec une case à cocher. Vide : pas de lien.
 cli-config-privacy-url = Lien vers la politique de confidentialité

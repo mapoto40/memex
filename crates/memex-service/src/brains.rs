@@ -31,6 +31,17 @@ pub struct BrainInfo {
     pub level: Level,
     /// Number of notes and files the caller can read.
     pub file_count: usize,
+    /// What is stored for this brain is encrypted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
+    /// Code of the reason why the caller, a member of this encrypted
+    /// brain, cannot open it now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
+    /// Its encryption was started and interrupted: its owner can ask for
+    /// it again. The brain is still clear.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub converting: bool,
 }
 
 impl Service {
@@ -38,13 +49,41 @@ impl Service {
     pub fn list_brains(&self, p: &Principal) -> Result<Vec<BrainInfo>> {
         let mut out = Vec::new();
         for brain in self.store.list_brains()? {
+            let encrypted = self.is_encrypted(&brain);
+            if encrypted {
+                let member = self.is_member(p, &brain)?;
+                if !member.any() {
+                    continue;
+                }
+                // Listed even when it cannot be opened, so that its member
+                // learns what to do about it.
+                if let Err(e) = self.unlock(p, &brain) {
+                    out.push(BrainInfo {
+                        level: member.level(""),
+                        file_count: 0,
+                        brain,
+                        encrypted,
+                        locked: Some(e.code),
+                        converting: false,
+                    });
+                    continue;
+                }
+            }
             let access = self.access(p, &brain)?;
             if !access.any() {
                 continue;
             }
             let file_count =
                 self.store.list_files(&brain.id)?.iter().filter(|f| access.can_read(&f.path)).count();
-            out.push(BrainInfo { level: access.level(""), file_count, brain });
+            let converting = !encrypted && self.is_converting(&brain);
+            out.push(BrainInfo {
+                level: access.level(""),
+                file_count,
+                brain,
+                encrypted,
+                locked: None,
+                converting,
+            });
         }
         Ok(out)
     }
@@ -78,6 +117,15 @@ impl Service {
     /// the brain is also opened to that client, which could not see it
     /// otherwise.
     pub fn create_brain(&self, p: &Principal, name: &str) -> Result<Brain> {
+        self.create_brain_with(p, name, false)
+    }
+
+    /// Like [`Service::create_brain`]; with `encrypted`, everything the
+    /// brain will hold is stored encrypted under a key made here and
+    /// sealed for its creator. Only a person signed in with their password
+    /// can ask for it, where the instance offers it and once they have
+    /// saved their recovery key.
+    pub fn create_brain_with(&self, p: &Principal, name: &str, encrypted: bool) -> Result<Brain> {
         if !self.can_create_brain(p) {
             return Err(Error::new(
                 memex_core::ErrorKind::Forbidden,
@@ -90,6 +138,17 @@ impl Service {
         let slug = self.free_slug(&name, p)?;
         let brain =
             Brain { id: new_id(), slug, name, created_by: p.user_id.clone(), created_at: now(), seq: 0 };
+        if encrypted {
+            let (sealed, fingerprint) = self.new_brain_key(p, &brain)?;
+            self.store.create_encrypted_brain(&brain, &sealed, &fingerprint)?;
+            self.unlock(p, &brain)?;
+            self.vault(&brain)?;
+            self.index(&brain)?;
+            memex_search::mark_rebuilt(&self.index_dir(&brain))?;
+            self.audit(p, "brain.created", &brain.slug, "encrypted");
+            self.emit(Event::BrainsChanged);
+            return Ok(brain);
+        }
         self.store.create_brain(&brain)?;
         self.store.set_grant(&Grant {
             brain_id: brain.id.clone(),
@@ -160,7 +219,14 @@ impl Service {
         let brain = if p.is_admin() {
             self.store.get_brain(brain_id)?.ok_or_else(|| Error::not_found("brain"))?
         } else {
-            let (brain, access) = self.open_brain(p, brain_id)?;
+            let brain = self.store.get_brain(brain_id)?.ok_or_else(|| Error::not_found("brain"))?;
+            // An owner who lost the key of an encrypted brain can still
+            // delete it: ownership is read from the grants alone.
+            let access =
+                if self.is_encrypted(&brain) { self.is_member(p, &brain)? } else { self.access(p, &brain)? };
+            if !access.any() {
+                return Err(Error::not_found("brain"));
+            }
             if access.level("") < Level::Owner {
                 return Err(Error::forbidden());
             }
@@ -175,10 +241,16 @@ impl Service {
     /// Moves the files and the history of a brain to `trash/` and forgets
     /// the brain. The caller has checked that this is allowed.
     fn trash(&self, brain: &Brain) -> Result<()> {
+        let sealed_keys = self.sealed_keys_file(brain)?;
+        self.discard_conversion(brain);
+        self.close_brain(&brain.id);
         self.forget(&brain.id);
         let stamp = now();
         let trash = self.data_dir().join("trash").join(format!("{}-{stamp}", brain.slug));
         std::fs::create_dir_all(&trash)?;
+        if let Some(keys) = sealed_keys {
+            std::fs::write(trash.join("encryption.json"), keys)?;
+        }
         let moves = [
             (self.brain_dir(brain), trash.join("files")),
             (self.history_dir(brain), trash.join("history.git")),
@@ -279,9 +351,12 @@ impl Service {
             if !access.can_read(&file.path) {
                 continue;
             }
-            // Removed since the index was read: the archive goes without it.
-            let Ok(bytes) = memex_core::NotePath::parse(&file.path).and_then(|path| vault.read(&path)) else {
-                continue;
+            let bytes = match memex_core::NotePath::parse(&file.path).and_then(|path| vault.read(&path)) {
+                Ok(bytes) => bytes,
+                // A file that does not decrypt is not left out in silence.
+                Err(e) if e.code == "error-decrypt" => return Err(e),
+                // Removed since the index was read: the archive goes without it.
+                Err(_) => continue,
             };
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);

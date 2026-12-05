@@ -139,6 +139,36 @@ pub struct Me {
     /// an administrator sees theirs and those shared with them.
     #[serde(default)]
     pub brains_private: bool,
+    /// Present where encrypted brains are offered or in use.
+    #[serde(default)]
+    pub encryption: Option<Encryption>,
+}
+
+/// Where the account stands with encrypted brains.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct Encryption {
+    /// `off`, `optional` or `default`.
+    #[serde(default)]
+    pub mode: String,
+    /// This session was opened with the password and holds the account key.
+    #[serde(default)]
+    pub unlocked: bool,
+    #[serde(default)]
+    pub recovery_key_saved: bool,
+    #[serde(default)]
+    pub encrypted_brains: i64,
+}
+
+impl Encryption {
+    pub fn offered(&self) -> bool {
+        self.mode == "optional" || self.mode == "default"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct RecoveryKey {
+    #[serde(default)]
+    pub recovery_key: String,
 }
 
 /// Answer to a profile change.
@@ -213,6 +243,15 @@ pub struct Brain {
     pub level: Level,
     #[serde(default)]
     pub file_count: usize,
+    /// What the server stores for this brain is encrypted.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// Error code saying why this session cannot open it.
+    #[serde(default)]
+    pub locked: Option<String>,
+    /// Its encryption was interrupted and can be asked for again.
+    #[serde(default)]
+    pub converting: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -590,6 +629,9 @@ pub struct ResetInfo {
     pub email: String,
     #[serde(default)]
     pub name: String,
+    /// Encrypted brains the account loses without its recovery key.
+    #[serde(default)]
+    pub encrypted_brains: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -641,6 +683,9 @@ pub struct AdminSettings {
     pub instance_name: String,
     #[serde(default)]
     pub allow_member_brains: bool,
+    /// `off`, `optional` or `default`.
+    #[serde(default)]
+    pub brain_encryption: String,
     #[serde(default)]
     pub update_mode: String,
     #[serde(default)]

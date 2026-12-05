@@ -229,17 +229,78 @@ browser. Messages containing a secret link (invitation, password reset) are
 only sent to a personal address, never to a shared destination such as a
 team webhook.
 
+## Encrypted brains
+
+An instance can let people encrypt a brain (`brain_encryption`, off by
+default; [encryption](encryption.md) is the full description). The threat
+model, exactly:
+
+- **What is encrypted.** File contents, file and folder names, the history,
+  the search index, semantic vectors, link data, content hashes and every
+  folder path the database keeps for the brain. Each brain has one random
+  256-bit key. A copy is sealed to the X25519 public key of each member;
+  the secret key of an account is wrapped under a key derived from the
+  password (Argon2id) and, separately, under the recovery key.
+- **Who can decrypt.** The members of the brain, and the AI clients a
+  member approved for it. Nobody else: not an instance administrator
+  (the role gives no access to an encrypted brain, on closed instances
+  too), and not someone holding the disk, the database, a backup or the
+  trash.
+- **When that holds.** While no member's session or AI token is being
+  served for that brain. A request from a member unwraps the brain key
+  into the memory of the server process, where it stays until the brain
+  has been idle for 15 minutes. During that window, whoever controls the
+  running process (root on the machine, a replaced binary, a memory dump)
+  can read what the member can. The server also sees the password at
+  sign-in. The design does not defend against an operator who actively
+  attacks their own running instance; it defends the data at rest and
+  keeps administrators out of the application-level access.
+- **What the server enforces rather than cryptography.** Per-folder
+  rights, read versus edit, and the folder restrictions of an AI client:
+  there is one key per brain. A member with access to one folder holds
+  the key of the whole brain inside their session; the server only serves
+  them their folders.
+- **No key rotation.** Removing a member deletes their sealed copy of the
+  key and the server refuses them; the brain key is not replaced. Someone
+  who extracted the key while a member and later obtains the disk can
+  still decrypt.
+- **Metadata in clear.** Brain name and address, member list and levels,
+  authors and times of changes, file count, approximate sizes and the
+  shape of the tree. The audit log holds no paths for an encrypted brain,
+  and notifications name no folder or note.
+- **Tokens.** Sessions and AI tokens are stored hashed; the keys they
+  carry are wrapped under the token itself, which the database does not
+  hold. A database copy therefore opens nothing. A stolen live token opens
+  what its owner can open.
+- **Failure is loud.** A wrong, missing or mismatching key is an error
+  (`error-brain-locked`, `error-decrypt`). Nothing is rebuilt, emptied or
+  overwritten because it could not be read. Stored files are bound to
+  their path, so ciphertext moved or swapped on disk is refused.
+- **Loss.** Password forgotten and recovery key lost: the account's
+  access to its encrypted brains is gone. If no other member holds the
+  key, so is the brain.
+- **Devices and exports** hold plain files.
+- **Before conversion.** A brain encrypted after the fact was in clear
+  before: older backups, snapshots and unallocated disk blocks may still
+  hold it.
+
 ## Known limitations
 
-- **No encryption at rest and no end-to-end encryption.** The server
-  administrator (and anyone with access to the disk or backups) can read
-  every note. Protect the machine and the backups accordingly.
-- **Instance admins can read every brain** of a closed instance. On an
-  open instance the application refuses them other people's brains, but
-  that is an access rule, not encryption: anyone with access to the disk,
-  the database or a backup reads everything, and an administrator can
-  close registration to get the access back (the change is in the audit
-  log).
+- **Brains are stored in clear text unless they are encrypted.** For a
+  brain that is not encrypted, the server administrator (and anyone with
+  access to the disk or backups) can read every note. Protect the machine
+  and the backups accordingly. See *Encrypted brains* above for what
+  encrypting a brain changes, and its limits.
+- **Instance admins can read every brain that is not encrypted** on a
+  closed instance. On an open instance the application refuses them other
+  people's brains, but that is an access rule, not encryption: anyone with
+  access to the disk, the database or a backup reads those brains, and an
+  administrator can close registration to get the access back (the change
+  is in the audit log).
+- **Encryption of a brain is encryption at rest.** The server holds the
+  key of an encrypted brain in memory while it serves one of its members,
+  and the account password reaches the server at sign-in: whoever controls
+  the running server at that time can read what that member reads.
 - No two-factor authentication yet.
 - **The owner of a folder can tell whether an address has an account**
   after sharing with it on an open instance: their own list then shows a

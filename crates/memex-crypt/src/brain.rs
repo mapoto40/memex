@@ -6,9 +6,11 @@ use aes_siv::siv::Aes256Siv;
 use aes_siv::KeyInit;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 /// The 256-bit key of one brain. Stored only sealed, once per member.
+#[derive(Clone)]
 pub struct BrainKey(Zeroizing<[u8; 32]>);
 
 impl BrainKey {
@@ -27,6 +29,23 @@ impl BrainKey {
         Ok(BrainKey(Zeroizing::new(key)))
     }
 
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<BrainKey> {
+        let key: [u8; 32] = bytes.try_into().map_err(|_| Error::Format("brain key length"))?;
+        Ok(BrainKey(Zeroizing::new(key)))
+    }
+
+    /// A value that identifies the key without revealing it: two handles
+    /// hold the same key exactly when their fingerprints are equal.
+    pub fn fingerprint(&self) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        hkdf(None, self.0.as_ref(), b"memex/v1/brain/fingerprint", &mut out);
+        out
+    }
+
     /// The working keys, one per kind of data.
     pub fn derive(&self) -> BrainKeys {
         let sub = |info: &[u8]| {
@@ -40,7 +59,7 @@ impl BrainKey {
             content: StreamKey::new(&sub(b"memex/v1/brain/content")),
             index: StreamKey::new(&sub(b"memex/v1/brain/index")),
             blobs: SecretBox::new(&sub(b"memex/v1/brain/blobs")),
-            names,
+            names: Mutex::new(Aes256Siv::new((&*names).into())),
         }
     }
 }
@@ -54,7 +73,9 @@ pub struct BrainKeys {
     content: StreamKey,
     index: StreamKey,
     blobs: SecretBox,
-    names: Zeroizing<[u8; 64]>,
+    /// AES-SIV with its key schedule done once; an operation leaves it as
+    /// it found it.
+    names: Mutex<Aes256Siv>,
 }
 
 const NAME: &[u8] = b"name";
@@ -75,6 +96,17 @@ impl BrainKeys {
         self.content.decrypt(b"content", stored)
     }
 
+    /// Encrypts the content of a file for one place: `context` (the brain
+    /// and the stored path) must be given again to open it, so a file put
+    /// in place of another does not open.
+    pub fn seal_file(&self, context: &[u8], plain: &[u8]) -> Vec<u8> {
+        self.content.encrypt(CONTENT_BLOCK_LOG2, context, plain)
+    }
+
+    pub fn open_file(&self, context: &[u8], stored: &[u8]) -> Result<Vec<u8>> {
+        self.content.decrypt(context, stored)
+    }
+
     /// Encrypts one small value derived from content (an embedding vector,
     /// a database field). `context` says which, so values cannot be swapped.
     pub fn seal_blob(&self, context: &[u8], plain: &[u8]) -> Vec<u8> {
@@ -85,8 +117,8 @@ impl BrainKeys {
         self.blobs.open(context, sealed)
     }
 
-    fn siv(&self) -> Aes256Siv {
-        Aes256Siv::new((&*self.names).into())
+    fn siv(&self) -> std::sync::MutexGuard<'_, Aes256Siv> {
+        self.names.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn siv_encrypt(&self, kind: &[u8], plain: &[u8]) -> String {
@@ -97,6 +129,15 @@ impl BrainKeys {
     fn siv_decrypt(&self, kind: &[u8], stored: &str) -> Result<Vec<u8>> {
         let sealed = URL_SAFE_NO_PAD.decode(stored).map_err(|_| Error::Format("not an encrypted name"))?;
         self.siv().decrypt([kind], &sealed).map_err(|_| Error::Decrypt)
+    }
+
+    /// Encrypts one path segment (see [`BrainKeys::encrypt_path`]).
+    pub fn encrypt_segment(&self, segment: &str) -> String {
+        self.siv_encrypt(NAME, segment.as_bytes())
+    }
+
+    pub fn decrypt_segment(&self, stored: &str) -> Result<String> {
+        String::from_utf8(self.siv_decrypt(NAME, stored)?).map_err(|_| Error::Format("name is not UTF-8"))
     }
 
     /// Encrypts a brain-relative path, one segment at a time.

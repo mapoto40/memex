@@ -9,8 +9,9 @@
 # After the main suite, the `desktop` and `semantic` suites run against the
 # same server; parts that need a backend which is not there are reported as
 # "skipped: backend not available". The `local` suite (Local mode of the
-# apps, on the test double) and the `hosted` suite (open registration,
-# quotas, sharing by e-mail) then each run against a server of their own.
+# apps, on the test double), the `hosted` suite (open registration,
+# quotas, sharing by e-mail) and the `encryption` suite (encrypted brains)
+# then each run against a server of their own.
 #
 # Each server is fresh, on a free port, with a temporary data directory;
 # the setup key is read from the server log.
@@ -92,6 +93,15 @@ for lang in $LANGS; do
   # other: it gets a server of its own.
   start_server
   if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/hosted.js"; then
+    status=1
+    echo "-- server log (tail) --" >&2
+    tail -n 30 "$work/server.log" >&2
+  fi
+  stop_server
+
+  # Encrypted brains change an instance setting and what is on disk.
+  start_server
+  if ! BASE="http://127.0.0.1:$port" SETUP_KEY="$key" UI_LANG="$lang" WORK="$work" node "$HERE/encryption.js"; then
     status=1
     echo "-- server log (tail) --" >&2
     tail -n 30 "$work/server.log" >&2

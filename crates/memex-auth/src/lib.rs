@@ -2,6 +2,7 @@
 //!
 //! - [`crypto`]: password hashing, opaque tokens, PKCE;
 //! - [`accounts`]: first-run bootstrap, login, sessions, invitations, password resets;
+//! - [`keys`]: the key pair of an account, which opens its encrypted brains;
 //! - [`oauth`]: the OAuth 2.1 authorization server used by MCP clients;
 //! - [`ratelimit`]: a small in-memory limiter for sensitive endpoints.
 //!
@@ -11,6 +12,7 @@
 
 pub mod accounts;
 pub mod crypto;
+pub mod keys;
 pub mod oauth;
 pub mod ratelimit;
 

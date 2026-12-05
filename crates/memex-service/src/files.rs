@@ -152,6 +152,8 @@ impl Service {
             self.check_storage_quota(brain, &ops)?;
         }
         let vault = self.vault(brain)?;
+        // The history of an encrypted brain names no file.
+        let message = if self.is_encrypted(brain) { "Encrypted change" } else { message };
         let message = match &p.client {
             Some(client) => format!("{message}\n\nVia: {} ({client})", p.via.as_str()),
             None => format!("{message}\n\nVia: {}", p.via.as_str()),
@@ -238,6 +240,7 @@ impl Service {
                 FileOp::Delete { .. } => index.remove(path),
             };
             if let Err(e) = result {
+                let path = if self.is_encrypted(brain) { "(encrypted)" } else { path };
                 tracing::warn!("cannot index {}:{path}: {e}", brain.slug);
             }
         }
@@ -249,13 +252,12 @@ impl Service {
     pub fn tree(&self, p: &Principal, brain_id: &str) -> Result<Vec<TreeEntry>> {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let vault = self.vault(&brain)?;
-        let granted: std::collections::HashSet<String> = self
-            .store
-            .list_grants(&brain.id)?
-            .into_iter()
-            .map(|g| g.path)
-            .filter(|p| !p.is_empty())
-            .collect();
+        let mut granted = std::collections::HashSet::new();
+        for g in self.store.list_grants(&brain.id)? {
+            if !g.path.is_empty() {
+                granted.insert(self.plain_path(&brain.id, g.path)?);
+            }
+        }
         let mut out: BTreeMap<String, TreeEntry> = BTreeMap::new();
         let dir_entry = |path: &str| TreeEntry {
             path: path.to_string(),
@@ -354,7 +356,7 @@ impl Service {
             .store
             .blob_for_seq(&brain.id, path.as_str(), seq)?
             .ok_or_else(|| Error::not_found("version"))?;
-        self.vault(&brain)?.read_blob(&oid)
+        self.vault(&brain)?.read_version(&path, &oid)
     }
 
     /// Content of a past version identified by its content hash (sync).
@@ -376,7 +378,7 @@ impl Service {
             .store
             .blob_for_hash(&brain.id, path.as_str(), hash)?
             .ok_or_else(|| Error::not_found("version"))?;
-        self.vault(&brain)?.read_blob(&oid)
+        self.vault(&brain)?.read_version(&path, &oid)
     }
 
     /// Latest changes the principal can see, most recent first.
@@ -520,7 +522,7 @@ impl Service {
                 // identical or purely additive edits will go through.
                 let base_bytes = match base {
                     Some(hash) => match self.store.blob_for_hash(&brain.id, path.as_str(), hash)? {
-                        Some(oid) => vault.read_blob(&oid).unwrap_or_default(),
+                        Some(oid) => vault.read_version(path, &oid).unwrap_or_default(),
                         None => Vec::new(),
                     },
                     None => Vec::new(),
@@ -630,6 +632,8 @@ impl Service {
     /// Creates an empty folder.
     pub fn mkdir(&self, p: &Principal, brain_id: &str, path: &str) -> Result<()> {
         let (brain, access) = self.open_brain(p, brain_id)?;
+        let lock = self.write_lock(&brain.id);
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let path = NotePath::parse(path)?;
         if path.is_root() {
             return Err(Error::invalid("error-path-invalid", "invalid path"));
@@ -660,6 +664,7 @@ impl Service {
     ) -> Result<Vec<FileMeta>> {
         if !self.admin_reads_all(p) {
             for (granted, _) in self.store.user_grants(&brain.id, &p.user_id)? {
+                let granted = self.plain_path(&brain.id, granted)?;
                 if memex_core::path::is_prefix(path.as_str(), &granted)
                     && access.level(&granted) < Level::Editor
                 {
@@ -715,7 +720,7 @@ impl Service {
             .collect::<Result<Vec<_>>>()?;
         self.commit(p, &brain, ops, &format!("Delete folder {path}"))?;
         vault.remove_empty_dir(&path)?;
-        self.store.delete_grants_under(&brain.id, path.as_str())?;
+        self.store.delete_grants_under(&brain.id, &self.stored_path(&brain.id, path.as_str())?)?;
         self.emit(Event::ScopeChanged { brain_id: brain.id.clone(), user_id: None });
         Ok(files.len())
     }
@@ -796,7 +801,11 @@ impl Service {
             }
         }
         vault.remove_empty_dir(&from)?;
-        self.store.rebase_grants(&brain.id, from.as_str(), to.as_str())?;
+        self.store.rebase_grants(
+            &brain.id,
+            &self.stored_path(&brain.id, from.as_str())?,
+            &self.stored_path(&brain.id, to.as_str())?,
+        )?;
         self.emit(Event::ScopeChanged { brain_id: brain.id.clone(), user_id: None });
         Ok(())
     }

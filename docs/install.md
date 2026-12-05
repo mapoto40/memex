@@ -150,6 +150,7 @@ sudo memex config set update_mode notify
 | `update_mode` | database | `auto`, `notify` or `manual` (see [updates](updates.md)). |
 | `instance_name` | database | Name shown in the app and in notifications. |
 | `allow_member_brains` | database | `true` lets members create brains, not only administrators. |
+| `brain_encryption` | database | `off` (default), `optional` or `default`: whether people can create encrypted brains. See [encryption](encryption.md). |
 | `registration` | database | `closed` (default) or `open`: anyone can create an account after confirming their e-mail address. Needs an e-mail channel. |
 | `max_accounts` | database | Largest number of accounts; `0` for no limit. |
 | `max_brains_per_member` | database | Brains a member may own; `0` for no limit. |

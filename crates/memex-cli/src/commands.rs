@@ -508,6 +508,13 @@ pub fn reindex(ctx: &Context) -> Result<()> {
     let result = (|| -> Result<()> {
         let service = memex_service::Service::open(&config.data_dir)?;
         for brain in service.store.list_brains()? {
+            // This command holds no key: an encrypted brain is reindexed
+            // by the server the next time one of its members opens it.
+            if service.is_encrypted(&brain) {
+                service.defer_maintenance(&brain)?;
+                ctx.ui.say_args("cli-reindex-encrypted", &[("brain", &brain.slug)]);
+                continue;
+            }
             let report = service.reconcile(&brain.id)?;
             let indexed = service.reindex(&brain)?;
             ctx.ui.say_args(

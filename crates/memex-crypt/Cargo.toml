@@ -1,6 +1,6 @@
 [package]
 name = "memex-crypt"
-description = "Key hierarchy and encryption at rest for Memex brains (prototype, not wired into the server)"
+description = "Key hierarchy and encryption at rest for Memex brains"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,11 +25,4 @@ tantivy = { workspace = true, optional = true }
 
 [dev-dependencies]
 memex-crypt = { path = ".", features = ["tantivy"] }
-memex-core.workspace = true
-memex-store.workspace = true
-memex-vault.workspace = true
-memex-search.workspace = true
-memex-embed = { workspace = true, features = ["test-util"] }
-memex-service.workspace = true
-memex-auth.workspace = true
 tempfile.workspace = true

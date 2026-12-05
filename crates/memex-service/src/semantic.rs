@@ -637,6 +637,16 @@ pub fn install_published(
 }
 
 impl Service {
+    /// Has the indexing worker look at every brain again.
+    pub(crate) fn semantic_wake(&self) {
+        self.semantic.send(Signal::Wake);
+    }
+
+    /// Drops the vectors of a brain from memory.
+    pub(crate) fn semantic_forget(&self, brain_id: &str) {
+        self.semantic.invalidate(Some(brain_id));
+    }
+
     /// Changes the tunables of semantic search. Call before
     /// [`Service::semantic_start`] for the worker to see them from the start.
     pub fn semantic_configure(&self, change: impl FnOnce(&mut SemanticConfig)) {
@@ -712,6 +722,11 @@ impl Service {
                 let mut total = 0;
                 let skipped = lock(&semantic.skipped).clone();
                 for brain in self.store.list_brains()? {
+                    // Names of a closed encrypted brain cannot be read:
+                    // its notes are counted while it is open.
+                    if self.is_encrypted(&brain) && !self.is_open(&brain.id) {
+                        continue;
+                    }
                     total += self
                         .store
                         .list_files(&brain.id)?
@@ -860,6 +875,10 @@ impl Service {
             cache.brains.retain(|id, _| brains.iter().any(|b| &b.id == id));
         }
         for brain in brains {
+            // An encrypted brain is indexed while a member has it open.
+            if self.is_encrypted(&brain) && !self.is_open(&brain.id) {
+                continue;
+            }
             let files = self.store.list_files(&brain.id)?;
             let states = self.store.embedding_states(&brain.id)?;
             let by_path: HashMap<&str, &memex_store::EmbeddingState> =

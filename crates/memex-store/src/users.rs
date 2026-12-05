@@ -498,7 +498,9 @@ impl Store {
             c.execute("DELETE FROM oauth_authorization_scopes WHERE brain_id = ?1", params![id])?;
             c.execute("DELETE FROM brains WHERE id = ?1", params![id])?;
             Ok(())
-        })
+        })?;
+        self.forget_encryption(id);
+        Ok(())
     }
 
     // ----- grants -----------------------------------------------------
@@ -511,6 +513,14 @@ impl Store {
                 params![g.brain_id, g.path, g.user_id, g.level.as_str()],
             )
             .map_err(db_err)?;
+        // A new member of an encrypted brain waits for a copy of its key
+        // until a member who holds it is there to seal one.
+        if g.level >= Level::Read
+            && self.brain_encrypted(&g.brain_id)?
+            && self.sealed_brain_key(&g.brain_id, &g.user_id)?.is_none()
+        {
+            self.request_brain_key(&g.brain_id, &g.user_id)?;
+        }
         Ok(())
     }
 
