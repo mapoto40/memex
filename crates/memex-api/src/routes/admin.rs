@@ -31,6 +31,7 @@ pub fn routes() -> Router<AppState> {
 fn settings_json(state: &AppState, headers: &HeaderMap) -> Value {
     let get = |k: &str| state.svc.store.get_setting(k).ok().flatten();
     let hosting = admin::hosting(&state.svc.store).unwrap_or_default();
+    let login = admin::login_limits(&state.svc.store);
     json!({
         "instance_name": state.instance_name(),
         "allow_member_brains": state.svc.setting_bool("allow_member_brains", false),
@@ -44,6 +45,9 @@ fn settings_json(state: &AppState, headers: &HeaderMap) -> Value {
         "max_storage_mb_per_member": hosting.max_storage_mb_per_member,
         "terms_url": hosting.terms_url,
         "privacy_url": hosting.privacy_url,
+        "login_attempts": login.attempts,
+        "login_account_attempts": login.account_attempts,
+        "login_window_minutes": login.window_minutes,
         "brain_encryption": memex_auth::keys::encryption_mode(&state.svc.store),
     })
 }
@@ -69,6 +73,9 @@ struct SettingsPatch {
     terms_url: Option<String>,
     privacy_url: Option<String>,
     brain_encryption: Option<String>,
+    login_attempts: Option<i64>,
+    login_account_attempts: Option<i64>,
+    login_window_minutes: Option<i64>,
 }
 
 async fn patch_settings(
@@ -112,6 +119,16 @@ async fn patch_settings(
             }
             if let Some(mode) = b.brain_encryption {
                 admin::set_brain_encryption(&svc.store, &mode)?;
+            }
+            let login = [
+                (admin::LOGIN_ATTEMPTS, b.login_attempts),
+                (admin::LOGIN_ACCOUNT_ATTEMPTS, b.login_account_attempts),
+                (admin::LOGIN_WINDOW_MINUTES, b.login_window_minutes),
+            ];
+            for (key, value) in login {
+                if let Some(value) = value {
+                    admin::set_login_setting(&svc.store, key, value)?;
+                }
             }
             // Last, and after `allow_member_brains`: opening registration
             // turns that switch on, which must not be undone by the value

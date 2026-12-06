@@ -528,6 +528,11 @@ replicas are plain files.
 In Local mode there is no server to rebuild from: the notes are the
 files, and the history in `data/history/` exists only there.
 
+The local history groups the saves of the editor into entries as a server
+does ([API](api.md#history-entries)); what the app pulls from a server is
+recorded as it was made there. The app does not pack its histories: only
+`memex serve` runs that housekeeping.
+
 ## Sync behaviour
 
 A pass on a brain runs at startup, when the server's event stream reports

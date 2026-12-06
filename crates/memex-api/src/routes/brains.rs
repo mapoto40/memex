@@ -211,6 +211,9 @@ struct WriteQuery {
     base: Option<String>,
     /// Only write if the current hash is this one.
     if_match: Option<String>,
+    /// `1` for a save of the editor: successive ones make one entry of
+    /// the history.
+    autosave: Option<String>,
 }
 
 fn outcome_json(outcome: WriteOutcome) -> Value {
@@ -250,8 +253,16 @@ async fn write(
         (None | Some("overwrite"), None) => WriteMode::Overwrite,
         _ => return Err(invalid("unknown write mode")),
     };
-    let outcome =
-        state.run(move |svc| svc.write(&caller.principal, &brain, &path, body.to_vec(), mode)).await?;
+    let autosave = q.autosave.as_deref().is_some_and(|v| v == "1" || v == "true");
+    let outcome = state
+        .run(move |svc| {
+            if autosave {
+                svc.autosave(&caller.principal, &brain, &path, body.to_vec(), mode)
+            } else {
+                svc.write(&caller.principal, &brain, &path, body.to_vec(), mode)
+            }
+        })
+        .await?;
     Ok(Json(outcome_json(outcome)))
 }
 

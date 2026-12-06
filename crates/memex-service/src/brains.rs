@@ -358,6 +358,8 @@ impl Service {
         let gz = flate2::write::GzEncoder::new(out, flate2::Compression::default());
         let mut archive = tar::Builder::new(gz);
         let mut count = 0;
+        // Each version in the archive may come back as the base of an edit.
+        self.store.mark_read(&brain.id, None)?;
         for file in self.store.list_files(&brain.id)? {
             if !access.can_read(&file.path) {
                 continue;

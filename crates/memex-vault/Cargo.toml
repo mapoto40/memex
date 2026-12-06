@@ -10,4 +10,6 @@ memex-core.workspace = true
 memex-crypt.workspace = true
 gix = { version = "0.91", default-features = false, features = ["sha1", "parallel"] }
 diffy = "0.5"
+flate2 = "1"
+crc32fast = "1"
 tempfile.workspace = true

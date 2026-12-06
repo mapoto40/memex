@@ -129,11 +129,11 @@ invitation that was not sent by an administrator answers 409
 | GET / PATCH / DELETE | `/brains/{brain}` | PATCH `{name}`. Owner of the root only. An administrator may DELETE any brain, including one they cannot open. |
 | GET | `/brains/{brain}/tree` | → `{entries: [{path, is_dir, size, hash, updated_at, updated_by, level, restricted}], seq}` — the whole visible tree, sorted by path |
 | GET | `/brains/{brain}/files/{path}` | raw content. Headers: `X-Memex-Hash`, `X-Memex-Seq`, `X-Memex-Updated-At`. `?seq=N` reads an old version, `?download=1` forces a download. |
-| PUT | `/brains/{brain}/files/{path}` | raw body (≤ 50 MB). Query: `mode=overwrite\|create\|merge`, `base=<hash>` (merge), `if_match=<hash>`. → `{outcome, meta, content?, conflict_path?, conflict_meta?}` |
+| PUT | `/brains/{brain}/files/{path}` | raw body (≤ 50 MB). Query: `mode=overwrite\|create\|merge`, `base=<hash>` (merge), `if_match=<hash>`, `autosave=1` (a save of the editor, see [History entries](#history-entries)). → `{outcome, meta, content?, conflict_path?, conflict_meta?}` |
 | DELETE | `/brains/{brain}/files/{path}` | file or folder (recursive). `?if_match=`. → `{deleted}` |
 | POST | `/brains/{brain}/move` | `{from, to}` → 204 (file or folder; grants follow) |
 | POST | `/brains/{brain}/folders` | `{path}` → 204 |
-| GET | `/brains/{brain}/history/{path}` | → `{changes: [{seq, path, op, hash, prev_hash, size, author_id, author_name, via, client, commit_oid, at, moved_from, moved_to}]}` newest first |
+| GET | `/brains/{brain}/history/{path}` | → `{changes: [{seq, path, op, hash, prev_hash, size, author_id, author_name, via, client, commit_oid, at, moved_from, moved_to}]}` newest first: the [entries of the history](#history-entries) |
 | GET | `/brains/{brain}/links/{path}` | → `{outgoing, incoming, unresolved}` |
 | GET | `/brains/{brain}/search?q=&limit=&mode=` | → `{hits: [{path, title, snippet, score, match}], mode, semantic_available}`. See [Search](#search). |
 | GET | `/brains/{brain}/graph` | → `{nodes: [{path, title, degree}], edges: [{source, target}]}` |
@@ -246,13 +246,43 @@ Only notes the caller can read are searched, in every mode.
 - `conflict` — (mode `merge`) edits overlap. The server version stays at the
   path; what was sent is saved as `conflict_path`.
 
-The web editor saves with `mode=merge&base=<hash it loaded>`.
+The web editor saves with `mode=merge&base=<hash it loaded>&autosave=1`.
+
+### History entries
+
+Every write is a change with its own `seq`, and the history of a path
+lists its changes. One case is grouped: the editor saves a little over a
+second after the last keystroke, and those saves would bury everything
+else. Successive writes sent with `autosave=1` to one note, by one person,
+make **a single entry while they fall within 5 minutes of the first of
+them**. The entry shows the latest of these saves (`seq`, `hash`, `at`);
+its `prev_hash` is the version the first one started from. A note typed in
+for an hour has about twelve entries, not a thousand.
+
+- Only a person writing through the web interface on top of the version
+  they hold is grouped. A creation, a move, a deletion, a restored
+  version, a merge, a conflict copy, a write by an AI client (MCP), by a
+  sync client, from the command line or without `autosave=1`: each is an
+  entry of its own, and ends the entry being typed.
+- Nothing changes in the change log that sync follows
+  ([sync protocol](sync-protocol.md)): each save still gets the next `seq`
+  and is listed by `/sync/{brain}/changes`.
+- **A version that was given to anyone stays**: once it was read
+  (`GET /files`, `?seq=`, the history list, a sync listing or download, an
+  export, MCP), by its author's other devices or by someone else, it
+  remains readable by `hash` and by `seq` and is the base later edits are
+  merged on, exactly as if it were an entry. Only saves that nobody but
+  their writer ever received are dropped when a later save of the same
+  entry replaces them (the latest replaced save is always kept, in case
+  its writer has not heard yet that the next one went through). Asking for
+  the `seq` of a dropped save answers 404.
+- `commit_oid` is the commit of the entry; grouped saves share one commit.
 
 ## Administration (admins only)
 
 | Method | Path | Body → Result |
 |---|---|---|
-| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, registration, max_accounts, max_brains_per_member, max_storage_mb_per_member, brain_encryption, terms_url, privacy_url, email_channel, public_url, public_url_is_configured}`; PATCH all but the last three. `registration: "open"` without an e-mail channel → 409 `error-registration-no-email`. See [hosting](hosting.md). |
+| GET / PATCH | `/admin/settings` | `{instance_name, allow_member_brains, update_mode, registration, max_accounts, max_brains_per_member, max_storage_mb_per_member, brain_encryption, terms_url, privacy_url, login_attempts, login_account_attempts, login_window_minutes, email_channel, public_url, public_url_is_configured}`; PATCH all but the last three. `registration: "open"` without an e-mail channel → 409 `error-registration-no-email`. The three `login_*` values bound failed sign-ins (1 to 100000 attempts, 1 to 1440 minutes; anything else → 400): see [security](security.md#sign-in-limits). See [hosting](hosting.md). |
 | GET | `/admin/audit?before=&limit=` | → `{entries: [{id, at, user_id, actor, client, action, target, detail}]}`. While sign-ups are open, `target` and `detail` are empty on entries about other people's brains, grants and shares. |
 | GET | `/admin/notify/providers` | → `{providers: [{kind, label_key, address, fields: [{name, label_key, secret, required, placeholder, kind, options}]}]}` |
 | GET / POST | `/admin/notify/channels` | POST `{kind, name, config, enabled?}` → `{channel}` |

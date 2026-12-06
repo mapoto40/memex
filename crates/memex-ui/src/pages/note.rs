@@ -365,7 +365,7 @@ pub fn NoteView(path: String) -> impl IntoView {
         let sent = text.get_untracked();
         let base = hash.get_untracked();
         spawn_local(async move {
-            let res = api::write_text(&s, &p, &sent, &format!("mode=merge&base={base}")).await;
+            let res = api::write_text(&s, &p, &sent, &format!("mode=merge&base={base}&autosave=1")).await;
             let unchanged = text.try_get_untracked().map(|now| now == sent).unwrap_or(true);
             match res {
                 Ok(r) => match r.outcome.as_str() {
@@ -443,7 +443,8 @@ pub fn NoteView(path: String) -> impl IntoView {
                 (slug.try_get_value(), text.try_get_untracked(), hash.try_get_untracked())
             {
                 spawn_local(async move {
-                    match api::write_text(&s, &p, &sent, &format!("mode=merge&base={base}")).await {
+                    match api::write_text(&s, &p, &sent, &format!("mode=merge&base={base}&autosave=1")).await
+                    {
                         Ok(r) if r.outcome == "conflict" => state.push_toast(
                             ToastKind::Error,
                             tu("ui-toast-conflict"),

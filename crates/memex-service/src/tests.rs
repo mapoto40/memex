@@ -1,5 +1,7 @@
 use super::*;
-use memex_core::{Level, Restriction, Role, User, Via};
+use memex_core::{Change, FileMeta, Level, Restriction, Role, User, Via};
+
+mod autosave;
 
 struct Env {
     _dir: tempfile::TempDir,

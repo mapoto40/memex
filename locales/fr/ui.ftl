@@ -629,6 +629,16 @@ ui-terms-url = Conditions d’utilisation (lien)
 ui-privacy-url = Politique de confidentialité (lien)
 ui-legal-hint = Une fois renseignés, la page d’inscription affiche ces liens avec une case à cocher.
 
+# --- Protection de la connexion ---
+ui-admin-signin = Protection de la connexion
+ui-admin-signin-hint = Les connexions échouées sont comptées par adresse cliente et par compte ; les connexions réussies ne le sont pas. Au-delà d'une limite, la connexion est refusée jusqu'à ce que le plus ancien échec soit plus vieux que la fenêtre.
+ui-login-attempts = Connexions échouées par adresse
+ui-login-attempts-hint = À augmenter quand beaucoup de personnes partagent une adresse (un bureau, une école).
+ui-login-account-attempts = Connexions échouées par compte
+ui-login-account-attempts-hint = C'est ce qui borne la recherche d'un mot de passe : à garder bas.
+ui-login-window = Fenêtre (minutes)
+ui-login-limit-invalid = Les nombres vont de 1 à 100 000 ; la fenêtre de 1 à 1 440 minutes.
+
 # --- Usage and leaving ---
 ui-usage = Utilisation et données
 ui-usage-hint = Ce qui compte, c’est la taille des fichiers des brains que tu as créés, y compris ce que d’autres y écrivent. Les brains partagés avec toi comptent pour leur propriétaire.

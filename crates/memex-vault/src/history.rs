@@ -2,9 +2,13 @@
 
 use crate::StoredOp;
 use gix::objs::tree::EntryKind;
+use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit};
+use gix::refs::Target;
 use gix::ObjectId;
 use memex_core::{Error, Result};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Who made a change. Recorded as the git author; the committer is always Memex.
 #[derive(Debug, Clone)]
@@ -15,9 +19,35 @@ pub struct Author {
 
 pub(crate) struct History {
     repo: gix::ThreadSafeRepository,
+    /// Held while a commit is written; see [`repo_lock`].
+    lock: Arc<Mutex<()>>,
 }
 
-fn git_err(e: impl std::fmt::Display) -> Error {
+/// The lock of one history repository, shared by everything in this
+/// process that opens it. A commit holds it from its first object to the
+/// move of `HEAD`, and compaction holds it while it deletes, so that
+/// compaction never judges an object unused while a commit is about to
+/// refer to it.
+pub(crate) fn repo_lock(git_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = git_dir.canonicalize().unwrap_or_else(|_| git_dir.to_path_buf());
+    LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(key)
+        .or_default()
+        .clone()
+}
+
+pub(crate) fn open_options() -> gix::open::Options {
+    // Isolated: the history repository must not depend on the git
+    // configuration or environment of whoever runs the server (a global
+    // `init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, hooks, identity…).
+    gix::open::Options::isolated()
+}
+
+pub(crate) fn git_err(e: impl std::fmt::Display) -> Error {
     Error::internal(format!("history error: {e}"))
 }
 
@@ -34,10 +64,7 @@ fn clean(s: &str, fallback: &str) -> String {
 
 impl History {
     pub fn open(git_dir: &Path) -> Result<History> {
-        // Isolated: the history repository must not depend on the git
-        // configuration or environment of whoever runs the server (a global
-        // `init.defaultObjectFormat`, `GIT_DEFAULT_HASH`, hooks, identity…).
-        let options = gix::open::Options::isolated();
+        let options = open_options();
         let repo = if git_dir.join("HEAD").exists() {
             gix::ThreadSafeRepository::open_opts(git_dir, options).map_err(git_err)?
         } else {
@@ -47,19 +74,29 @@ impl History {
             gix::ThreadSafeRepository::init_opts(git_dir, gix::create::Kind::Bare, create, options)
                 .map_err(git_err)?
         };
-        Ok(History { repo })
+        Ok(History { repo, lock: repo_lock(git_dir) })
     }
 
     /// Writes blobs, updates the tree and creates one commit on `HEAD`.
     /// Returns the commit id and, for each op, its blob id.
+    ///
+    /// With `replace`, and if `HEAD` is that very commit, the new commit
+    /// takes its place instead of following it: `HEAD` moves to a commit
+    /// whose parent is the parent of the replaced one. The replaced commit
+    /// and its trees are then referred to by nothing; its blobs stay
+    /// readable by id until compaction, which keeps those the caller
+    /// still lists as referenced.
     pub fn commit(
         &self,
         ops: &[StoredOp<'_>],
         author: &Author,
         message: &str,
+        replace: Option<&str>,
     ) -> Result<(String, Vec<Option<String>>)> {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let repo = self.repo.to_thread_local();
         let parent: Option<ObjectId> = repo.head_id().ok().map(|id| id.detach());
+        let replaced = parent.filter(|head| replace.is_some_and(|oid| *head == oid));
         let base_tree = repo.head_tree_id_or_empty().map_err(git_err)?.detach();
         let mut editor = repo.edit_tree(base_tree).map_err(git_err)?;
         let mut blobs = Vec::with_capacity(ops.len());
@@ -88,9 +125,35 @@ impl History {
         };
         let committer_sig =
             gix::actor::SignatureRef { name: "Memex".into(), email: "memex@localhost".into(), time: &time };
-        let commit =
-            repo.commit_as(committer_sig, author_sig, "HEAD", message, tree, parent).map_err(git_err)?;
-        Ok((commit.detach().to_string(), blobs))
+        let Some(replaced) = replaced else {
+            let commit =
+                repo.commit_as(committer_sig, author_sig, "HEAD", message, tree, parent).map_err(git_err)?;
+            return Ok((commit.detach().to_string(), blobs));
+        };
+        let parents: Vec<ObjectId> =
+            repo.find_commit(replaced).map_err(git_err)?.parent_ids().map(|p| p.detach()).collect();
+        let commit = gix::objs::Commit {
+            message: message.into(),
+            tree,
+            author: author_sig.into(),
+            committer: committer_sig.into(),
+            encoding: None,
+            parents: parents.into(),
+            extra_headers: Default::default(),
+        };
+        let commit = repo.write_object(&commit).map_err(git_err)?.detach();
+        // Fails, and leaves `HEAD` alone, if it is no longer `replaced`.
+        repo.edit_reference(RefEdit {
+            change: Change::Update {
+                log: LogChange::default(),
+                expected: PreviousValue::MustExistAndMatch(Target::Object(replaced)),
+                new: Target::Object(commit),
+            },
+            name: "HEAD".try_into().map_err(git_err)?,
+            deref: true,
+        })
+        .map_err(git_err)?;
+        Ok((commit.to_string(), blobs))
     }
 
     pub fn read_blob(&self, oid: &str) -> Result<Vec<u8>> {

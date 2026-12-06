@@ -631,3 +631,52 @@ fn a_conversion_that_cannot_be_trusted_changes_nothing() {
     assert_eq!(read(svc, &e.owner, &brain, &long).unwrap(), "x");
     assert_eq!(std::fs::read_dir(e.dir.path().join("brains")).unwrap().count(), 1);
 }
+
+/// Saves of the editor and compaction, on a brain whose history holds
+/// nothing readable: one entry, the versions someone was given stay, and
+/// packing needs no key.
+#[test]
+fn an_encrypted_history_is_compacted_without_its_key() {
+    let e = env();
+    let brain = seeded(&e, true);
+    let svc = &e.svc;
+    let note = format!("{FOLDER}/{NAME}.md");
+    let before = svc.history(&e.owner, &brain.id, &note, 50).unwrap().len();
+    let mut given = None;
+    for i in 0..12 {
+        let base = svc.stat(&e.owner, &brain.id, &note).unwrap().hash;
+        let text = format!("# Title\n\nSome {BODY} typed {i} times.\n");
+        svc.autosave(&e.owner, &brain.id, &note, text.clone().into(), WriteMode::Merge { base: Some(base) })
+            .unwrap();
+        if i == 3 {
+            given = Some((svc.read(&e.owner, &brain.id, &note).unwrap().meta.hash, text));
+        }
+    }
+    let (hash, text) = given.unwrap();
+    assert_eq!(svc.history(&e.owner, &brain.id, &note, 50).unwrap().len(), before + 1);
+
+    // Locked: nobody's key is in memory.
+    svc.close_brain(&brain.id);
+    assert!(!svc.is_open(&brain.id));
+    let options = crate::CompactOptions { min_loose: 1, max_packs: 2 };
+    for _ in 0..3 {
+        let done = svc.compact_histories_with(&options).unwrap();
+        assert_eq!(done.histories, 1, "{done:?}");
+        assert!(!svc.is_open(&brain.id));
+        // Something to pack for the next round.
+        put(svc, &e.owner, &brain, "other.md", "Changed.\n");
+        svc.close_brain(&brain.id);
+    }
+    let history = e.dir.path().join("history");
+    for marker in [FOLDER, NAME, BODY, LINK] {
+        assert_eq!(places(&history, marker), Vec::<String>::new());
+    }
+
+    assert_eq!(svc.read_by_hash(&e.owner, &brain.id, &note, &hash).unwrap(), text.as_bytes());
+    for change in svc.history(&e.owner, &brain.id, &note, 50).unwrap() {
+        if change.hash.is_some() {
+            svc.read_version(&e.owner, &brain.id, &note, change.seq).unwrap();
+        }
+    }
+    assert!(read(svc, &e.owner, &brain, &note).unwrap().contains("typed 11 times"));
+}

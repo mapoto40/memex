@@ -13,6 +13,7 @@ use std::sync::Arc;
 mod encryption;
 mod events;
 mod hosted;
+mod login;
 mod semantic;
 
 const PW: &str = "a-long-password";
@@ -1335,4 +1336,58 @@ async fn renames_show_as_moves_in_history_and_change_feeds() {
     assert_eq!(history["changes"][0]["moved_from"], Value::Null);
     let sync = get(&guest, format!("/sync/{b}/changes?since=0")).await;
     assert!(!sync.to_string().contains("Secret"));
+}
+
+/// The editor marks its saves (`autosave=1`): they make one entry of the
+/// history, where the same writes without the mark make one each.
+#[tokio::test]
+async fn saves_of_the_editor_make_one_history_entry() {
+    let s = server().await;
+    let admin = s.admin().await;
+    let b = s.brain(&admin, "Notes").await;
+    let entries = |path: &'static str| {
+        let (s, admin, b) = (&s, &admin, &b);
+        async move {
+            let v: Value = admin
+                .get(s.api(&format!("/brains/{b}/history/{path}")))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v["changes"].as_array().unwrap().len()
+        }
+    };
+    for (path, mark) in [("typed.md", "&autosave=1"), ("written.md", "")] {
+        let created: Value = admin
+            .put(s.api(&format!("/brains/{b}/files/{path}?mode=create")))
+            .body("")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let mut base = created["meta"]["hash"].as_str().unwrap().to_string();
+        let mut seq = created["meta"]["seq"].as_i64().unwrap();
+        for text in ["a", "a b", "a b c"] {
+            let v: Value = admin
+                .put(s.api(&format!("/brains/{b}/files/{path}?mode=merge&base={base}{mark}")))
+                .body(text)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(v["outcome"], "written");
+            // Either way, each save has its own place in the change log.
+            assert!(v["meta"]["seq"].as_i64().unwrap() > seq);
+            seq = v["meta"]["seq"].as_i64().unwrap();
+            base = v["meta"]["hash"].as_str().unwrap().to_string();
+        }
+    }
+    assert_eq!(entries("typed.md").await, 2);
+    assert_eq!(entries("written.md").await, 4);
 }

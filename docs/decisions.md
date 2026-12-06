@@ -17,9 +17,66 @@ Add an entry when a change settles a question a future reader would ask.
   repository in `history/<id>.git`. Trees are built directly with `gix` (no
   index, no working tree), one commit per change. The folder stays clean and
   nothing in it can be mistaken for a repository by other tools.
+- **Saves of the editor make one history entry per 5 minutes, and the
+  change log is not rewritten for it.** One commit per save cost about
+  18 KB and four or five files each (measured under load: 165 000 saves
+  took 3.2 GB and 950 000 files), nearly all of it the trees and the
+  per-file overhead, and a history of a thousand entries an hour is of no
+  use to a reader. The grouping is asked for by the editor (`autosave=1`)
+  rather than guessed from timing, so that API clients, AI clients and
+  sync keep one entry per write. The window is counted from the first save
+  of the entry, not from the previous save: a gap-based rule would turn an
+  afternoon of typing into one entry. Three designs were weighed:
+  amending the previous change in place (a sync client that already
+  pulled it would never hear of the newer content, or would hold a base
+  the server forgot: refused); squashing old saves later in housekeeping
+  (a device that pulled mid-session and went offline for a week comes
+  back with a base that was squashed: its edit would end as a conflict
+  copy instead of a merge); and what is implemented: every save is
+  appended to the log with its own `seq`, the entry is a view (the
+  superseded rows are marked, not listed), the commit of the entry is
+  replaced while it is the latest of the brain, and a superseded version
+  is deleted only when the server knows nobody but its writer received
+  it. "Received" is recorded on the row when content or hashes are served
+  (reads, version lists, sync listings, export); it is persistent, and a
+  row never marked is the only kind ever removed. The latest superseded
+  save is kept regardless, because the answer to the save that replaced
+  it may not have reached its writer.
+- **Histories are packed by Memex itself, hourly.** `gix` writes loose
+  objects only. A pack writer of 150 lines (whole objects, no deltas, the
+  same format `git` reads) was preferred to depending on a `git` binary,
+  which a self-contained server cannot assume, and to the pack generation
+  of `gix-pack`, which would pull its delta machinery for a job that does
+  not need it. What must be kept is what `HEAD` reaches **and** the blobs
+  the change log points at (versions whose commit was replaced): the
+  second set lives in the database, so a plain `git gc` would prune it.
+  Do not run `git gc` or `git prune` in `history/`. Deletion happens
+  under the lock every commit takes, after looking again at `HEAD` and at
+  the log, because a save made while the pack was written can bring an
+  unused object back into use (same content saved again); the pack is
+  flushed, renamed into place and read back object by object before any
+  loose file goes. Every eighth pack, all of it is rewritten into one.
+  Not delta-compressed: a save still costs its compressed note and trees
+  (about 3 KB packed, against 17 KB loose, for a brain of a hundred notes
+  when nothing is grouped); deltas are the next step if disk ever matters
+  again.
 - **Content hashes are BLAKE3; git object ids are an internal pointer.** The
   `changes` table maps `(path, hash)` to the git blob, which is how the base
   version of a three-way merge is read back.
+- **Failed sign-ins are limited per address and per account; successful
+  ones are not counted.** Counting every attempt per address locked out
+  offices and schools behind one address on a Monday morning. The limits
+  are settings (`login_attempts`, `login_account_attempts`,
+  `login_window_minutes`) with the former fixed values as defaults. The
+  per-account limit is what bounds guessing, so that the per-address one
+  can be raised freely. An attempt is counted when it arrives and given
+  back when it succeeds, otherwise a burst of parallel guesses would all
+  pass before the first failure was recorded. Failures for an account are
+  counted apart for each address the account recently signed in from, so
+  that someone failing from elsewhere does not keep the owner out; and a
+  success does not clear the count of failures from elsewhere, which
+  would tell the one failing there that the account exists. See
+  [security](security.md#sign-in-limits) for what this does not prevent.
 - **A brain's slug is immutable** and is the folder name on disk; the display
   name can change freely.
 - **Deleting a brain moves it to `trash/`** in the data directory instead of

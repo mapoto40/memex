@@ -19,7 +19,7 @@ repository rather than a public issue.
   app token (`mxs_…`) used as a bearer token.
 - Login, bootstrap, sign-up and client registration are rate limited per IP
   and per account. Login and password-reset requests answer the same way
-  whether or not the account exists.
+  whether or not the account exists. See [Sign-in limits](#sign-in-limits).
 - A user can delete their own account (`DELETE /api/v1/me`) with their
   current password; a session alone, or an AI client acting for them, is
   not enough. Everything that gives access goes with it (sessions, AI
@@ -189,6 +189,58 @@ What remains the user's judgement:
   a `sandbox` CSP; anything that is not a known-safe media type is a
   download, so an uploaded HTML or SVG file cannot run script on the origin.
 
+## Sign-in limits
+
+Failed sign-ins are counted over a sliding window, twice:
+
+| Setting | Default | Counts |
+| --- | --- | --- |
+| `login_attempts` | `10` | failed sign-ins from one client address |
+| `login_account_attempts` | `10` | failed sign-ins to one account, whatever the addresses |
+| `login_window_minutes` | `5` | length of the window |
+
+Change them with `memex config set`, in *Administration → Instance →
+Sign-in protection*, or through `PATCH /api/v1/admin/settings`; a change
+applies to the next attempt. Counts go from 1 to 100 000 and the window
+from 1 to 1 440 minutes: none of the limits can be turned off. Past a
+limit the answer is 429 `error-rate-limited` until the oldest counted
+failure is older than the window. The counters are in memory: a restart
+clears them.
+
+- **Only failures count.** A successful sign-in costs nothing, so any
+  number of people behind one address (an office, a school, a mobile
+  carrier) can sign in. Raise `login_attempts` if many of them mistype in
+  the same five minutes; it does not make any one account easier to
+  attack, because of the next limit.
+- **The per-account limit is what bounds password guessing**: at the
+  defaults, 10 guesses per 5 minutes per account (2 880 a day) however
+  many addresses the guesses come from and whatever `login_attempts` is.
+  Keep it low. Attempts are counted as they arrive, so sending many at
+  once does not get more of them through.
+- **The address typed need not have an account.** Unknown addresses get
+  the same counters, the same `error-credentials` and the same 429 after
+  the same number of failures, and a password is hashed either way, so
+  neither the answers nor their timing tell whether an account exists.
+  Someone else signing in to the account does not lift a block either.
+
+The trade-off of a per-account limit is that failing on purpose blocks
+sign-in to that account. It is contained, not removed:
+
+- Failures are counted apart for each address the account signed in from
+  during the last 30 days (the last 8 of them). The owner signing in from
+  home or from the office is not affected by guesses coming from
+  elsewhere. Someone at one of those addresses gets their own
+  `login_account_attempts` guesses per window there and no more.
+- Sessions that are open stay open: nobody is signed out.
+- From an address the account never used (a new device on a new network,
+  or any address after a restart of the server, which forgets them), the
+  owner cannot sign in while the guessing goes on, and for at most
+  `login_window_minutes` after it stops. An attacker who keeps at it keeps
+  that door shut for as long as they do. Lowering the window shortens the
+  wait and gives the attacker more guesses per day; that is the dial.
+- Nothing is ever locked for good, and there is no unlock to ask an
+  administrator for.
+
 ## Files
 
 - Paths are normalized and validated in one place (`NotePath`): no `..`,
@@ -197,7 +249,9 @@ What remains the user's judgement:
 - The vault refuses to follow symbolic links and writes atomically.
 - Files are limited to 50 MB.
 - History is a separate bare git repository per brain; nothing in the brain
-  folder itself is a repository.
+  folder itself is a repository. Its objects are packed hourly by the
+  server ([backup](backup.md#the-histories-on-disk)); for an encrypted
+  brain this moves ciphertext and needs no key.
 
 ## Semantic search
 

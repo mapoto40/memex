@@ -23,6 +23,14 @@ a headless client for one brain (`SyncClient`) and, behind the cargo feature
 A client only ever hears about paths it can read. Gaps in the sequence
 numbers it receives are normal.
 
+The history that people browse groups the successive saves of the web
+editor into one entry ([API](api.md#history-entries)). The change log does
+not: each save is a change with the next `seq`. The server drops such a
+save from the log only if nobody but its writer was ever given it — it was
+never listed by `/snapshot` or `/changes`, never downloaded — so a client
+never holds a `seq`, a hash or a base that the server has forgotten. To a
+client that pulls later, a dropped save is one more gap.
+
 ## Endpoints
 
 All under `/api/v1/sync/{brain}`, authenticated like the rest of the API

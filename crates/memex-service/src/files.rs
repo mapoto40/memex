@@ -97,7 +97,24 @@ pub(crate) struct CommitOptions {
     pub moves: Vec<(String, String)>,
     /// When the changes were made, if not now.
     pub at: Option<i64>,
+    /// The single op is a save of the editor.
+    pub autosave: Option<Autosave>,
 }
+
+/// How a save of the editor enters the history.
+#[derive(Debug)]
+pub(crate) struct Autosave {
+    /// When the entry of the history it belongs to began.
+    pub started: i64,
+    /// The previous save of that entry, which this one replaces there.
+    pub continues: Option<memex_store::AutosaveEntry>,
+}
+
+/// Saves of the editor to one note by one person make a single entry of the
+/// history while they fall within this many seconds of the first of them.
+/// The editor saves a little over a second after the last keystroke; this
+/// is the finest grain at which the history of a note being typed is kept.
+pub const AUTOSAVE_WINDOW_SECS: i64 = 300;
 
 pub(crate) fn is_text_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -158,10 +175,17 @@ impl Service {
             Some(client) => format!("{message}\n\nVia: {} ({client})", p.via.as_str()),
             None => format!("{message}\n\nVia: {}", p.via.as_str()),
         };
+        // The commit of the save this one continues is replaced, when it is
+        // still the latest of the brain: one entry, one commit.
+        let replace = options
+            .autosave
+            .as_ref()
+            .and_then(|a| a.continues.as_ref())
+            .and_then(|e| e.commit_oid.as_deref());
         let applied = if options.found {
             vault.record_found(&ops, &self.author(p), &message)?
         } else {
-            vault.apply(&ops, &self.author(p), &message)?
+            vault.apply_replacing(&ops, &self.author(p), &message, replace)?
         };
         let new: Vec<NewChange> = ops
             .iter()
@@ -206,7 +230,15 @@ impl Service {
                 }
             })
             .collect();
-        let changes = self.store.record_changes(&brain.id, &new)?;
+        let changes = match (&options.autosave, new.as_slice()) {
+            (Some(autosave), [save]) => vec![self.store.record_autosave(
+                &brain.id,
+                save,
+                autosave.started,
+                autosave.continues.as_ref().map(|e| e.seq),
+            )?],
+            _ => self.store.record_changes(&brain.id, &new)?,
+        };
         self.index_ops(brain, &ops);
         for change in &changes {
             self.emit(Event::Changed { brain_id: brain.id.clone(), change: change.clone() });
@@ -309,6 +341,7 @@ impl Service {
         }
         let meta = self.store.get_file(&brain.id, path.as_str())?.ok_or_else(|| Error::not_found("file"))?;
         let bytes = self.vault(&brain)?.read(&path)?;
+        self.store.mark_read(&brain.id, Some(path.as_str()))?;
         Ok(FileContent { meta, bytes })
     }
 
@@ -341,6 +374,8 @@ impl Service {
         if !self.can_read_past(&brain, &access, &path)? {
             return Err(Error::not_found("file"));
         }
+        // Whoever lists versions may ask for any of them next.
+        self.store.mark_read(&brain.id, Some(path.as_str()))?;
         let changes = self.store.path_history(&brain.id, path.as_str(), limit.clamp(1, 500))?;
         Ok(changes.into_iter().map(|c| redact_change(&access, c)).collect())
     }
@@ -352,6 +387,7 @@ impl Service {
         if !self.can_read_past(&brain, &access, &path)? {
             return Err(Error::not_found("file"));
         }
+        self.store.mark_read(&brain.id, Some(path.as_str()))?;
         let oid = self
             .store
             .blob_for_seq(&brain.id, path.as_str(), seq)?
@@ -366,6 +402,7 @@ impl Service {
         if !access.can(&path, Action::Read) {
             return Err(Error::not_found("file"));
         }
+        self.store.mark_read(&brain.id, Some(path.as_str()))?;
         if let Some(meta) = self.store.get_file(&brain.id, path.as_str())? {
             if meta.hash == hash {
                 return self.vault(&brain)?.read(&path);
@@ -385,6 +422,7 @@ impl Service {
     pub fn recent_changes(&self, p: &Principal, brain_id: &str, limit: usize) -> Result<Vec<Change>> {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let limit = limit.clamp(1, 500);
+        self.store.mark_read(&brain.id, None)?;
         let raw = self.store.recent_changes(&brain.id, (limit * 5) as i64)?;
         Ok(raw
             .into_iter()
@@ -405,12 +443,21 @@ impl Service {
     ) -> Result<(Vec<Change>, i64)> {
         let (brain, access) = self.open_brain(p, brain_id)?;
         let limit = limit.clamp(1, 5000);
+        // The caller learns the hash of every version listed, and may hold
+        // any of them as the base of a later edit.
+        self.store.mark_read(&brain.id, None)?;
         let raw = self.store.changes_since(&brain.id, since, limit)?;
         let cursor =
             if (raw.len() as i64) < limit { brain.seq } else { raw.last().map(|c| c.seq).unwrap_or(since) };
         let visible =
             raw.into_iter().filter(|c| access.can_read(&c.path)).map(|c| redact_change(&access, c)).collect();
         Ok((visible, cursor.max(since)))
+    }
+
+    /// Notes that the caller was given the list of the brain's files with
+    /// their hashes, to hold as the bases of later edits (a sync snapshot).
+    pub fn mark_listed(&self, brain_id: &str) -> Result<()> {
+        self.store.mark_read(brain_id, None)
     }
 
     // ----- writing ----------------------------------------------------
@@ -422,6 +469,43 @@ impl Service {
         path: &str,
         bytes: Vec<u8>,
         mode: WriteMode,
+    ) -> Result<WriteOutcome> {
+        self.write_as(p, brain_id, path, bytes, mode, false)
+    }
+
+    /// A save of the editor: [`Service::write`], except for how the change
+    /// enters the history. Successive saves of one note by one person make
+    /// a single entry while they fall within [`AUTOSAVE_WINDOW_SECS`] of the
+    /// first: the entry shows the latest of them.
+    ///
+    /// Nothing changes for whoever follows the brain: each save is a change
+    /// of its own in the log, with its own sequence number, and a version
+    /// that anyone but its writer was given stays readable by its hash.
+    /// Only versions nobody else ever saw are dropped.
+    ///
+    /// It applies to a person saving through the web interface on top of
+    /// the version they hold. Anything else — another interface, an AI
+    /// client, a creation, a merge, a conflict — is recorded as by
+    /// [`Service::write`].
+    pub fn autosave(
+        &self,
+        p: &Principal,
+        brain_id: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        mode: WriteMode,
+    ) -> Result<WriteOutcome> {
+        self.write_as(p, brain_id, path, bytes, mode, true)
+    }
+
+    fn write_as(
+        &self,
+        p: &Principal,
+        brain_id: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        mode: WriteMode,
+        autosave: bool,
     ) -> Result<WriteOutcome> {
         let (brain, access) = self.open_brain(p, brain_id)?;
         // Held from the first look at the file to the end of the change:
@@ -460,12 +544,21 @@ impl Service {
         let new_hash = content_hash(&bytes);
         let verb = if current.is_some() { "Update" } else { "Create" };
 
+        // A creation is an entry of its own, and so is what does not come
+        // from a person typing in the web interface.
+        let autosave = autosave
+            && current.is_some()
+            && p.via == memex_core::Via::Web
+            && p.client.is_none()
+            && !p.user_id.is_empty();
         let store_as_given = |bytes: Vec<u8>| -> Result<WriteOutcome> {
-            self.commit(
+            let autosave = if autosave { Some(self.autosave_entry(p, &brain, &path)?) } else { None };
+            self.commit_with(
                 p,
                 &brain,
                 vec![FileOp::Put { path: path.clone(), bytes }],
                 &format!("{verb} {path}"),
+                &CommitOptions { autosave, ..Default::default() },
             )?;
             Ok(WriteOutcome::Written { meta: self.must_stat(&brain, &path)? })
         };
@@ -486,6 +579,19 @@ impl Service {
             }
             _ => store_as_given(bytes),
         }
+    }
+
+    /// Where a save of the editor made now goes: into the entry the
+    /// previous save of the same person opened, while that entry is younger
+    /// than the window; into a new entry otherwise.
+    fn autosave_entry(&self, p: &Principal, brain: &Brain, path: &NotePath) -> Result<Autosave> {
+        let now = memex_core::now();
+        let window = self.autosave_window.load(std::sync::atomic::Ordering::Relaxed);
+        let continues = self
+            .store
+            .open_autosave_entry(&brain.id, path.as_str(), &p.user_id, p.via.as_str())?
+            .filter(|entry| (0..window).contains(&(now - entry.started)));
+        Ok(Autosave { started: continues.as_ref().map_or(now, |entry| entry.started), continues })
     }
 
     fn must_stat(&self, brain: &Brain, path: &NotePath) -> Result<FileMeta> {

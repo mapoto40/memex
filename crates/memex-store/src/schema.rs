@@ -331,4 +331,18 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (brain_id, src_path)
     );
     "#,
+    // 7 — saves of the editor make one entry of the history
+    r#"
+    -- `autosave` is set on a change made by a save of the editor: the time
+    -- at which the entry of the history it belongs to began.
+    ALTER TABLE changes ADD COLUMN autosave INTEGER;
+    -- 1 once a later save of the same entry took its place. The row stays
+    -- in the log, where sync cursors and versions read by their hash find
+    -- it; it is no longer an entry of the history.
+    ALTER TABLE changes ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+    -- 1 while the version was given to nobody but the one who wrote it.
+    -- Only such a row is ever removed from the log.
+    ALTER TABLE changes ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX changes_unread ON changes(brain_id, path) WHERE unread = 1;
+    "#,
 ];

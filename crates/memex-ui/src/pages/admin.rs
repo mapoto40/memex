@@ -1394,6 +1394,76 @@ fn InstanceSettings() -> impl IntoView {
             }}
         </form>
         <HostingSettings allow_member_brains=allow />
+        <SignInSettings />
+    }
+}
+
+/// How many failed sign-ins are accepted, per client address and per
+/// account, and over how long they are counted.
+#[component]
+fn SignInSettings() -> impl IntoView {
+    let state = app();
+    let loaded = RwSignal::new(false);
+    let attempts = RwSignal::new(String::new());
+    let account_attempts = RwSignal::new(String::new());
+    let window = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+
+    let show = move |s: &AdminSettings| {
+        attempts.set(s.login_attempts.to_string());
+        account_attempts.set(s.login_account_attempts.to_string());
+        window.set(s.login_window_minutes.to_string());
+        loaded.set(true);
+    };
+    spawn_local(async move {
+        match api::get::<AdminSettings>("/admin/settings").await {
+            Ok(s) => show(&s),
+            Err(e) => state.error(&e),
+        }
+    });
+
+    let save = move |e: SubmitEvent| {
+        e.prevent_default();
+        let number = |value: RwSignal<String>| value.get_untracked().trim().parse::<i64>().ok();
+        let (Some(per_address), Some(per_account), Some(minutes)) =
+            (number(attempts), number(account_attempts), number(window))
+        else {
+            error.set(Some(tu("ui-login-limit-invalid")));
+            return;
+        };
+        let body = json!({
+            "login_attempts": per_address,
+            "login_account_attempts": per_account,
+            "login_window_minutes": minutes,
+        });
+        spawn_local(async move {
+            match api::send::<_, AdminSettings>("PATCH", "/admin/settings", &body).await {
+                Ok(s) => {
+                    error.set(None);
+                    show(&s);
+                    state.success(tu("ui-saved"));
+                }
+                // The server says a number is out of range in English only.
+                Err(e) if e.code == "error-invalid" => error.set(Some(tu("ui-login-limit-invalid"))),
+                Err(e) => error.set(Some(e.text())),
+            }
+        });
+    };
+
+    view! {
+        <form class="panel" on:submit=save data-form="signin">
+            <h2>{tr("ui-admin-signin")}</h2>
+            <p class="muted">{tr("ui-admin-signin-hint")}</p>
+            <Show when=move || loaded.get() fallback=|| view! { <Skeleton lines=2 /> }>
+                <div class="grid2">
+                    <Field label="ui-login-attempts" value=attempts kind="number" name="login_attempts" hint=Signal::derive(|| t("ui-login-attempts-hint")) />
+                    <Field label="ui-login-account-attempts" value=account_attempts kind="number" name="login_account_attempts" hint=Signal::derive(|| t("ui-login-account-attempts-hint")) />
+                    <Field label="ui-login-window" value=window kind="number" name="login_window_minutes" />
+                </div>
+                <FormError error=error />
+                <div class="row"><button class="btn primary" type="submit">{tr("ui-save")}</button></div>
+            </Show>
+        </form>
     }
 }
 

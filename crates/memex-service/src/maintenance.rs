@@ -176,7 +176,7 @@ impl Service {
                 can_write: true,
                 keys: None,
             };
-            let options = CommitOptions { found: true, moves, at: change.at };
+            let options = CommitOptions { found: true, moves, at: change.at, autosave: None };
             self.commit_with(&who, &brain, vec![op], "Synced change", &options)?;
             recorded += 1;
         }

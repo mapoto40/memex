@@ -69,6 +69,17 @@ Protections against abuse:
 Behind a reverse proxy, set `trusted_proxy` (see [install](install.md)):
 otherwise every visitor shares the proxy's address and its rate limits.
 
+Sign-in has limits of its own, which count failures only: 10 per client
+address and 10 per account over 5 minutes by default. If many of your
+users share one address, raise the first one:
+
+```sh
+sudo memex config set login_attempts 200
+```
+
+Leave `login_account_attempts` low: it is what stops password guessing.
+[Security](security.md#sign-in-limits) has the details and the trade-off.
+
 ## Quotas
 
 - **Brains**: a member owns the brains they created. At the limit,
@@ -252,9 +263,11 @@ What the retention does **not** cover:
 
 - **A file deleted inside a brain that still exists.** There is no trash
   for single files: the file leaves the brain, the search index and the
-  vectors at once, but every version it had stays in the brain's history
+  vectors at once, but the versions it had stay in the brain's history
   (a git repository on the server), where people who can read that folder
-  can still open and restore it. It is destroyed when the brain itself is
+  can still open and restore them. (Not every keystroke is a version:
+  what the editor saves within 5 minutes makes one,
+  see [API](api.md#history-entries).) It is destroyed when the brain itself is
   deleted and purged, not before. Do not promise your users that a deleted
   note is erased after the retention; promise it for deleted brains and
   deleted accounts.

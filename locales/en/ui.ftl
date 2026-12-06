@@ -632,6 +632,16 @@ ui-terms-url = Terms of service (link)
 ui-privacy-url = Privacy policy (link)
 ui-legal-hint = When set, the sign-up page shows these links with a box to tick.
 
+# --- Sign-in protection ---
+ui-admin-signin = Sign-in protection
+ui-admin-signin-hint = Failed sign-ins are counted per client address and per account; successful ones are not. Past a limit, sign-in is refused until the oldest failure is older than the window.
+ui-login-attempts = Failed sign-ins per address
+ui-login-attempts-hint = Raise it when many people share one address (an office, a school).
+ui-login-account-attempts = Failed sign-ins per account
+ui-login-account-attempts-hint = What bounds password guessing: keep it low.
+ui-login-window = Window (minutes)
+ui-login-limit-invalid = Counts go from 1 to 100,000; the window from 1 to 1,440 minutes.
+
 # --- Usage and leaving ---
 ui-usage = Usage and data
 ui-usage-hint = What counts is the size of the files in the brains you created, including what other people write in them. Brains shared with you count for their owner.

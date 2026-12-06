@@ -7,6 +7,7 @@
 //! The code is synchronous; async callers use `spawn_blocking`.
 
 mod brains;
+mod compact;
 mod convert;
 mod encryption;
 mod events;
@@ -20,9 +21,10 @@ pub mod retrieve;
 pub mod semantic;
 
 pub use brains::{BrainInfo, TRASH_RETENTION_DAYS, WITH_ACCOUNT};
+pub use compact::{CompactOptions, Compaction, HistoriesLock};
 pub use encryption::{KeyState, ENCRYPTED_IDLE_SECS};
 pub use events::Event;
-pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome};
+pub use files::{redact_change, FileContent, TreeEntry, WriteMode, WriteOutcome, AUTOSAVE_WINDOW_SECS};
 pub use grants::{GrantInfo, Shared, PENDING_SHARE_TTL};
 pub use graph::{Graph, GraphEdge, GraphNode, LinkInfo};
 pub use indexes::{IndexLimits, INDEX_IDLE_SECS, INDEX_WRITER_IDLE_SECS, MAX_OPEN_INDEXES};
@@ -73,6 +75,8 @@ pub struct Service {
     admins_scoped: AtomicBool,
     /// Encrypted brains whose keys are in memory.
     open_brains: encryption::OpenBrains,
+    /// See [`Service::set_autosave_window`].
+    autosave_window: std::sync::atomic::AtomicI64,
 }
 
 /// Decides whether a brain-relative path is left out of the index.
@@ -109,9 +113,17 @@ impl Service {
             ignore: std::sync::RwLock::new(None),
             admins_scoped: AtomicBool::new(false),
             open_brains: encryption::OpenBrains::default(),
+            autosave_window: std::sync::atomic::AtomicI64::new(AUTOSAVE_WINDOW_SECS),
         };
         service.finish_conversions();
         Ok(service)
+    }
+
+    /// Changes for how long the saves of the editor join the entry of the
+    /// history their first one opened ([`AUTOSAVE_WINDOW_SECS`] by default).
+    /// With 0 every save is an entry of its own.
+    pub fn set_autosave_window(&self, seconds: i64) {
+        self.autosave_window.store(seconds.max(0), Ordering::Relaxed);
     }
 
     pub fn data_dir(&self) -> &Path {

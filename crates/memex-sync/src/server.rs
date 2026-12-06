@@ -60,6 +60,7 @@ pub fn snapshot(svc: &Service, p: &Principal, brain: &str) -> Result<Snapshot> {
     // Read the sequence number first: anything committed while we list is
     // then picked up again by the next incremental pull.
     let seq = b.seq;
+    svc.mark_listed(&b.id)?;
     let files = svc
         .tree(p, &b.id)?
         .into_iter()

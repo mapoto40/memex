@@ -51,6 +51,35 @@ Because brains are plain files and histories are plain git repositories, you
 can also read a backup without Memex: `tar -xzf` it and open `brains/` in any
 editor.
 
+### The histories on disk
+
+`history/<brain id>.git` is a bare git repository that Memex writes
+itself. Each change adds a few small files under `objects/`; once an hour
+(and when the server starts) the server gathers those of each history into
+a pack file (`objects/pack/pack-*.pack` with its `.idx`), removes the ones
+no version refers to any more, and, every eighth pack, rewrites the packs
+of a history into one. A history with fewer than 64 loose objects is left
+alone. The log says `compacted N histories…` when something was done.
+
+- It runs while people write. A pack is complete, flushed to disk and
+  read back before the files it replaces are removed, so stopping the
+  server or losing power at any point leaves every version in place; a
+  leftover temporary file (`objects/pack/tmp-memex-*`) is removed by a
+  later run.
+- It never needs a key: the objects of an encrypted brain are moved as
+  they are.
+- `memex backup` holds `history.lock` in the data directory from its copy
+  of the database to the end of its copy of the histories, and compaction
+  waits for it (it skips its turn), so an archive never catches objects
+  between their loose file and their pack. If you copy the data directory
+  with your own tools while the server runs, take the same lock
+  (`flock -s /var/lib/memex/history.lock <command>`) or stop the server.
+- You can read these repositories with `git` (`git --git-dir … log`).
+  **Do not run `git gc`, `git prune` or `git repack -d` in them**: some
+  versions — saves of the editor that were read by someone and then
+  replaced in the same history entry — are referenced from `memex.db`
+  only, and git would discard them as unreachable.
+
 ### Encrypted brains
 
 A backup holds encrypted brains exactly as they are on disk: ciphertext,

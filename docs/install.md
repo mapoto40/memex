@@ -157,9 +157,12 @@ sudo memex config set update_mode notify
 | `max_storage_mb_per_member` | database | Storage of the brains a member created, in MiB; `0` for no limit. |
 | `trash_retention_days` | database | Days a deleted brain stays in `trash/` before it is destroyed; `0` (default) keeps it for ever. See [hosting](hosting.md). |
 | `terms_url`, `privacy_url` | database | Links shown on the sign-up page, with a box to tick. |
+| `login_attempts` | database | Failed sign-ins accepted from one client address within the window (default `10`, 1 to 100000). Successful sign-ins do not count. |
+| `login_account_attempts` | database | Failed sign-ins accepted for one account within the window, whatever the addresses (default `10`, 1 to 100000). |
+| `login_window_minutes` | database | Minutes over which failed sign-ins are counted (default `5`, 1 to 1440). An empty value puts a default back. See [security](security.md#sign-in-limits). |
 
-The last five are for instances opened to people you do not know:
-[hosting](hosting.md) explains them.
+`max_accounts` to `privacy_url` are for instances opened to people you do
+not know: [hosting](hosting.md) explains them.
 
 Where a setting is stored decides when a change applies:
 
@@ -269,7 +272,7 @@ binary, to `/usr/local/bin/cloudflared`; skipped if it is already installed).
 
 | Path | What |
 | --- | --- |
-| `/var/lib/memex/` | Data directory (mode 0750, owner `memex`): `memex.db`, `brains/`, `history/`, `index/`, `trash/`, `backups/`, and `models/` once [semantic search](semantic-search.md) is enabled. |
+| `/var/lib/memex/` | Data directory (mode 0750, owner `memex`): `memex.db`, `brains/`, `history/` (and `history.lock`, see [backup](backup.md#the-histories-on-disk)), `index/`, `trash/`, `backups/`, and `models/` once [semantic search](semantic-search.md) is enabled. |
 | `/var/lib/memex/bin/memex` | The program. It lives here, in a directory the service can write to, so that Memex can update itself. |
 | `/usr/local/bin/memex` | Symlink to the program. |
 | `/etc/memex/config.toml` | Start-up configuration (mode 0640, `root:memex`). |

@@ -18,6 +18,7 @@ use memex_notify::{AddressKind, Event};
 use memex_store::InvitationGrant;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -150,24 +151,43 @@ async fn login(
     headers: HeaderMap,
     Json(b): Json<LoginBody>,
 ) -> ApiResult<Response> {
-    // Per address: every attempt counts. Per account: only failures count,
-    // so the owner's own successful logins never lock the account.
-    let ip_key = format!("ip:{}", ip(&state, &headers, &peer));
-    let email_key = format!("email:{}", b.email.trim().to_lowercase());
-    if !state.login_limiter.check(&ip_key) || state.login_limiter.blocked(&email_key) {
+    // Failed sign-ins are counted twice: per client address, and per
+    // account. Each attempt is counted when it arrives and given back if
+    // it succeeds, so only failures remain while a burst of attempts
+    // cannot outrun the count. The limits are settings, read each time.
+    let limits = crate::admin::login_limits(&state.svc.store);
+    let window = Duration::from_secs(limits.window_minutes as u64 * 60);
+    let address = ip(&state, &headers, &peer);
+    let account = b.email.trim().to_lowercase();
+    let ip_key = format!("ip:{address}");
+    // Failures for an account are counted apart for each address the
+    // account was lately signed in from: failing from elsewhere does not
+    // keep its owner out. Whether the address given has an account plays
+    // no part: every address gets the same counters and the same answers.
+    let account_key = if state.login_known.knows(&account, &address) {
+        format!("email:{account}|{address}")
+    } else {
+        format!("email:{account}")
+    };
+    let limiter = &state.login_limiter;
+    let Some(ip_taken) = limiter.take(&ip_key, limits.attempts as usize, window) else {
         return Err(rate_limited());
-    }
+    };
+    let Some(account_taken) = limiter.take(&account_key, limits.account_attempts as usize, window) else {
+        // No password was tried: nothing to hold against the address.
+        limiter.give_back(&ip_key, ip_taken);
+        return Err(rate_limited());
+    };
     let as_app = b.device_name.is_some();
     let ua = b.device_name.clone().unwrap_or_else(|| user_agent(&headers));
-    let result = state.run(move |svc| accounts::login(&svc.store, &b.email, &b.password, &ua)).await;
-    let (user, token) = match result {
-        Ok(ok) => ok,
-        Err(e) => {
-            state.login_limiter.check(&email_key);
-            return Err(e);
-        }
-    };
-    state.login_limiter.reset(&email_key);
+    let (user, token) = state.run(move |svc| accounts::login(&svc.store, &b.email, &b.password, &ua)).await?;
+    limiter.give_back(&ip_key, ip_taken);
+    limiter.give_back(&account_key, account_taken);
+    // The owner's earlier slips from this address are forgotten. The count
+    // of failures from elsewhere is not: it would tell whoever is failing
+    // there that someone just signed in, hence that the account exists.
+    state.login_known.remember(&account, &address);
+    limiter.reset(&format!("email:{account}|{address}"));
     Ok(signed_in(&state, &headers, &user, &token, as_app))
 }
 

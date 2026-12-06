@@ -16,4 +16,4 @@ pub mod keys;
 pub mod oauth;
 pub mod ratelimit;
 
-pub use ratelimit::RateLimiter;
+pub use ratelimit::{KnownAddresses, RateLimiter};

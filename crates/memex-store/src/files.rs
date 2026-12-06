@@ -94,6 +94,18 @@ impl Codec {
     }
 }
 
+/// A save of the editor that the next one by the same person may continue
+/// (see [`Store::open_autosave_entry`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutosaveEntry {
+    /// Sequence number of that save.
+    pub seq: i64,
+    /// When the entry of the history it belongs to began.
+    pub started: i64,
+    /// Its commit, if it has one of its own.
+    pub commit_oid: Option<String>,
+}
+
 /// A change about to be appended to a brain's log.
 #[derive(Debug, Clone)]
 pub struct NewChange {
@@ -157,9 +169,72 @@ impl Store {
     /// Appends changes to the log and updates the file index, atomically.
     /// Returns the recorded entries with their sequence numbers.
     pub fn record_changes(&self, brain_id: &str, changes: &[NewChange]) -> Result<Vec<Change>> {
+        self.record_with(brain_id, changes, |_, _| Ok(()))
+    }
+
+    /// Records a save of the editor: a change like any other in the log,
+    /// which belongs to the entry of the history that began at `started`.
+    ///
+    /// With `continues`, the sequence number of the previous save of that
+    /// entry, the new change takes its place in the history: the previous
+    /// row is marked superseded and no longer listed by
+    /// [`Store::path_history`]. It stays in the log, so a version someone
+    /// was given can still be read by its hash. The saves before it in the
+    /// same entry that nobody but their writer was given are removed; the
+    /// one just superseded is not, because its writer may not have heard
+    /// yet that the new save went through and still holds it as a base.
+    pub fn record_autosave(
+        &self,
+        brain_id: &str,
+        change: &NewChange,
+        started: i64,
+        continues: Option<i64>,
+    ) -> Result<Change> {
+        let recorded = self.record_with(brain_id, std::slice::from_ref(change), |c, out| {
+            let new = &mut out[0];
+            c.execute(
+                "UPDATE changes SET autosave = ?3, unread = 1 WHERE brain_id = ?1 AND seq = ?2",
+                params![brain_id, new.seq, started],
+            )?;
+            let Some(previous) = continues else { return Ok(()) };
+            // The entry starts from the version its first save started from.
+            let before: Option<String> = c.query_row(
+                "SELECT prev_hash FROM changes WHERE brain_id = ?1 AND seq = ?2",
+                params![brain_id, previous],
+                |r| r.get(0),
+            )?;
+            c.execute(
+                "UPDATE changes SET prev_hash = ?3 WHERE brain_id = ?1 AND seq = ?2",
+                params![brain_id, new.seq, before],
+            )?;
+            new.prev_hash = before;
+            // Its commit was replaced, or belongs to the entry no more.
+            c.execute(
+                "UPDATE changes SET superseded = 1, commit_oid = NULL WHERE brain_id = ?1 AND seq = ?2",
+                params![brain_id, previous],
+            )?;
+            c.execute(
+                "DELETE FROM changes
+                 WHERE brain_id = ?1 AND path = ?2 AND seq < ?3
+                   AND superseded = 1 AND unread = 1 AND autosave = ?4",
+                params![brain_id, new.path, previous, started],
+            )?;
+            Ok(())
+        })?;
+        recorded.into_iter().next().ok_or_else(|| Error::internal("change was not recorded"))
+    }
+
+    /// [`Store::record_changes`], with `extra` run in the same transaction
+    /// on the recorded changes as they are stored.
+    fn record_with(
+        &self,
+        brain_id: &str,
+        changes: &[NewChange],
+        extra: impl FnOnce(&rusqlite::Connection, &mut Vec<Change>) -> rusqlite::Result<()>,
+    ) -> Result<Vec<Change>> {
         let codec = self.codec(brain_id)?;
         if codec.0.is_none() {
-            return self.record_stored_changes(brain_id, changes, false);
+            return self.record_stored_changes(brain_id, changes, false, extra);
         }
         let stored = changes
             .iter()
@@ -173,7 +248,7 @@ impl Store {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let recorded = self.record_stored_changes(brain_id, &stored, true)?;
+        let recorded = self.record_stored_changes(brain_id, &stored, true, extra)?;
         // What the caller gets back is what it gave, not what was stored.
         recorded
             .into_iter()
@@ -197,6 +272,7 @@ impl Store {
         brain_id: &str,
         changes: &[NewChange],
         sealed: bool,
+        extra: impl FnOnce(&rusqlite::Connection, &mut Vec<Change>) -> rusqlite::Result<()>,
     ) -> Result<Vec<Change>> {
         let now = memex_core::now();
         self.tx(|c| {
@@ -290,8 +366,87 @@ impl Store {
                 "UPDATE brains SET seq = ?2, bytes = MAX(bytes + ?3, 0) WHERE id = ?1",
                 params![brain_id, seq, growth],
             )?;
+            extra(c, &mut out)?;
             Ok(out)
         })
+    }
+
+    /// The entry of the history that a save of the editor by `author_id`
+    /// through `via` would continue: the latest change of `path`, if it is
+    /// itself such a save by the same person.
+    pub fn open_autosave_entry(
+        &self,
+        brain_id: &str,
+        path: &str,
+        author_id: &str,
+        via: &str,
+    ) -> Result<Option<AutosaveEntry>> {
+        let path = self.codec(brain_id)?.path_in(path)?;
+        let latest = self
+            .conn()
+            .query_row(
+                "SELECT seq, autosave, commit_oid, author_id, via, client, op FROM changes
+                 WHERE brain_id = ?1 AND path = ?2 ORDER BY seq DESC LIMIT 1",
+                params![brain_id, path],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(latest.and_then(|(seq, started, commit_oid, author, row_via, client, op)| {
+            let same_writer = author.as_deref() == Some(author_id) && row_via == via && client.is_none();
+            started.filter(|_| same_writer && op == "put").map(|started| AutosaveEntry {
+                seq,
+                started,
+                commit_oid,
+            })
+        }))
+    }
+
+    /// Notes that the versions of `path` (of every file of the brain,
+    /// without a path) were given to someone: from now on they are kept.
+    pub fn mark_read(&self, brain_id: &str, path: Option<&str>) -> Result<()> {
+        let codec = self.codec(brain_id)?;
+        let path = path.map(|p| codec.path_in(p)).transpose()?;
+        let conn = self.conn();
+        // There is almost never anything to note: look before writing.
+        let any: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM changes
+                               WHERE brain_id = ?1 AND unread = 1 AND (?2 IS NULL OR path = ?2))",
+                params![brain_id, path],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if any {
+            conn.execute(
+                "UPDATE changes SET unread = 0 WHERE brain_id = ?1 AND unread = 1 AND (?2 IS NULL OR path = ?2)",
+                params![brain_id, path],
+            )
+            .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// Ids of the git blobs the log of a brain points at: the versions
+    /// that must stay readable, whatever the history repository can reach
+    /// from its head.
+    pub fn referenced_blobs(&self, brain_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare("SELECT DISTINCT blob_oid FROM changes WHERE brain_id = ?1 AND blob_oid IS NOT NULL")
+            .map_err(db_err)?;
+        let rows = st.query_map(params![brain_id], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
 
     /// Live (non-deleted) file entry.
@@ -389,13 +544,15 @@ impl Store {
         codec.changes_out(changes)
     }
 
-    /// Most recent changes first.
+    /// Most recent entries of the history first.
     pub fn recent_changes(&self, brain_id: &str, limit: i64) -> Result<Vec<Change>> {
         let codec = self.codec(brain_id)?;
         let changes = {
             let conn = self.conn();
             let mut st = conn
-                .prepare("SELECT * FROM changes WHERE brain_id = ?1 ORDER BY seq DESC LIMIT ?2")
+                .prepare(
+                    "SELECT * FROM changes WHERE brain_id = ?1 AND superseded = 0 ORDER BY seq DESC LIMIT ?2",
+                )
                 .map_err(db_err)?;
             let rows = st.query_map(params![brain_id, limit], change_from).map_err(db_err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)?
@@ -403,14 +560,18 @@ impl Store {
         codec.changes_out(changes)
     }
 
-    /// History of one path, most recent first.
+    /// History of one path, most recent first. Successive saves of the
+    /// editor that make one entry are listed once, as the latest of them.
     pub fn path_history(&self, brain_id: &str, path: &str, limit: i64) -> Result<Vec<Change>> {
         let codec = self.codec(brain_id)?;
         let stored = codec.path_in(path)?;
         let changes = {
             let conn = self.conn();
             let mut st = conn
-                .prepare("SELECT * FROM changes WHERE brain_id = ?1 AND path = ?2 ORDER BY seq DESC LIMIT ?3")
+                .prepare(
+                    "SELECT * FROM changes WHERE brain_id = ?1 AND path = ?2 AND superseded = 0
+                     ORDER BY seq DESC LIMIT ?3",
+                )
                 .map_err(db_err)?;
             let rows = st.query_map(params![brain_id, stored, limit], change_from).map_err(db_err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(db_err)?

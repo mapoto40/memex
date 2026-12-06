@@ -213,7 +213,8 @@ fn announce_setup(svc: &Service, public_url: &str) -> Result<()> {
 
 /// Hourly cleanup of expired sessions, codes and tokens, of accounts whose
 /// address was never confirmed, and of the trash once it is older than the
-/// retention the instance sets.
+/// retention the instance sets; then the histories are compacted. The first
+/// pass runs as the server starts.
 fn spawn_housekeeping(svc: Arc<Service>) {
     // Encrypted brains nobody uses leave memory with their keys.
     let idle = svc.clone();
@@ -257,6 +258,18 @@ fn spawn_housekeeping(svc: Arc<Service>) {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("destroyed {n} deleted brain(s) older than the trash retention"),
                     Err(e) => tracing::warn!("cannot empty the trash: {e}"),
+                }
+                match svc.compact_histories() {
+                    Ok(done) if done.histories == 0 => {}
+                    Ok(done) => tracing::info!(
+                        "compacted {} histor{}: {} object(s) packed, {} loose file(s) and {} pack(s) removed",
+                        done.histories,
+                        if done.histories == 1 { "y" } else { "ies" },
+                        done.packed,
+                        done.loose_removed,
+                        done.packs_removed
+                    ),
+                    Err(e) => tracing::warn!("cannot compact the histories: {e}"),
                 }
             })
             .await;

@@ -1153,3 +1153,63 @@ fn an_administrator_of_an_open_instance_syncs_only_what_is_shared() {
     assert_eq!(again.files.len(), 2);
     assert_ne!(again.scope, open.scope);
 }
+
+/// Someone types in the web editor while a device syncs. On the server
+/// those saves make one entry of the history; for the device nothing
+/// changes: it receives what was saved, and the version it holds stays the
+/// base its own edits are merged on, however much was typed since.
+#[test]
+fn a_device_follows_a_note_being_typed_in_the_editor() {
+    let e = env();
+    let editor = Principal { via: Via::Web, ..e.admin.clone() };
+    let typed = |text: &str| {
+        let base = e.svc.stat(&editor, &e.brain, "n.md").unwrap().hash;
+        e.svc
+            .autosave(
+                &editor,
+                &e.brain,
+                "n.md",
+                text.as_bytes().to_vec(),
+                WriteMode::Merge { base: Some(base) },
+            )
+            .unwrap();
+    };
+    e.svc.write(&editor, &e.brain, "n.md", b"# T\n\none\n\ntwo\n".to_vec(), WriteMode::Create).unwrap();
+    let a = e.device("a", &e.admin);
+
+    typed("# T\n\none\n\ntwo, typed\n");
+    typed("# T\n\none\n\ntwo, typed more\n");
+    assert_eq!(a.sync_once().unwrap().downloaded, vec!["n.md"]);
+    let held = "# T\n\none\n\ntwo, typed more\n";
+    assert_eq!(e.read_local("a", "n.md").as_deref(), Some(held));
+
+    // The typing goes on, with a pull in the middle of it.
+    for i in 0..4 {
+        typed(&format!("# T\n\none\n\ntwo, typed {i} times again\n"));
+        if i == 1 {
+            assert_eq!(a.sync_once().unwrap().downloaded, vec!["n.md"]);
+            assert_eq!(
+                e.read_local("a", "n.md").as_deref(),
+                Some("# T\n\none\n\ntwo, typed 1 times again\n")
+            );
+        }
+    }
+    assert_eq!(e.svc.history(&e.admin, &e.brain, "n.md", 50).unwrap().len(), 2, "creation, then one entry");
+
+    // Offline, the device edits another paragraph of what it last pulled.
+    e.write_local("a", "n.md", "# T\n\none, from the device\n\ntwo, typed 1 times again\n");
+    let r = a.sync_once().unwrap();
+    assert_eq!(r.merged, vec!["n.md"], "{r:?}");
+    let merged = "# T\n\none, from the device\n\ntwo, typed 3 times again\n";
+    assert_eq!(e.read_local("a", "n.md").as_deref(), Some(merged));
+    assert_eq!(e.server_get("n.md").as_deref(), Some(merged));
+    assert!(a.sync_once().unwrap().is_noop());
+
+    // A device that lost its state and still has a version it was once
+    // given is behind, not in conflict.
+    let b = e.device("b", &e.admin);
+    e.write_local("b", "n.md", held);
+    let r = b.sync_once().unwrap();
+    assert!(r.conflicts.is_empty(), "{r:?}");
+    assert_eq!(e.read_local("b", "n.md").as_deref(), Some(merged));
+}

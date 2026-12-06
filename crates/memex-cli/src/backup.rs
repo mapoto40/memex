@@ -176,6 +176,10 @@ pub fn create(
         .tempdir_in(parent)
         .with_context(|| format!("cannot write in {}", parent.display()))?;
 
+    // From the copy of the database to the copy of the histories it refers
+    // to, no history is compacted.
+    let _histories = memex_service::HistoriesLock::shared(data_dir)
+        .with_context(|| format!("cannot lock the histories in {}", data_dir.display()))?;
     let snapshot = staging.path().join(DATABASE);
     store.backup_to(&snapshot).context("cannot snapshot the database")?;
     let schema_version = store.schema_version()?;

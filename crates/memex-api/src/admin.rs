@@ -106,6 +106,69 @@ pub fn set_trash_retention(store: &Store, days: i64) -> Result<()> {
     store.set_setting(memex_service::TRASH_RETENTION_DAYS, &days.to_string())
 }
 
+/// Failed sign-ins accepted from one client address within the window.
+pub const LOGIN_ATTEMPTS: &str = "login_attempts";
+/// Failed sign-ins accepted for one account within the window.
+pub const LOGIN_ACCOUNT_ATTEMPTS: &str = "login_account_attempts";
+/// Length of the window over which failed sign-ins are counted, in minutes.
+pub const LOGIN_WINDOW_MINUTES: &str = "login_window_minutes";
+/// The settings that bound failed sign-ins.
+pub const LOGIN_SETTINGS: &[&str] = &[LOGIN_ATTEMPTS, LOGIN_ACCOUNT_ATTEMPTS, LOGIN_WINDOW_MINUTES];
+
+/// `(default, smallest, largest)` value of one of [`LOGIN_SETTINGS`].
+///
+/// None can be turned off: a count is at least 1 and the window at least
+/// a minute. The largest count is far above what any address shared by
+/// many people needs; the longest window is a day.
+pub fn login_setting_range(key: &str) -> Option<(i64, i64, i64)> {
+    match key {
+        LOGIN_ATTEMPTS | LOGIN_ACCOUNT_ATTEMPTS => Some((10, 1, 100_000)),
+        LOGIN_WINDOW_MINUTES => Some((5, 1, 1440)),
+        _ => None,
+    }
+}
+
+/// Stores one of [`LOGIN_SETTINGS`].
+pub fn set_login_setting(store: &Store, key: &str, value: i64) -> Result<()> {
+    let Some((_, min, max)) = login_setting_range(key) else {
+        return Err(Error::invalid("error-invalid", "unknown sign-in setting"));
+    };
+    if !(min..=max).contains(&value) {
+        return Err(Error::invalid("error-invalid", format!("{key} must be between {min} and {max}")));
+    }
+    store.set_setting(key, &value.to_string())
+}
+
+/// How many failed sign-ins are accepted, and over how long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct LoginLimits {
+    /// Per client address.
+    pub attempts: i64,
+    /// Per account.
+    pub account_attempts: i64,
+    pub window_minutes: i64,
+}
+
+/// The limits on failed sign-ins as set, or their defaults. A stored value
+/// that is not a number within its range counts as not set.
+pub fn login_limits(store: &Store) -> LoginLimits {
+    let read = |key: &str| {
+        let (default, min, max) = login_setting_range(key).expect("a sign-in setting");
+        store
+            .get_setting(key)
+            .ok()
+            .flatten()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|v| (min..=max).contains(v))
+            .unwrap_or(default)
+    };
+    LoginLimits {
+        attempts: read(LOGIN_ATTEMPTS),
+        account_attempts: read(LOGIN_ACCOUNT_ATTEMPTS),
+        window_minutes: read(LOGIN_WINDOW_MINUTES),
+    }
+}
+
 /// Accepted values of the `brain_encryption` setting; the first one is
 /// the default.
 pub const ENCRYPTION_MODES: &[&str] = &["off", "optional", "default"];

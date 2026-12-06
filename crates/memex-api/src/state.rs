@@ -2,7 +2,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::hooks::UpdateController;
 use axum::http::HeaderMap;
 use memex_auth::oauth::FetchPolicy;
-use memex_auth::RateLimiter;
+use memex_auth::{KnownAddresses, RateLimiter};
 use memex_core::{Error, Result};
 use memex_service::Service;
 use std::net::IpAddr;
@@ -52,7 +52,12 @@ pub struct Inner {
     pub updater: Arc<dyn UpdateController>,
     pub oauth_fetch_policy: FetchPolicy,
     pub desktop: Option<DesktopMode>,
+    /// Failed sign-ins, per client address and per account. Its own limit
+    /// only bounds the first-time setup; those of sign-ins are settings
+    /// (see [`crate::admin::login_limits`]).
     pub login_limiter: RateLimiter,
+    /// Where each account was lately signed in from.
+    pub login_known: KnownAddresses,
     pub signup_limiter: RateLimiter,
     pub register_limiter: RateLimiter,
     /// Confirmation links sent again, per address they go to.
@@ -84,6 +89,7 @@ impl AppState {
             oauth_fetch_policy: options.oauth_fetch_policy,
             desktop: options.desktop,
             login_limiter: RateLimiter::new(10, Duration::from_secs(300)),
+            login_known: KnownAddresses::default(),
             signup_limiter: RateLimiter::new(20, Duration::from_secs(3600)),
             register_limiter: RateLimiter::new(30, Duration::from_secs(3600)),
             verify_limiter: RateLimiter::new(3, Duration::from_secs(3600)),

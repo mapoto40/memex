@@ -58,6 +58,9 @@ pub enum Key {
     BrainEncryption,
     TermsUrl,
     PrivacyUrl,
+    LoginAttempts,
+    LoginAccountAttempts,
+    LoginWindowMinutes,
 }
 
 /// Where a setting is stored, which decides when a change applies.
@@ -79,7 +82,7 @@ pub enum Input {
 const BOOLEANS: &[&str] = &["true", "false"];
 
 impl Key {
-    pub const ALL: [Key; 14] = [
+    pub const ALL: [Key; 17] = [
         Key::PublicUrl,
         Key::UpdateMode,
         Key::InstanceName,
@@ -92,6 +95,9 @@ impl Key {
         Key::BrainEncryption,
         Key::TermsUrl,
         Key::PrivacyUrl,
+        Key::LoginAttempts,
+        Key::LoginAccountAttempts,
+        Key::LoginWindowMinutes,
         Key::TrustedProxy,
         Key::TlsEmail,
     ];
@@ -113,6 +119,9 @@ impl Key {
             Key::BrainEncryption => memex_core::BRAIN_ENCRYPTION,
             Key::TermsUrl => "terms_url",
             Key::PrivacyUrl => "privacy_url",
+            Key::LoginAttempts => admin::LOGIN_ATTEMPTS,
+            Key::LoginAccountAttempts => admin::LOGIN_ACCOUNT_ATTEMPTS,
+            Key::LoginWindowMinutes => admin::LOGIN_WINDOW_MINUTES,
         }
     }
 
@@ -137,6 +146,9 @@ impl Key {
             Key::BrainEncryption => "cli-config-brain-encryption",
             Key::TermsUrl => "cli-config-terms-url",
             Key::PrivacyUrl => "cli-config-privacy-url",
+            Key::LoginAttempts => "cli-config-login-attempts",
+            Key::LoginAccountAttempts => "cli-config-login-account-attempts",
+            Key::LoginWindowMinutes => "cli-config-login-window",
         }
     }
 
@@ -157,6 +169,9 @@ impl Key {
             Key::BrainEncryption => "cli-config-brain-encryption-help",
             Key::TermsUrl => "cli-config-terms-url-help",
             Key::PrivacyUrl => "cli-config-privacy-url-help",
+            Key::LoginAttempts => "cli-config-login-attempts-help",
+            Key::LoginAccountAttempts => "cli-config-login-account-attempts-help",
+            Key::LoginWindowMinutes => "cli-config-login-window-help",
         }
     }
 
@@ -181,6 +196,14 @@ impl Key {
     fn limit(self) -> Option<&'static str> {
         matches!(self, Key::MaxAccounts | Key::MaxBrainsPerMember | Key::MaxStorageMbPerMember)
             .then(|| self.name())
+    }
+
+    /// `(default, smallest, largest)` of a setting that bounds failed
+    /// sign-ins.
+    fn login(self) -> Option<(i64, i64, i64)> {
+        matches!(self, Key::LoginAttempts | Key::LoginAccountAttempts | Key::LoginWindowMinutes)
+            .then(|| admin::login_setting_range(self.name()))
+            .flatten()
     }
 
     fn link(self) -> Option<&'static str> {
@@ -243,6 +266,14 @@ pub fn normalize(key: Key, raw: &str, ui: Ui) -> Result<String, String> {
                 .map(|n| n.to_string())
                 .ok_or_else(|| ui.t("cli-config-error-number"))
         }
+        Key::LoginAttempts | Key::LoginAccountAttempts | Key::LoginWindowMinutes => {
+            let (default, min, max) = key.login().expect("a sign-in setting");
+            // Nothing typed puts the default back.
+            let number = if raw.is_empty() { Some(default) } else { raw.parse::<i64>().ok() };
+            number.filter(|n| (min..=max).contains(n)).map(|n| n.to_string()).ok_or_else(|| {
+                ui.ta("cli-config-error-range", &[("min", &min.to_string()), ("max", &max.to_string())])
+            })
+        }
         // The length limit and the cleaning are those of the web app, and
         // so is the check of a link.
         Key::InstanceName | Key::TermsUrl | Key::PrivacyUrl => Ok(raw.to_string()),
@@ -273,6 +304,14 @@ pub fn read(key: Key, config: &Config, store: Option<&Store>) -> String {
             memex_core::EncryptionMode::parse(setting(key.name()).as_deref()).as_str().to_string()
         }
         Key::TermsUrl | Key::PrivacyUrl => setting(key.name()).unwrap_or_default(),
+        Key::LoginAttempts | Key::LoginAccountAttempts | Key::LoginWindowMinutes => {
+            let (default, min, max) = key.login().expect("a sign-in setting");
+            setting(key.name())
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|n| (min..=max).contains(n))
+                .unwrap_or(default)
+                .to_string()
+        }
     }
 }
 
@@ -389,6 +428,10 @@ pub fn set(ctx: &Context, key: Key, raw: &str) -> Result<String> {
                         admin::set_trash_retention(&store, value.parse().unwrap_or(0))?
                     }
                     Key::BrainEncryption => admin::set_brain_encryption(&store, &value)?,
+                    Key::LoginAttempts | Key::LoginAccountAttempts | Key::LoginWindowMinutes => {
+                        // `normalize` only lets a number in range through.
+                        admin::set_login_setting(&store, key.name(), value.parse().unwrap_or(0))?
+                    }
                     _ => {
                         if let Some(name) = key.limit() {
                             admin::set_limit(&store, name, value.parse().unwrap_or(0))?;
@@ -717,6 +760,35 @@ mod tests {
         assert_eq!(store.get_setting("max_brains_per_member").unwrap().as_deref(), Some("3"));
         assert_eq!(store.get_setting("max_storage_mb_per_member").unwrap().as_deref(), Some("500"));
         assert_eq!(store.get_setting("trash_retention_days").unwrap().as_deref(), Some("90"));
+    }
+
+    #[test]
+    fn sign_in_limits_have_defaults_and_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let config = ctx.config().unwrap();
+        assert_eq!(Key::from_name("login_attempts"), Some(Key::LoginAttempts));
+        assert_eq!(read(Key::LoginAttempts, &config, None), "10");
+        assert_eq!(read(Key::LoginAccountAttempts, &config, None), "10");
+        assert_eq!(read(Key::LoginWindowMinutes, &config, None), "5");
+
+        // None of them can be turned off.
+        for key in [Key::LoginAttempts, Key::LoginAccountAttempts, Key::LoginWindowMinutes] {
+            assert!(normalize(key, "0", UI).is_err(), "{key:?}");
+            assert!(normalize(key, "-3", UI).is_err(), "{key:?}");
+            assert!(normalize(key, "many", UI).is_err(), "{key:?}");
+        }
+        assert!(normalize(Key::LoginWindowMinutes, "1441", UI).unwrap_err().contains("1440"));
+        assert!(normalize(Key::LoginAttempts, "100001", UI).is_err());
+
+        assert_eq!(set(&ctx, Key::LoginAttempts, "200").unwrap(), "200");
+        assert_eq!(set(&ctx, Key::LoginWindowMinutes, " 15 ").unwrap(), "15");
+        let store = ctx.store(&config).unwrap();
+        let limits = admin::login_limits(&store);
+        assert_eq!((limits.attempts, limits.account_attempts, limits.window_minutes), (200, 10, 15));
+        drop(store);
+        // Nothing typed puts the default back.
+        assert_eq!(set(&ctx, Key::LoginAttempts, "").unwrap(), "10");
     }
 
     #[test]

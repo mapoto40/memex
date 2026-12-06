@@ -11,10 +11,12 @@
 //! This crate knows nothing about users or rights; callers must authorize
 //! first. It does guarantee that no operation escapes the brain folder.
 
+mod compact;
 mod history;
 pub mod merge;
 pub mod watch;
 
+pub use compact::{compact_history, CompactOptions, CompactReport};
 pub use history::Author;
 pub use merge::{merge3, MergeOutcome};
 
@@ -216,6 +218,24 @@ impl Vault {
 
     /// Applies `ops` to disk and records them as a single commit.
     pub fn apply(&self, ops: &[FileOp], author: &Author, message: &str) -> Result<Applied> {
+        self.apply_replacing(ops, author, message, None)
+    }
+
+    /// Like [`Vault::apply`], but when the latest commit of the history is
+    /// `replace`, the new commit takes its place instead of following it.
+    /// For successive saves that make one entry of the history: the
+    /// history then holds one commit for them, not one per save.
+    ///
+    /// The blobs of the replaced commit are no longer reachable from the
+    /// history's head. They stay readable by id for as long as
+    /// [`compact_history`] is told they are referenced.
+    pub fn apply_replacing(
+        &self,
+        ops: &[FileOp],
+        author: &Author,
+        message: &str,
+        replace: Option<&str>,
+    ) -> Result<Applied> {
         let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         // Validate everything before touching anything.
         let stored = self.stored_ops(ops)?;
@@ -249,7 +269,7 @@ impl Vault {
         }
 
         // History first: if this fails nothing changed on disk.
-        let (commit, blobs) = self.history.commit(&stored, author, message)?;
+        let (commit, blobs) = self.history.commit(&stored, author, message, replace)?;
 
         for (op, full) in stored.iter().zip(&targets) {
             match &op.bytes {
@@ -272,7 +292,7 @@ impl Vault {
     /// is byte for byte what it was before it.
     pub fn record_found(&self, ops: &[FileOp], author: &Author, message: &str) -> Result<Applied> {
         let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let (commit, blobs) = self.history.commit(&self.stored_ops(ops)?, author, message)?;
+        let (commit, blobs) = self.history.commit(&self.stored_ops(ops)?, author, message, None)?;
         Ok(Applied { commit, blobs })
     }
 

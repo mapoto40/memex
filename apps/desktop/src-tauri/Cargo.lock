@@ -4113,7 +4113,9 @@ dependencies = [
 name = "memex-vault"
 version = "0.1.0-rc.3"
 dependencies = [
+ "crc32fast",
  "diffy",
+ "flate2",
  "gix",
  "memex-core",
  "memex-crypt",

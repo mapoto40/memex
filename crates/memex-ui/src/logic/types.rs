@@ -708,6 +708,14 @@ pub struct AdminSettings {
     pub terms_url: String,
     #[serde(default)]
     pub privacy_url: String,
+    /// Failed sign-ins accepted per client address within the window.
+    #[serde(default)]
+    pub login_attempts: i64,
+    /// Failed sign-ins accepted per account within the window.
+    #[serde(default)]
+    pub login_account_attempts: i64,
+    #[serde(default)]
+    pub login_window_minutes: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
